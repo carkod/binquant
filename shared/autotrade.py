@@ -16,7 +16,6 @@ from pybinbot import (
     RecoveryParams,
     SignalsConsumer,
     Status,
-    round_numbers,
 )
 from shared.exceptions import AutotradeError
 from shared.config import Config
@@ -111,46 +110,6 @@ class Autotrade:
     def _is_field_overridden(self, field_name: str) -> bool:
         return field_name in self.bot_override_fields
 
-    def _set_bollinguer_spreads(self, data: SignalsConsumer):
-        bb_spreads = data.bb_spreads
-
-        if (
-            bb_spreads
-            and bb_spreads.bb_high
-            and bb_spreads.bb_low
-            and bb_spreads.bb_mid
-        ):
-            top_spread = (
-                abs((bb_spreads.bb_high - bb_spreads.bb_mid) / bb_spreads.bb_high) * 100
-            )
-            whole_spread = (
-                abs((bb_spreads.bb_high - bb_spreads.bb_low) / bb_spreads.bb_high) * 100
-            )
-            bottom_spread = (
-                abs((bb_spreads.bb_mid - bb_spreads.bb_low) / bb_spreads.bb_mid) * 100
-            )
-
-            # Otherwise it'll close too soon
-            if whole_spread > 2 and whole_spread < 20:
-                if self.default_bot.position == Position.long:
-                    if not self._is_field_overridden("stop_loss"):
-                        self.default_bot.stop_loss = round_numbers(whole_spread)
-                    if not self._is_field_overridden("take_profit"):
-                        self.default_bot.take_profit = round_numbers(top_spread)
-                    # too much risk, reduce stop loss
-                    if not self._is_field_overridden("trailing_deviation"):
-                        self.default_bot.trailing_deviation = round_numbers(
-                            bottom_spread
-                        )
-
-                if self.default_bot.position == Position.short:
-                    if not self._is_field_overridden("stop_loss"):
-                        self.default_bot.stop_loss = round_numbers(whole_spread)
-                    if not self._is_field_overridden("take_profit"):
-                        self.default_bot.take_profit = round_numbers(bottom_spread)
-                    if not self._is_field_overridden("trailing_deviation"):
-                        self.default_bot.trailing_deviation = round_numbers(top_spread)
-
     def handle_error(self, msg):
         """
         Submit errors to event logs of the bot
@@ -161,7 +120,7 @@ class Autotrade:
             self.default_bot.logs = []
             self.default_bot.logs.append(msg)
 
-    def set_margin_short_values(self, data: SignalsConsumer):
+    def set_margin_short_values(self):
         """
         Set up values for margin_short
         this overrides the settings in research_controller autotrade settings
@@ -170,10 +129,7 @@ class Autotrade:
         if not self._is_field_overridden("cooldown"):
             self.default_bot.cooldown = 1440
 
-        if data.bb_spreads:
-            self._set_bollinguer_spreads(data)
-
-    def set_bot_values(self, data: SignalsConsumer):
+    def set_bot_values(self):
         """
         Set values for default_bot
         """
@@ -186,9 +142,6 @@ class Autotrade:
             and self.exchange == ExchangeId.BINANCE
         ):
             self.default_bot.recovery_params = None
-
-        if data.bb_spreads:
-            self._set_bollinguer_spreads(data)
 
     def _get_kucoin_futures_mark_price(self) -> float:
         futures_api = KucoinFutures(
@@ -232,7 +185,7 @@ class Autotrade:
         conditional_entry = self.default_bot.entry_mode == EntryMode.conditional_limit
         if conditional_entry:
             self.default_bot.status = Status.pending
-            self.set_bot_values(data)
+            self.set_bot_values()
         elif self.default_bot.position == Position.short:
             initial_price = self._get_initial_price()
 
@@ -250,10 +203,10 @@ class Autotrade:
                     f"Not enough funds to autotrade short bot. Unable to cover potential losses. balances: {balance_check}. transfer qty: {transfer_qty}"
                 )
                 return
-            self.set_margin_short_values(data)
+            self.set_margin_short_values()
             pass
         else:
-            self.set_bot_values(data)
+            self.set_bot_values()
             pass
 
         # Create bot

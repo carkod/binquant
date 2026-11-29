@@ -109,3 +109,10 @@ docker build -t binquant:local .
 
 Measure queue lag and peak memory before deploying this variant. The calculation
 benchmark does not represent the throughput of the entire trading pipeline.
+
+### Strategy parameter ownership
+
+Autotrade copies explicit `stop_loss`, `take_profit`, `trailing_profit` and
+`trailing_deviation` values from strategy signals. Fields omitted by a strategy
+retain the autotrade settings. Bollinger spreads remain signal analytics and
+do not assign bot protection parameters in `shared/autotrade.py`.
