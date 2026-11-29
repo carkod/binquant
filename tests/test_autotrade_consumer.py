@@ -22,6 +22,7 @@ from pybinbot import (
     GridDeploymentRequest,
     GridLadderRecord,
     GridLadderStatus,
+    HABollinguerSpread,
     MarketType,
     Position,
     SignalsConsumer,
@@ -1182,6 +1183,7 @@ class TestAutotradeConsumer:
                 fiat_order_size=25,
                 recovery_params=None,
             ),
+            bb_spreads=HABollinguerSpread(bb_high=110, bb_mid=100, bb_low=90),
         )
 
         with patch("shared.autotrade.BinanceApi", return_value=MagicMock()):
@@ -1206,6 +1208,42 @@ class TestAutotradeConsumer:
         assert create_payload["stop_loss"] == settings.stop_loss
         assert create_payload["take_profit"] == settings.take_profit
         assert create_payload["trailing_deviation"] == settings.trailing_deviation
+
+    @pytest.mark.asyncio
+    async def test_strategy_protection_parameters_are_used_for_bot_creation(self):
+        signal = SignalsConsumer(
+            autotrade=True,
+            current_price=100,
+            bot_params=BotBase(
+                pair="BTCUSDTM",
+                name="top_gainer_short",
+                market_type=MarketType.FUTURES,
+                position=Position.short,
+                entry_mode="conditional_limit",
+                entry_price=100,
+                stop_loss=2.1,
+                take_profit=4.5,
+                trailing=True,
+                trailing_profit=4.5,
+                trailing_deviation=1.2,
+                recovery_params=None,
+            ),
+            bb_spreads=HABollinguerSpread(bb_high=110, bb_mid=100, bb_low=90),
+        )
+        with patch("shared.autotrade.KucoinApi", return_value=MagicMock()):
+            autotrade = Autotrade(
+                pair="BTCUSDTM",
+                settings=make_autotrade_settings(exchange_id=ExchangeId.KUCOIN),
+                algorithm_name="top_gainer_short",
+                binbot_api=self.mock_binbot_api,
+            )
+            await autotrade.activate_autotrade(signal)
+
+        payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        assert payload["stop_loss"] == 2.1
+        assert payload["take_profit"] == 4.5
+        assert payload["trailing_profit"] == 4.5
+        assert payload["trailing_deviation"] == 1.2
 
     @pytest.mark.asyncio
     async def test_activation_error_deactivates_real_bot_without_deleting_it(self):
