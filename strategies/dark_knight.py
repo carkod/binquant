@@ -2,7 +2,6 @@
 
 import logging
 from dataclasses import asdict
-from decimal import ROUND_CEILING, Decimal
 from math import isfinite
 from time import time
 from typing import TYPE_CHECKING, Any
@@ -12,15 +11,17 @@ from pybinbot import (
     BotBase,
     HABollinguerSpread,
     MarketType,
+    KucoinFutures,
     Position,
     SignalsConsumer,
     timestamp_sort_key,
 )
-from pybinbot.shared.price_crossings import (
+from pybinbot.strategy.price_crossings import (
     CHOP_CROSSING_THRESHOLD,
     price_crossings_six_hours,
 )
 
+from shared.swing_protection import resolve_entry_protection
 from shared.higher_low import confirmed_higher_low
 from shared.lower_high_pattern import LowerHighPattern
 
@@ -439,17 +440,25 @@ class DarkKnight:
             micro_direction=self.ti.microregime_directional,
             crossings=crossings,
         )
-        stop = (
-            Decimal(str(pattern["later_high"]))
-            * (1 + Decimal(str(self.STOP_BUFFER_PCT)) / 100)
-        ).quantize(Decimal(1).scaleb(-self.ti.price_precision), rounding=ROUND_CEILING)
-        stop_pct = float(
-            ((stop / Decimal(str(current_price)) - 1) * 100).quantize(
-                Decimal("0.0001"), rounding=ROUND_CEILING
-            )
-        )
-        if not 0 < stop_pct < 100:
+        api = self.ti.api
+        if not isinstance(api, KucoinFutures):
             return
+        protection = await resolve_entry_protection(
+            frames={15: self.ti.df_15m, 5: self.ti.df_5m},
+            candle_cache=self.ti.protection_candles,
+            api=api,
+            symbol=self.ti.symbol,
+            position=Position.short,
+            current_price=current_price,
+            now_ms=int(now * 1000),
+            price_precision=self.ti.price_precision,
+            not_before_ms=int(pattern["later_open_time"]),
+            buffer_pct=self.STOP_BUFFER_PCT,
+        )
+        if protection is None:
+            return
+        stop = protection.stop_price
+        stop_pct = protection.distance_pct
         leverage = indicators["proposed_futures_leverage"]
         indicators.update(
             {
@@ -466,6 +475,10 @@ class DarkKnight:
                 "price_crossings_six_hours": crossings,
                 "stop_loss_price_at_signal": float(stop),
                 "stop_loss_pct": stop_pct,
+                "protection_interval_minutes": protection.interval_minutes,
+                "protection_swing_open_time_ms": protection.swing_open_time_ms,
+                "protection_confirmation_time_ms": protection.confirmation_time_ms,
+                "protection_candle_range_pct": protection.candle_range_pct,
                 "futures_leverage": leverage,
                 "leverage_tiers": [
                     {"minimum_quality": threshold, "leverage": level, "tier": tier}
@@ -493,7 +506,7 @@ class DarkKnight:
                 take_profit=self.TRAILING_PROFIT_PCT,
                 trailing=True,
                 trailing_profit=self.TRAILING_PROFIT_PCT,
-                trailing_deviation=self.TRAILING_DEVIATION_PCT,
+                trailing_deviation=protection.distance_pct,
                 recovery_params=None,
             ),
             bb_spreads=HABollinguerSpread(

@@ -1,3 +1,4 @@
+from tests.test_top_gainer_short import entry_protection as entry_protection
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -274,7 +275,7 @@ async def test_persists_proposed_leverage_and_never_requests_autotrade(environme
     assert value.score == indicators["quality_score"]
     assert indicators["observation_only"] is True
     assert indicators["stop_loss_price_at_signal"] > 136
-    assert value.bot_params.stop_loss == pytest.approx(2.7556)
+    assert value.bot_params.stop_loss == 2.5
     ctx.at_consumer.process_autotrade_restrictions.assert_not_awaited()
     ctx.finalize_signal_bot_params.assert_not_called()
     message = ctx.telegram_notifier.dispatch_signal.await_args.args[0]

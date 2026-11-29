@@ -1,7 +1,6 @@
 import logging
-from asyncio import TaskGroup, gather
+from asyncio import gather
 from dataclasses import asdict
-from decimal import ROUND_CEILING, Decimal
 from math import floor, isfinite
 from time import time
 from typing import TYPE_CHECKING, Any
@@ -11,21 +10,22 @@ from pybinbot import (
     BotBase,
     EntryMode,
     HABollinguerSpread,
-    MarketBreadthSeries,
     MarketType,
+    KucoinFutures,
     Position,
     SignalsConsumer,
     round_numbers,
     timestamp_sort_key,
 )
-from pybinbot.shared.price_crossings import (
+from pybinbot.strategy.swing_protection import PROTECTION_LOOKBACK_MS
+from pybinbot.strategy.price_crossings import (
     CHOP_CROSSING_THRESHOLD,
     CHOP_CROSSING_SCORE_PENALTY,
     CHOP_LOOKBACK_HOURS,
     price_crossings_six_hours,
 )
 
-from shared.higher_low import confirmed_higher_low
+from shared.swing_protection import resolve_entry_protection
 from shared.cvd import CvdDirection, calculate_cvd_direction, cvd_telegram_line
 from shared.utils import build_links_msg, format_context_timestamp_line
 from shared.lower_high_pattern import LowerHighPattern
@@ -35,16 +35,16 @@ if TYPE_CHECKING:
 
 
 class TopGainerShort:
-    """Short a fresh 15m lower high when BTC or breadth confirms a higher low.
+    """Short a fresh 15m lower high with falling symbol and market CVD.
 
     Reject at three current-price crossings over six hours, including wicks.
     Top-10 gains above 20%, strong gains, and historical stretch boost the score; crossings
     penalize it. The final score sets leverage from 1x to 5x.
 
-    Use a full-position stop based on the lower high, capped at 2.5% from entry,
+    Use a full-position stop based on a recent refined swing within 2.5% of entry,
     without dynamic position sizing.
     The strategy sets initial margin from autotrade settings.
-    Enter through a conditional limit at the signal price with the default six-hour expiry.
+    Enter through a conditional limit that expires when its protection swing reaches three hours old.
     Require a fresh, tight order book with sufficient depth on both sides.
     Require falling symbol and aggregate CVD (negative slopes, Pearson r <= -0.70).
     Autotrade runs in staging and production, with recovery disabled.
@@ -56,17 +56,12 @@ class TopGainerShort:
     LOWER_HIGH_STOP_BUFFER_PCT = 2.0
     MAX_STOP_LOSS_PCT = 2.5
     TRAILING_PROFIT_PCT = 4.5
-    # trailing_profit - trailing_deviation equals the candle swing range, so the
-    # deviation never drops below this floor on very large swings.
     MIN_TRAILING_DEVIATION_PCT = 0.5
 
     TOP_GAINER_RANK_LIMIT = 10
     MIN_TOP_GAINER_GAIN_PCT = 20.0
     MAX_WATCH_SNAPSHOT_GAP_SECONDS = 90 * 60
     STRONG_GAIN_THRESHOLD_PCT = 20.0
-    HIGHER_LOW_LOOKBACK_SAMPLES = 40
-    HIGHER_LOW_FRACTAL_WING = 2
-    MAX_HIGHER_LOW_AGE_SECONDS = 30 * 60
     MAX_GAINERS_SNAPSHOT_AGE_SECONDS = 75 * 60
     CVD_REQUEST_LIMIT = 15
 
@@ -115,7 +110,6 @@ class TopGainerShort:
         self.price_precision = cls.price_precision
         self.telegram_notifier = cls.telegram_notifier
         self.at_consumer = cls.at_consumer
-        self.market_breadth_data: MarketBreadthSeries | None = cls.market_breadth_data
         self.gainers_losers_series = cls.gainers_losers_series
         self.strategy_cooldowns = cls.strategy_cooldowns
         self._last_emitted_confirmation_open_time: int | None = None
@@ -245,63 +239,6 @@ class TopGainerShort:
         return pattern
 
     @classmethod
-    def _breadth_higher_low(
-        cls, breadth: MarketBreadthSeries | None, *, now_seconds: float
-    ) -> dict[str, float] | None:
-        """Confirm an unbroken higher low on the signed breadth index."""
-        if breadth is None or len(breadth.timestamp) != len(breadth.market_breadth):
-            return None
-
-        samples: list[tuple[float, float]] = []
-        for timestamp, value in zip(
-            breadth.timestamp, breadth.market_breadth, strict=True
-        ):
-            timestamp_seconds = timestamp_sort_key(timestamp)
-            if timestamp_seconds is None or not isfinite(timestamp_seconds):
-                return None
-            samples.append((timestamp_seconds, value))
-        pattern = confirmed_higher_low(
-            samples,
-            now_seconds=now_seconds,
-            lookback_samples=cls.HIGHER_LOW_LOOKBACK_SAMPLES,
-            fractal_wing=cls.HIGHER_LOW_FRACTAL_WING,
-            max_age_seconds=cls.MAX_HIGHER_LOW_AGE_SECONDS,
-            max_gap_seconds=cls.MAX_HIGHER_LOW_AGE_SECONDS,
-        )
-        if pattern is None:
-            return None
-        return {f"breadth_{name}": value for name, value in pattern.items()}
-
-    @classmethod
-    def _btc_higher_low(
-        cls, df: DataFrame | None, *, now_seconds: float
-    ) -> dict[str, float] | None:
-        if df is None or not {"low", "close_time"}.issubset(df.columns):
-            return None
-        close_times = to_numeric(df["close_time"], errors="coerce")
-        if not close_times.map(isfinite).all():
-            return None
-        completed = close_times < now_seconds * 1000
-        lows = to_numeric(df.loc[completed, "low"], errors="coerce")
-        samples = [
-            (float(timestamp) / 1000, float(low))
-            for timestamp, low in zip(close_times.loc[completed], lows, strict=True)
-        ]
-        pattern = confirmed_higher_low(
-            samples,
-            now_seconds=now_seconds,
-            lookback_samples=cls.HIGHER_LOW_LOOKBACK_SAMPLES,
-            fractal_wing=cls.HIGHER_LOW_FRACTAL_WING,
-            max_age_seconds=cls.MAX_HIGHER_LOW_AGE_SECONDS,
-            max_gap_seconds=15 * 60,
-        )
-        if pattern is None or any(
-            low <= 0 for _, low in sorted(samples)[-cls.HIGHER_LOW_LOOKBACK_SAMPLES :]
-        ):
-            return None
-        return {f"btc_{name}": value for name, value in pattern.items()}
-
-    @classmethod
     def _stretch_context(
         cls,
         df: DataFrame | None,
@@ -409,37 +346,13 @@ class TopGainerShort:
             logging.info("%s skipped: no_fresh_confirmed_lower_high", self.ALGO)
             return
 
-        async with TaskGroup() as calculations:
-            breadth_task = calculations.create_task(
-                pool.calculate(
-                    self._breadth_higher_low,
-                    self.market_breadth_data,
-                    now_seconds=now_seconds,
-                )
-            )
-            btc_task = calculations.create_task(
-                pool.calculate(
-                    self._btc_higher_low,
-                    self.ti.df_btc_15m,
-                    now_seconds=now_seconds,
-                )
-            )
-            crossings_task = calculations.create_task(
-                pool.calculate(
-                    price_crossings_six_hours,
-                    self.ti.df_15m,
-                    current_price,
-                    now_ms=now_seconds * 1000,
-                    interval_ms=self.candlestick_interval.get_ms(),
-                )
-            )
-        breadth_context = breadth_task.result()
-        btc_context = btc_task.result()
-        if breadth_context is None and btc_context is None:
-            logging.info("%s skipped: no_valid_btc_or_breadth_higher_low", self.ALGO)
-            return
-
-        crossings = crossings_task.result()
+        crossings = await pool.calculate(
+            price_crossings_six_hours,
+            self.ti.df_15m,
+            current_price,
+            now_ms=now_seconds * 1000,
+            interval_ms=self.candlestick_interval.get_ms(),
+        )
         if crossings is None:
             logging.info("%s skipped: six_hour_candle_history_invalid", self.ALGO)
             return
@@ -453,34 +366,28 @@ class TopGainerShort:
         if not isfinite(lower_high_price) or current_price >= lower_high_price:
             logging.info("%s skipped: lower_high_already_reclaimed", self.ALGO)
             return
-        # Trailing deviation sits below trailing profit by the 15m candle swing
-        # range (swing low to first peak), so the trail locks in that range.
-        trailing_deviation_pct = float(
-            max(
-                Decimal(str(self.TRAILING_PROFIT_PCT))
-                - Decimal(str(lower_high["rise_pct"])),
-                Decimal(str(self.MIN_TRAILING_DEVIATION_PCT)),
-            ).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
-        )
-        # Round upward to keep the short stop outside the pattern.
-        stop_price = (
-            Decimal(str(lower_high_price))
-            * (1 + Decimal(str(self.LOWER_HIGH_STOP_BUFFER_PCT)) / 100)
-        ).quantize(Decimal(1).scaleb(-self.price_precision), rounding=ROUND_CEILING)
-        stop_loss_price = float(stop_price)
-        stop_loss_pct = float(
-            ((stop_price / Decimal(str(current_price)) - 1) * 100).quantize(
-                Decimal("0.0001"), rounding=ROUND_CEILING
-            )
-        )
-        if not 0 < stop_loss_pct < 100:
-            logging.info("%s skipped: lower_high_stop_invalid", self.ALGO)
+        api = self.ti.api
+        if not isinstance(api, KucoinFutures):
             return
-        if stop_loss_pct > self.MAX_STOP_LOSS_PCT:
-            stop_loss_pct = self.MAX_STOP_LOSS_PCT
-            stop_loss_price = float(
-                Decimal(str(current_price)) * (1 + Decimal(str(stop_loss_pct)) / 100)
-            )
+        protection = await resolve_entry_protection(
+            frames={15: self.ti.df_15m, 5: self.ti.df_5m},
+            candle_cache=self.ti.protection_candles,
+            api=api,
+            symbol=self.symbol,
+            position=Position.short,
+            current_price=current_price,
+            now_ms=int(now_seconds * 1000),
+            price_precision=self.price_precision,
+            not_before_ms=int(lower_high["later_open_time"]),
+            buffer_pct=self.LOWER_HIGH_STOP_BUFFER_PCT,
+            max_distance_pct=self.MAX_STOP_LOSS_PCT,
+        )
+        if protection is None:
+            logging.info("%s skipped: no_recent_safe_swing_protection", self.ALGO)
+            return
+        stop_loss_price = protection.stop_price
+        stop_loss_pct = protection.distance_pct
+        trailing_deviation_pct = protection.distance_pct
 
         confirmation_open_time = int(lower_high["confirmation_open_time"])
         if self._already_emitted(confirmation_open_time):
@@ -547,8 +454,6 @@ class TopGainerShort:
             "lower_high_second_peak": lower_high["later_high"],
             "lower_high_drop_pct": lower_high["drop_pct"],
             "lower_high_confirmation_open_time": confirmation_open_time,
-            "breadth_higher_low_confirmed": breadth_context is not None,
-            "btc_higher_low_confirmed": btc_context is not None,
             "price_crossings_six_hours": crossings,
             "chop_crossing_threshold": CHOP_CROSSING_THRESHOLD,
             "chop_score_penalty_per_crossing": CHOP_CROSSING_SCORE_PENALTY,
@@ -571,10 +476,13 @@ class TopGainerShort:
             "entry_cooldown_minutes": self.ENTRY_COOLDOWN_MINUTES,
             "trailing_profit_pct": self.TRAILING_PROFIT_PCT,
             "trailing_deviation_pct": trailing_deviation_pct,
-            "trailing_swing_range_pct": lower_high["rise_pct"],
+            "protection_interval_minutes": protection.interval_minutes,
+            "protection_swing_open_time_ms": protection.swing_open_time_ms,
+            "protection_confirmation_time_ms": protection.confirmation_time_ms,
+            "protection_candle_range_pct": protection.candle_range_pct,
+            "protection_expires_at": protection.swing_open_time_ms
+            + PROTECTION_LOOKBACK_MS,
             "protective_exit": "full_stop_loss",
-            **(breadth_context if breadth_context is not None else {}),
-            **(btc_context if btc_context is not None else {}),
         }
 
         value = SignalsConsumer(
@@ -589,6 +497,8 @@ class TopGainerShort:
                 market_type=MarketType.FUTURES,
                 entry_mode=EntryMode.conditional_limit,
                 entry_price=current_price,
+                created_at=int(now_seconds * 1000),
+                entry_expires_at=protection.swing_open_time_ms + PROTECTION_LOOKBACK_MS,
                 cooldown=self.ENTRY_COOLDOWN_MINUTES,
                 dynamic_trailing=False,
                 dynamic_position_sizing=False,
@@ -642,28 +552,16 @@ class TopGainerShort:
             if top_gainer_watch is not None
             else f"- Top-gainer context: no fresh top-10 membership above {self.MIN_TOP_GAINER_GAIN_PCT}%"
         )
-        breadth_line = (
-            f"- Breadth higher low confirmed: {round_numbers(breadth_context['breadth_higher_low_first_trough'], 4)} -> {round_numbers(breadth_context['breadth_higher_low_second_trough'], 4)}; latest index: {round_numbers(breadth_context['breadth_latest'], 4)}"
-            if breadth_context is not None
-            else "- Breadth higher low confirmed: No"
-        )
-        btc_line = (
-            f"- BTC higher low confirmed: {round_numbers(btc_context['btc_higher_low_first_trough'], 4)} -> {round_numbers(btc_context['btc_higher_low_second_trough'], 4)}; latest low: {round_numbers(btc_context['btc_latest'], 4)}"
-            if btc_context is not None
-            else "- BTC higher low confirmed: No"
-        )
         msg = f"""
             - [{self.config.env}] <strong>#{self.ALGO} algorithm</strong> #{self.symbol}
             - Action: SHORT ENTRY
             - Current price: {round_numbers(current_price, self.price_precision)}
-            - Entry: conditional limit at {round_numbers(current_price, self.price_precision)}; expires six hours after signal creation
-            - Rule intent: SHORT when price confirms a lower high and BTC or the breadth index has a confirmed higher low; current top-10 gainers above {self.MIN_TOP_GAINER_GAIN_PCT}% receive a score bonus
+            - Entry: conditional limit at {round_numbers(current_price, self.price_precision)}; expires when the protection swing reaches three hours old
+            - Rule intent: SHORT when price confirms a lower high and symbol and market CVD are falling; current top-10 gainers above {self.MIN_TOP_GAINER_GAIN_PCT}% receive a score bonus
             {top_gainer_lines}
             - Top-gainer score bonus: +{top_gainer_score}
             - Strong-gainer threshold (>= {self.STRONG_GAIN_THRESHOLD_PCT}%): {"Yes" if strong_gainer else "No"}
             - Lower high first / second peak: {round_numbers(lower_high["earlier_high"], self.price_precision)} / {round_numbers(lower_high["later_high"], self.price_precision)}
-            {breadth_line}
-            {btc_line}
             {cvd_telegram_line("Symbol CVD", cvd_symbol)}
             {cvd_telegram_line("Market CVD", cvd_aggregate)}
             {self._stretch_telegram_line(stretch, stretch_score, max_gain_24h_pct)}
@@ -673,7 +571,8 @@ class TopGainerShort:
             - Current-price crossings over 6h: {crossings}; rejected at {CHOP_CROSSING_THRESHOLD}+; score penalty: {CHOP_CROSSING_SCORE_PENALTY} per crossing
             - Initial stop: {stop_loss_price} ({stop_loss_pct}%; {self.MAX_STOP_LOSS_PCT}% maximum)
             - Position sizing: fixed after entry; no automatic reductions or increases
-            - Stop behavior: full-position stop based on the lower high, capped at {self.MAX_STOP_LOSS_PCT}% from entry; no reversal position
+            - Stop behavior: full-position stop on a confirmed {protection.interval_minutes}m swing within {self.MAX_STOP_LOSS_PCT}% of entry; no reversal position
+            - Protection swing: {protection.swing_open_time_ms}; maximum age three hours
             - Trailing fallback: arms after {self.TRAILING_PROFIT_PCT}% profit with {trailing_deviation_pct}% deviation
             - Pair cooldown: {self.ENTRY_COOLDOWN_MINUTES} minutes
             - Confidence score: {score}

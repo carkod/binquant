@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from asyncio import CancelledError
-from threading import Barrier, get_ident
+from threading import get_ident
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -14,16 +14,19 @@ from pybinbot import (
     GainerLoserEntry,
     GainersLosersSnapshot,
     KucoinKlineIntervals,
+    KucoinFutures,
     MarketBreadthSeries,
     MarketType,
     SymbolModel,
 )
 
-from pybinbot.shared.price_crossings import (
+from pybinbot.strategy.price_crossings import (
     CHOP_CROSSING_SCORE_PENALTY,
     CHOP_CROSSING_THRESHOLD,
     price_crossings_six_hours,
 )
+
+from pybinbot.strategy.swing_protection import SwingProtection
 
 from shared.order_book_liquidity import LiquidityAssessment
 from shared.calculation_pool import CalculationPool
@@ -46,6 +49,30 @@ HIGHER_LOW_BREADTH = [-1 + i * 0.01 for i in range(30)] + [
 
 BAR_MS = 15 * 60 * 1000
 BASE_OPEN_TIME_MS = int(NOW.timestamp() * 1000) // BAR_MS * BAR_MS - 40 * BAR_MS
+
+
+@pytest.fixture(autouse=True)
+def entry_protection(monkeypatch):
+    async def resolve(**kwargs):
+        price = kwargs["current_price"]
+        if price < 100:
+            return None
+        distance = 2.5
+        return SwingProtection(
+            interval_minutes=5,
+            swing_open_time_ms=int(NOW.timestamp() * 1000) - 15 * 60_000,
+            confirmation_time_ms=int(NOW.timestamp() * 1000) - 1,
+            stop_price=price * (1 + distance / 100),
+            distance_pct=distance,
+            candle_range_pct=1.0,
+        )
+
+    resolver = AsyncMock(side_effect=resolve)
+    monkeypatch.setattr(
+        "strategies.top_gainer_short.resolve_entry_protection", resolver
+    )
+    monkeypatch.setattr("strategies.dark_knight.resolve_entry_protection", resolver)
+    return resolver
 
 
 def make_market_breadth(
@@ -204,6 +231,9 @@ def make_context(
         symbol_df.loc[10, "low"] = 105.0
 
     return SimpleNamespace(
+        api=Mock(spec=KucoinFutures),
+        df_5m=pd.DataFrame(),
+        protection_candles={},
         calculation_pool=SimpleNamespace(
             calculate=AsyncMock(
                 side_effect=lambda operation, *args, **kwargs: operation(
@@ -272,28 +302,20 @@ def fixed_strategy_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_strategy_tracks_watch_duration_and_confirmed_breadth_higher_low() -> None:
+def test_strategy_tracks_top_gainer_watch_duration() -> None:
     strategy = TopGainerShort(cast(Any, make_context()))
 
     watch = strategy._top_gainer_watch()
-    breadth = strategy._breadth_higher_low(
-        strategy.market_breadth_data, now_seconds=NOW.timestamp()
-    )
 
     assert watch is not None
     assert watch["top_gainer_watch_hours"] == 6.0
-    assert breadth is not None
-    assert breadth["breadth_higher_low_first_trough"] == -0.5
-    assert breadth["breadth_higher_low_second_trough"] == -0.3
-    assert (
-        breadth["breadth_higher_low_confirmation_timestamp"]
-        == (NOW - timedelta(minutes=5)).timestamp()
-    )
 
 
 @pytest.mark.asyncio
-async def test_signal_emits_protected_short_for_complete_bearish_setup() -> None:
+async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> None:
     context = make_context()
+    del context.market_breadth_data
+    del context.df_btc_15m
 
     await TopGainerShort(cast(Any, context)).signal(
         current_price=135.0,
@@ -311,7 +333,7 @@ async def test_signal_emits_protected_short_for_complete_bearish_setup() -> None
     assert value.bot_params.entry_mode == EntryMode.conditional_limit
     assert value.bot_params.entry_price == 135.0
     assert value.bot_params.entry_expires_at == (
-        value.bot_params.created_at + 6 * 60 * 60 * 1000
+        int(NOW.timestamp() * 1000) - 15 * 60000 + 3 * 60 * 60000
     )
     assert {"entry_mode", "entry_price"} <= value.bot_params.model_fields_set
     assert value.bot_params.stop_loss == 2.5
@@ -320,9 +342,7 @@ async def test_signal_emits_protected_short_for_complete_bearish_setup() -> None
     assert value.bot_params.take_profit == 4.5
     assert value.bot_params.trailing is True
     assert value.bot_params.trailing_profit == 4.5
-    assert (
-        value.bot_params.trailing_deviation == TopGainerShort.MIN_TRAILING_DEVIATION_PCT
-    )
+    assert value.bot_params.trailing_deviation == 2.5
     assert value.bot_params.recovery_params is None
     assert value.bot_params.recovery_params is None
     assert "recovery_params" in value.bot_params.model_fields_set
@@ -333,17 +353,15 @@ async def test_signal_emits_protected_short_for_complete_bearish_setup() -> None
     assert indicators["current_top_gainer"] is True
     assert indicators["top_gainer_score_bonus"] == 2.0
     assert indicators["strong_gainer"] is True
-    assert indicators["breadth_higher_low_confirmed"] is True
-    assert indicators["breadth_higher_low_first_trough"] == -0.5
-    assert indicators["breadth_higher_low_second_trough"] == -0.3
-    assert indicators["btc_higher_low_confirmed"] is False
-    assert "btc_higher_low_first_trough" not in indicators
-    assert "breadth_falling_three_hours" not in indicators
     msg = context.telegram_notifier.dispatch_signal.call_args.args[0]
-    assert "Entry: conditional limit at 135.0; expires six hours" in msg
-    assert "Breadth higher low confirmed: -0.5 -> -0.3" in msg
-    assert "BTC higher low confirmed: No" in msg
-    assert "Breadth falling" not in msg
+    assert (
+        "Entry: conditional limit at 135.0; expires when the protection swing reaches three hours old"
+        in msg
+    )
+    assert (
+        "SHORT when price confirms a lower high and symbol and market CVD are falling"
+        in msg
+    )
     assert indicators["lower_high_first_peak"] == 145.0
     assert indicators["lower_high_second_peak"] == 136.0
     assert indicators["price_crossings_six_hours"] == 0
@@ -353,9 +371,7 @@ async def test_signal_emits_protected_short_for_complete_bearish_setup() -> None
     assert indicators["stop_loss_price_at_signal"] == 138.375
     assert indicators["protective_exit"] == "full_stop_loss"
     assert "no automatic reductions or increases" in msg
-    assert (
-        "full-position stop based on the lower high, capped at 2.5% from entry" in msg
-    )
+    assert "full-position stop on a confirmed 5m swing within 2.5% of entry" in msg
     assert value.score == 3.5
     context.regime_telegram_lines.assert_called_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(value)
@@ -436,7 +452,7 @@ async def test_signal_uses_lower_high_stop_without_hourly_candles() -> None:
 
     msg = context.telegram_notifier.dispatch_signal.call_args.args[0]
     assert "Initial stop: 138.375 (2.5%; 2.5% maximum)" in msg
-    assert "Trailing fallback: arms after 4.5% profit with 0.5% deviation" in msg
+    assert "Trailing fallback: arms after 4.5% profit with 2.5% deviation" in msg
     assert "Autotrade: enabled" in msg
 
 
@@ -526,119 +542,6 @@ async def test_signal_emits_without_top_gainer_bonus_when_ranking_is_unavailable
     assert "Top-gainer score bonus: +0.0" in msg
     assert "SHORT when price confirms a lower high" in msg
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(value)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("btc_state", ["falling", "rising", "missing"])
-async def test_breadth_confirmation_passes_without_btc_higher_low_or_score_change(
-    btc_state: str,
-) -> None:
-    context = make_context(btc_df=make_btc_df(downtrend=btc_state == "falling"))
-    if btc_state == "missing":
-        context.df_btc_15m = pd.DataFrame()
-
-    await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
-
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    assert value.score == 3.5
-
-
-@pytest.mark.parametrize("offset", [0.0, 0.5, 0.6])
-def test_breadth_higher_low_handles_negative_zero_and_positive_troughs(offset):
-    context = make_context(
-        breadth=make_market_breadth(breadth=[v + offset for v in HIGHER_LOW_BREADTH])
-    )
-
-    pattern = TopGainerShort(cast(Any, context))._breadth_higher_low(
-        context.market_breadth_data, now_seconds=NOW.timestamp()
-    )
-
-    assert pattern is not None
-    assert pattern["breadth_higher_low_rise"] == pytest.approx(0.2)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "case",
-    [
-        "missing",
-        "stale",
-        "future",
-        "short",
-        "monotonic",
-        "equal_lows",
-        "lower_low",
-        "unconfirmed",
-        "breached",
-        "breached_then_recovered",
-        "nan",
-        "infinity",
-        "gap",
-        "duplicates",
-        "misaligned",
-        "invalid_timestamp",
-        "newer_lower_low",
-    ],
-)
-async def test_signal_blocks_without_valid_breadth_higher_low(case: str) -> None:
-    breadth = make_market_breadth()
-    values = list(HIGHER_LOW_BREADTH)
-    if case == "stale":
-        breadth = make_market_breadth(latest_at=NOW - timedelta(minutes=31))
-    elif case == "future":
-        breadth = make_market_breadth(latest_at=NOW + timedelta(minutes=1))
-    elif case == "short":
-        breadth = make_market_breadth(breadth=values[1:])
-    elif case == "monotonic":
-        breadth.market_breadth = [i / 100 for i in range(40)]
-    elif case == "equal_lows":
-        breadth.market_breadth[37] = -0.5
-    elif case == "lower_low":
-        breadth.market_breadth[37] = -0.6
-    elif case == "unconfirmed":
-        breadth.market_breadth[-3:] = [-0.1, -0.3, -0.1]
-    elif case == "breached":
-        breadth = make_market_breadth(breadth=values + [-0.4])
-    elif case == "breached_then_recovered":
-        breadth = make_market_breadth(breadth=values + [-0.4, 0.0])
-    elif case == "newer_lower_low":
-        breadth = make_market_breadth(breadth=values + [-0.4, -0.2, 0.0])
-    elif case in {"nan", "infinity"}:
-        breadth.market_breadth[-1] = float("nan" if case == "nan" else "inf")
-    elif case == "gap":
-        breadth.timestamp[0] = (NOW - timedelta(hours=12)).isoformat()
-    elif case == "duplicates":
-        breadth.timestamp[-1] = breadth.timestamp[-2]
-    elif case == "misaligned":
-        breadth.timestamp.pop()
-    elif case == "invalid_timestamp":
-        breadth.timestamp[-1] = "invalid"
-    context = make_context(breadth=breadth)
-    if case == "missing":
-        context.market_breadth_data = None
-
-    await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
-
-    context.dispatch_signal_record.assert_not_awaited()
-    context.telegram_notifier.dispatch_signal.assert_not_awaited()
-    context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
-
-
-def test_breadth_pattern_remains_valid_after_confirmation_until_breached():
-    breadth = make_market_breadth(breadth=HIGHER_LOW_BREADTH + [0.1, 0.2])
-    # API order is irrelevant as long as timestamp/value pairs remain intact.
-    breadth.timestamp.reverse()
-    breadth.market_breadth.reverse()
-    pattern = TopGainerShort(
-        cast(Any, make_context(breadth=breadth))
-    )._breadth_higher_low(breadth, now_seconds=NOW.timestamp())
-
-    assert pattern is not None
-    assert (
-        pattern["breadth_higher_low_confirmation_timestamp"]
-        == (NOW - timedelta(minutes=35)).timestamp()
-    )
-    assert pattern["breadth_latest"] == 0.2
 
 
 @pytest.mark.asyncio
@@ -1036,40 +939,30 @@ async def test_signal_rejects_stop_distance_outside_dynamic_sizing_range(
 
 
 @pytest.mark.asyncio
-async def test_rounded_pattern_stop_cannot_exceed_maximum_loss():
-    context = make_context()
-    context.price_precision = 0
-
-    await TopGainerShort(cast(Any, context)).signal(135.0, 140.0, 132.0, 120.0)
-
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-    assert indicators["stop_loss_price_at_signal"] == 138.375
-    assert indicators["stop_loss_pct"] == 2.5
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "current_price,expected_loss,expected_stop",
-    [(135.0, 2.5, 138.375), (135.5, 2.3764, 138.72)],
-)
-async def test_stop_loss_caps_wide_stops_and_preserves_tighter_stops(
-    monkeypatch, current_price, expected_loss, expected_stop
+async def test_missing_recent_protection_blocks_entry_and_can_retry_same_signal(
+    entry_protection,
 ):
     context = make_context()
-    monkeypatch.setattr(
-        "strategies.top_gainer_short.price_crossings_six_hours",
-        lambda *args, **kwargs: 0,
+    strategy = TopGainerShort(cast(Any, context))
+    entry_protection.side_effect = None
+    entry_protection.return_value = None
+    await strategy.signal(135, 140, 132, 120)
+    context.dispatch_signal_record.assert_not_awaited()
+    context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
+    entry_protection.return_value = SwingProtection(
+        1,
+        int(NOW.timestamp() * 1000) - 180000,
+        int(NOW.timestamp() * 1000) - 1,
+        137.7,
+        2.0,
+        0.8,
     )
-
-    await TopGainerShort(cast(Any, context)).signal(current_price, 140.0, 132.0, 120.0)
-
-    signal = context.dispatch_signal_record.await_args.kwargs
-    assert signal["value"].bot_params.stop_loss == expected_loss
-    assert signal["indicators"]["stop_loss_pct"] == expected_loss
-    assert signal["indicators"]["stop_loss_price_at_signal"] == expected_stop
-    assert expected_loss <= TopGainerShort.MAX_STOP_LOSS_PCT
-    message = context.telegram_notifier.dispatch_signal.await_args.args[0]
-    assert f"Initial stop: {expected_stop} ({expected_loss}%; 2.5% maximum)" in message
+    await strategy.signal(135, 140, 132, 120)
+    context.dispatch_signal_record.assert_awaited_once()
+    assert (
+        context.dispatch_signal_record.await_args.kwargs["value"].bot_params.stop_loss
+        == 2.0
+    )
 
 
 @pytest.mark.parametrize(
@@ -1135,160 +1028,6 @@ async def test_emitted_leverage_uses_final_score_after_crossing_penalty(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "breadth_confirmed,btc_confirmed",
-    [(True, False), (False, True), (True, True), (False, False)],
-)
-async def test_signal_passes_if_either_btc_or_breadth_has_confirmed_higher_low(
-    breadth_confirmed, btc_confirmed
-):
-    context = make_context(
-        breadth=make_market_breadth()
-        if breadth_confirmed
-        else make_market_breadth(breadth=[i / 100 for i in range(40)]),
-        btc_df=make_btc_higher_low_df() if btc_confirmed else pd.DataFrame(),
-    )
-    await TopGainerShort(cast(Any, context)).signal(135, 95, 92, 87)
-    if not breadth_confirmed and not btc_confirmed:
-        context.dispatch_signal_record.assert_not_awaited()
-        context.telegram_notifier.dispatch_signal.assert_not_awaited()
-        context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
-        return
-    context.dispatch_signal_record.assert_awaited_once()
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-    assert indicators["breadth_higher_low_confirmed"] is breadth_confirmed
-    assert indicators["btc_higher_low_confirmed"] is btc_confirmed
-    assert context.dispatch_signal_record.await_args.kwargs["value"].score == 3.5
-    msg = context.telegram_notifier.dispatch_signal.call_args.args[0]
-    assert "BTC or the breadth index has a confirmed higher low" in msg
-    if btc_confirmed:
-        assert indicators["btc_higher_low_first_trough"] == 85
-        assert indicators["btc_higher_low_second_trough"] == 91
-        assert "BTC higher low confirmed: 85.0 -> 91.0" in msg
-    else:
-        assert "btc_higher_low_first_trough" not in indicators
-        assert "BTC higher low confirmed: No" in msg
-    if not breadth_confirmed:
-        assert "breadth_higher_low_first_trough" not in indicators
-        assert "Breadth higher low confirmed: No" in msg
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["missing", "stale", "nan", "invalid_timestamps"])
-async def test_valid_btc_higher_low_passes_when_breadth_is_unavailable_or_invalid(case):
-    breadth = make_market_breadth()
-    if case == "stale":
-        breadth = make_market_breadth(latest_at=NOW - timedelta(minutes=31))
-    elif case == "nan":
-        breadth.market_breadth[-1] = float("nan")
-    elif case == "invalid_timestamps":
-        breadth.timestamp[-1] = "invalid"
-    context = make_context(breadth=breadth, btc_df=make_btc_higher_low_df())
-    if case == "missing":
-        context.market_breadth_data = None
-    await TopGainerShort(cast(Any, context)).signal(135, 95, 92, 87)
-    context.dispatch_signal_record.assert_awaited_once()
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-    assert indicators["btc_higher_low_confirmed"] is True
-    assert indicators["breadth_higher_low_confirmed"] is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("breadth_confirmed", [False, True])
-@pytest.mark.parametrize(
-    "case",
-    [
-        "missing",
-        "stale",
-        "insufficient",
-        "gap",
-        "duplicate",
-        "nan",
-        "inf",
-        "nonpositive",
-        "invalid_timestamps",
-        "missing_columns",
-        "lower_low",
-        "equal_low",
-        "breached",
-        "unconfirmed",
-    ],
-)
-async def test_invalid_btc_higher_low_does_not_confirm_and_cannot_veto_valid_breadth(
-    case, breadth_confirmed
-):
-    values = [100 + value * 30 for value in HIGHER_LOW_BREADTH]
-    frame = make_btc_higher_low_df()
-    if case == "stale":
-        frame["close_time"] -= 31 * 60 * 1000
-    elif case == "insufficient":
-        frame = frame.iloc[1:]
-    elif case == "gap":
-        frame = make_btc_higher_low_df([103] + values).drop(index=10)
-    elif case == "duplicate":
-        frame.at[10, "close_time"] = frame["close_time"].iloc[9]
-    elif case in {"nan", "inf", "nonpositive"}:
-        frame.loc[10, "low"] = 0 if case == "nonpositive" else float(case)
-    elif case == "invalid_timestamps":
-        frame.loc[10, "close_time"] = float("nan")
-    elif case == "missing_columns":
-        frame = frame.drop(columns=["low"])
-    elif case in {"lower_low", "equal_low"}:
-        frame.loc[37, "low"] = 84 if case == "lower_low" else 85
-    elif case == "breached":
-        frame = make_btc_higher_low_df(values + [90])
-    elif case == "unconfirmed":
-        frame = make_btc_higher_low_df(values[:-1])
-    context = make_context(
-        btc_df=frame,
-        breadth=make_market_breadth()
-        if breadth_confirmed
-        else make_market_breadth(breadth=[i / 100 for i in range(40)]),
-    )
-    if case == "missing":
-        context.df_btc_15m = None
-    strategy = TopGainerShort(cast(Any, context))
-    assert (
-        strategy._btc_higher_low(strategy.ti.df_btc_15m, now_seconds=NOW.timestamp())
-        is None
-    )
-    await strategy.signal(135, 95, 92, 87)
-    if breadth_confirmed:
-        context.dispatch_signal_record.assert_awaited_once()
-        indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-        assert indicators["breadth_higher_low_confirmed"] is True
-        assert indicators["btc_higher_low_confirmed"] is False
-    else:
-        context.dispatch_signal_record.assert_not_awaited()
-
-
-def test_btc_higher_low_uses_completed_candles_and_remains_valid_after_confirmation():
-    values = [100 + value * 30 for value in HIGHER_LOW_BREADTH]
-    frame = make_btc_higher_low_df(values + [101, 102])
-    current_open = int(NOW.timestamp() * 1000) // BAR_MS * BAR_MS
-    # A forming wick below the trough cannot invalidate completed structure.
-    frame.loc[len(frame)] = [current_open, current_open + BAR_MS - 1, 90, 103, 91]
-    frame = frame.iloc[::-1]
-    strategy = TopGainerShort(cast(Any, make_context(btc_df=frame)))
-    pattern = strategy._btc_higher_low(
-        strategy.ti.df_btc_15m, now_seconds=NOW.timestamp()
-    )
-    assert pattern is not None
-    assert pattern["btc_higher_low_first_trough"] == 85
-    assert pattern["btc_higher_low_second_trough"] == 91
-    assert pattern["btc_latest"] == 102
-
-
-@pytest.mark.asyncio
-async def test_btc_higher_low_does_not_bypass_the_symbol_lower_high_trigger():
-    context = make_context(
-        btc_df=make_btc_higher_low_df(), symbol_df=make_no_lower_high_df()
-    )
-    await TopGainerShort(cast(Any, context)).signal(135, 95, 92, 87)
-    context.dispatch_signal_record.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
     "gain,qualifies", [(18.5, False), (20.0, False), (20.0001, True)]
 )
 async def test_top_gainer_bonus_requires_latest_gain_strictly_above_twenty_percent(
@@ -1306,35 +1045,26 @@ async def test_top_gainer_bonus_requires_latest_gain_strictly_above_twenty_perce
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "rise_pct,expected",
-    [(3.0, 1.5), (4.2, 0.5), (12.0, 0.5)],
-)
-async def test_trailing_gap_equals_candle_swing_range_with_floor(
-    monkeypatch, rise_pct, expected
+async def test_strategy_uses_refined_swing_distance_and_keeps_profit_trigger(
+    entry_protection,
 ):
-    peak = 136.0
+    entry_protection.side_effect = None
+    entry_protection.return_value = SwingProtection(
+        1,
+        int(NOW.timestamp() * 1000) - 180000,
+        int(NOW.timestamp() * 1000) - 1,
+        137.7,
+        2.0,
+        0.8,
+    )
     context = make_context()
-    strategy = TopGainerShort(cast(Any, context))
-    pattern = strategy._fresh_lower_high(
-        strategy.ti.df_15m, now_seconds=NOW.timestamp()
-    )
-    assert pattern is not None
-    pattern["later_high"] = peak
-    pattern["rise_pct"] = rise_pct
-    monkeypatch.setattr(strategy, "_fresh_lower_high", lambda *args, **kwargs: pattern)
-    await strategy.signal(135.0, 140.0, 132.0, 120.0)
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-    assert value.bot_params.trailing_deviation == expected
-    assert indicators["trailing_deviation_pct"] == expected
-    assert indicators["trailing_swing_range_pct"] == rise_pct
-    assert indicators["stop_loss_price_at_signal"] == 138.375
-    assert value.bot_params.stop_loss == indicators["stop_loss_pct"]
-    assert (
-        f"with {expected}% deviation"
-        in context.telegram_notifier.dispatch_signal.await_args.args[0]
-    )
+    await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
+    signal = context.dispatch_signal_record.await_args.kwargs
+    assert signal["value"].bot_params.stop_loss == 2.0
+    assert signal["value"].bot_params.trailing_deviation == 2.0
+    assert signal["value"].bot_params.trailing_profit == 4.5
+    assert signal["indicators"]["protection_interval_minutes"] == 1
+    assert signal["indicators"]["stop_loss_price_at_signal"] == 137.7
 
 
 @pytest.mark.asyncio
@@ -1495,40 +1225,23 @@ async def test_cvd_is_only_requested_after_entry_liquidity_passes():
 
 
 @pytest.mark.asyncio
-async def test_parallel_pattern_checks_preserve_signal_and_keep_dispatch_on_event_loop(
+async def test_worker_calculations_preserve_signal_and_keep_dispatch_on_event_loop(
     monkeypatch,
 ):
-    baseline_context = make_context(btc_df=make_btc_higher_low_df())
+    baseline_context = make_context()
     await TopGainerShort(cast(Any, baseline_context)).signal(135, 140, 132, 120)
     baseline = baseline_context.dispatch_signal_record.await_args.kwargs
 
-    context = make_context(btc_df=make_btc_higher_low_df())
+    context = make_context()
     pool = CalculationPool(workers=2)
     context.calculation_pool = pool
     strategy = TopGainerShort(cast(Any, context))
-    breadth_calculation = strategy._breadth_higher_low
-    btc_calculation = strategy._btc_higher_low
     lower_high_calculation = strategy._fresh_lower_high
     stretch_calculation = strategy._stretch_context
-    barrier = Barrier(2)
     worker_threads: list[int] = []
     dispatch_threads: list[int] = []
     frames: list[pd.DataFrame] = []
     evaluation_times: list[float] = []
-
-    def calculate_breadth(breadth, *, now_seconds):
-        worker_threads.append(get_ident())
-        evaluation_times.append(now_seconds)
-        assert breadth is not context.market_breadth_data
-        barrier.wait(timeout=5)
-        return breadth_calculation(breadth, now_seconds=now_seconds)
-
-    def calculate_btc(frame, *, now_seconds):
-        worker_threads.append(get_ident())
-        evaluation_times.append(now_seconds)
-        assert frame is not context.df_btc_15m
-        barrier.wait(timeout=5)
-        return btc_calculation(frame, now_seconds=now_seconds)
 
     def calculate_lower_high(frame, *, now_seconds):
         worker_threads.append(get_ident())
@@ -1554,8 +1267,6 @@ async def test_parallel_pattern_checks_preserve_signal_and_keep_dispatch_on_even
     def dispatch(*args, **kwargs):  # noqa: ARG001
         dispatch_threads.append(get_ident())
 
-    monkeypatch.setattr(strategy, "_breadth_higher_low", calculate_breadth)
-    monkeypatch.setattr(strategy, "_btc_higher_low", calculate_btc)
     monkeypatch.setattr(strategy, "_fresh_lower_high", calculate_lower_high)
     monkeypatch.setattr(strategy, "_stretch_context", calculate_stretch)
     monkeypatch.setattr(
@@ -1569,11 +1280,11 @@ async def test_parallel_pattern_checks_preserve_signal_and_keep_dispatch_on_even
     finally:
         pool.close()
 
-    assert len(worker_threads) == 5
-    assert len(set(worker_threads)) == 2
+    assert len(worker_threads) == 3
+    assert 1 <= len(set(worker_threads)) <= 2
     assert get_ident() not in worker_threads
     assert dispatch_threads == [get_ident()] * 3
-    assert evaluation_times == [NOW.timestamp()] * 5
+    assert evaluation_times == [NOW.timestamp()] * 3
     actual = context.dispatch_signal_record.await_args.kwargs
     generated_fields = {
         "date": True,
@@ -1585,7 +1296,7 @@ async def test_parallel_pattern_checks_preserve_signal_and_keep_dispatch_on_even
     for value in (actual["value"], baseline["value"]):
         assert (
             value.bot_params.entry_expires_at - value.bot_params.created_at
-            == 6 * 60 * 60 * 1000
+            == (3 * 60 - 15) * 60 * 1000
         )
     assert actual["indicators"] == baseline["indicators"]
     assert context.strategy_cooldowns == baseline_context.strategy_cooldowns
