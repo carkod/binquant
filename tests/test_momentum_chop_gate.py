@@ -4,7 +4,7 @@ from unittest.mock import Mock
 from pandas import DataFrame
 import pytest
 
-from pybinbot.shared.price_crossings import (
+from pybinbot.strategy.price_crossings import (
     CHOP_CROSSING_SCORE_PENALTY,
     CHOP_CROSSING_THRESHOLD,
     price_crossings_six_hours,

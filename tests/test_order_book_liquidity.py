@@ -1,3 +1,4 @@
+from tests.test_top_gainer_short import entry_protection as entry_protection
 from asyncio import CancelledError, sleep
 from dataclasses import asdict
 from types import SimpleNamespace

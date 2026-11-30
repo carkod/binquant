@@ -1,0 +1,118 @@
+from unittest.mock import Mock
+
+import pandas as pd
+import pytest
+from pybinbot import KucoinFutures, Position
+
+from shared.swing_protection import resolve_entry_protection
+
+NOW_MS = 1_800_000_000_000
+
+
+def rows(interval, *, wide=False):
+    highs = [100.0] * 7 + [100, 101, 106.35 if wide else 102, 101, 100]
+    result = []
+    previous_close = highs[0] - 0.1
+    for i, high in enumerate(highs):
+        result.append(
+            [
+                NOW_MS - (12 - i) * interval * 60000,
+                previous_close,
+                max(high, previous_close),
+                min(high - 0.2, previous_close),
+                high - 0.1,
+                10,
+                NOW_MS - (11 - i) * interval * 60000 - 1,
+            ]
+        )
+        previous_close = high - 0.1
+    return result
+
+
+def frame(interval, *, wide=False):
+    return pd.DataFrame(
+        rows(interval, wide=wide),
+        columns=["open_time", "open", "high", "low", "close", "volume", "close_time"],
+    )
+
+
+async def resolve(frames, api, cache=None):
+    return await resolve_entry_protection(
+        frames=frames,
+        candle_cache=cache if cache is not None else {},
+        api=api,
+        symbol="NESUSDTM",
+        position=Position.short,
+        current_price=100,
+        now_ms=NOW_MS,
+        price_precision=4,
+        not_before_ms=NOW_MS - 3600000,
+        buffer_pct=0.1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_valid_fifteen_minute_protection_needs_no_smaller_candle_requests():
+    api = Mock(spec=KucoinFutures)
+    result = await resolve({15: frame(15)}, api)
+    assert result is not None and result.interval_minutes == 15
+    api.get_klines.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_oversized_fifteen_minute_swing_uses_existing_five_minute_frame():
+    api = Mock(spec=KucoinFutures)
+    result = await resolve({15: frame(15, wide=True), 5: frame(5)}, api)
+    assert result is not None and result.interval_minutes == 5
+    api.get_klines.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_oversized_five_minute_swing_descends_to_cached_one_minute_history():
+    api = Mock(spec=KucoinFutures)
+    api.get_klines.return_value = rows(1)
+    cache: dict[tuple[int, int], list] = {}
+    frames = {15: frame(15, wide=True), 5: frame(5, wide=True)}
+    first = await resolve(frames, api, cache)
+    second = await resolve(frames, api, cache)
+    assert first is not None and first.interval_minutes == 1
+    assert second == first
+    api.get_klines.assert_called_once_with(
+        symbol="NESUSDTM",
+        interval="1min",
+        limit=181,
+        start_time=NOW_MS - 10800000,
+        end_time=NOW_MS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_or_failed_small_candles_provide_no_entry_placement():
+    api = Mock(spec=KucoinFutures)
+    api.get_klines.side_effect = RuntimeError("unavailable")
+    cache: dict[tuple[int, int], list] = {}
+    assert await resolve({15: frame(15, wide=True)}, api, cache) is None
+    assert await resolve({15: frame(15, wide=True)}, api, cache) is None
+    assert api.get_klines.call_count == 1  # Unusable 5m data ends refinement.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gaps", ["timestamps", "prices"])
+async def test_unreliable_one_minute_data_uses_a_bounded_five_minute_stop(gaps):
+    fifteen, five = frame(15), frame(5)
+    fifteen.loc[9, "low"] = 95
+    five.loc[9, "low"] = 95
+    fine = rows(1)
+    if gaps == "timestamps":
+        fine.pop(-4)
+    else:
+        for index, row in enumerate(fine):
+            offset = 2 if index % 2 else 0
+            row[1:5] = [value + offset for value in row[1:5]]
+    api = Mock(spec=KucoinFutures)
+    api.get_klines.return_value = fine
+    candidate = await resolve({15: fifteen, 5: five}, api)
+    assert candidate is not None
+    assert candidate.interval_minutes == 5
+    assert 0 < candidate.distance_pct <= 2.5
+    assert candidate.candle_range_pct > 3

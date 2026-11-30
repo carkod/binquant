@@ -16,7 +16,7 @@ from pybinbot import (
     round_numbers,
     timestamp_sort_key,
 )
-from pybinbot.shared.price_crossings import (
+from pybinbot.strategy.price_crossings import (
     CHOP_CROSSING_THRESHOLD,
     CHOP_CROSSING_SCORE_PENALTY,
     CHOP_LOOKBACK_HOURS,

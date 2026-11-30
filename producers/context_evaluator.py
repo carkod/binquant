@@ -52,7 +52,6 @@ from shared.calculation_pool import CalculationPool
 from shared.candle_calculations import calculate_candles
 from shared.order_book_liquidity import LiquidityAssessment, assess_futures_order_book
 from shared.utils import format_context_timestamp_line
-from notifiers.higher_low_pattern import HigherLowPattern
 from strategies.liquidation_sweep_pump import LiquidationSweepPortfolioSelector
 from strategies.dark_knight import DarkKnight
 from strategies.top_gainer_short import TopGainerShort
@@ -162,6 +161,7 @@ class ContextEvaluator:
         self._autotrade_stress_threshold = 0.35
         self._liquidity_book: GetPartOrderBookResp | None = None
         self._liquidity_checked_at = float("-inf")
+        self.protection_candles: dict[tuple[int, int], list] = {}
 
     async def assess_futures_liquidity(
         self, position_notional: float
@@ -412,7 +412,6 @@ class ContextEvaluator:
         self.dark_knight = DarkKnight(cls=self)
         # TopGainerEarlyMomentum signals disabled after inconsistent opportunities.
         self.top_loser_early_momentum = TopLoserEarlyMomentum(cls=self)
-        self.higher_low_pattern = HigherLowPattern(cls=self)
 
     async def _safe_signal(self, name: str, coro: Awaitable[None]) -> None:
         """
@@ -695,11 +694,6 @@ class ContextEvaluator:
                     bb_mid=spreads.bb_mid,
                     bb_low=spreads.bb_low,
                 ),
-            )
-
-            await self._safe_signal(
-                "HigherLowPattern",
-                self.higher_low_pattern.signal(),
             )
 
         return

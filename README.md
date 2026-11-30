@@ -4,7 +4,7 @@ The [Binbot](https://github.com/carkod/binbot) quantitative analyses tool.
 
 Performs technical, statistical, AI analysis and feeds it to the signal and telegram systems to eventually create autotrades for Binbot.
 
-`notifiers/` handles Telegram delivery and price-pattern notifications.
+`notifiers/` handles Telegram delivery for trading strategy signals.
 Notifications respect `telegram_signals` and suppress duplicates.
 Telegram transport is provided by the published pybinbot package.
 
@@ -61,9 +61,9 @@ and `make test` use the published package from the project environment.
 The worker keeps two persistent calculation threads shared by candle indicators
 and `top_gainer_short`. Each incoming message's 5-minute and 15-minute candle
 frames are built and enriched independently. The strategy then checks its fresh
-lower high in a worker and, if present, calculates breadth and BTC higher lows
-and six-hour price crossings concurrently. Daily stretch context also runs in a
-worker after the entry checks pass. These calculations use one evaluation time
+lower high in a worker and, if present, calculates six-hour price crossings.
+Daily stretch context also runs in a worker after the entry checks pass.
+These calculations use one evaluation time
 and private input snapshots, including separate DataFrames for each job.
 
 At most two snapshots are submitted at once; additional submissions wait before
@@ -78,14 +78,16 @@ behaviour.
 ### Swing-pattern gates
 
 Lower highs require the second peak to be strictly more than 5% below the first
-and a negative least-squares slope across all 40 completed candle closes. Higher
-lows require a rise strictly greater than 5% and a positive slope. The shared
-higher-low helper applies the same rule to its full completed sample window
-(BTC lows or market breadth). For signed breadth, the rise is measured against
-the absolute first trough; a zero trough requires a positive rise. Flat slopes
-fail. Existing fractal confirmation, freshness and unbroken-trough checks remain.
-Lower-high detection feeds trading strategies; only the standalone higher-low
-pattern sends pattern notifications.
+and a negative least-squares slope across all 40 completed candle closes. The
+shared higher-low helper requires a rise strictly greater than 5% and a positive
+slope across its full completed sample window (BTC lows or market breadth).
+For signed breadth, the rise is measured against the absolute first trough;
+a zero trough requires a positive rise. Flat slopes fail. Existing fractal
+confirmation, freshness and unbroken-trough checks remain. Both calculations
+feed trading strategy gates. `top_gainer_short` requires a fresh lower high,
+falling symbol and market CVD, valid swing protection, acceptable six-hour price
+crossings, and sufficient order-book liquidity. `dark_knight` uses the shared
+higher-low helper for BTC or market-breadth confirmation.
 
 Binquant requires free-threaded Python 3.15. The `.python-version` file selects
 `3.15t` for local development, CI and the Docker dependency build. Use a recent uv
