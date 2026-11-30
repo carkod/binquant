@@ -61,7 +61,6 @@ async def test_regime_assessment_keeps_warmup_rows_and_hourly_resampling() -> No
     evaluator: Any = object.__new__(ContextEvaluator)
     evaluator.calculation_pool = pool
     evaluator.exchange = ExchangeId.BINANCE
-    evaluator.symbol_dependent_data = Mock()
     evaluator.refresh_grid_only_policy = Mock()
     evaluator.load_15m_algorithms = Mock()
     try:

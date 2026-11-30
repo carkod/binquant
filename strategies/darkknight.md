@@ -6,9 +6,9 @@ Telegram observations. **It never calls autotrading**, in any environment;
 `bot_params.futures_leverage` is a proposal for calibration, not an executed trade.
 The existing Top Gainer Short score and execution logic are not reused or changed.
 
-See the [shared liquidity assessment](README.md#shared-liquidity-assessment),
-[swing-pattern gates](README.md#shared-swing-pattern-gates), and
-[entry protection](README.md#entry-protection-and-parameter-ownership) for the
+See the [shared liquidity assessment](readme.md#shared-liquidity-assessment),
+[swing-pattern gates](readme.md#shared-swing-pattern-gates), and
+[entry protection](readme.md#entry-protection-and-parameter-ownership) for the
 common rules and supporting code. The liquidity assessment is a hard gate for
 Dark Knight.
 

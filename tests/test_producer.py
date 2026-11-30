@@ -191,7 +191,7 @@ async def test_dispatch_signal_record_uses_json_mode_payloads_and_links_bot():
         bot_params=BotBase(
             pair="MOVEUSDTM",
             fiat="USDT",
-            name="coinrule_price_tracker",
+            name="top_gainer_short",
             position=Position.long,
             market_type=MarketType.FUTURES,
         ),
@@ -207,7 +207,7 @@ async def test_dispatch_signal_record_uses_json_mode_payloads_and_links_bot():
 
     evaluator.binbot_api.create_signal.assert_awaited_once()
     payload = evaluator.binbot_api.create_signal.call_args.kwargs
-    assert payload["algorithm_name"] == "coinrule_price_tracker"
+    assert payload["algorithm_name"] == "top_gainer_short"
     assert payload["symbol"] == "MOVEUSDTM"
     assert payload["direction"] == "long"
     assert payload["bot_params"]["market_type"] == "FUTURES"
@@ -283,7 +283,7 @@ async def test_dispatch_signal_record_timeout_does_not_block_trade_path(caplog):
     evaluator.binbot_api.create_signal = AsyncMock(side_effect=stalled_create_signal)
     value = SignalsConsumer(
         autotrade=True,
-        bot_params=BotBase(pair="MOVEUSDTM", name="coinrule_price_tracker"),
+        bot_params=BotBase(pair="MOVEUSDTM", name="top_gainer_short"),
     )
 
     with caplog.at_level("WARNING"):
@@ -307,8 +307,8 @@ async def test_dispatch_signal_record_snapshots_derivatives_in_indicators():
         open_interest=1_000.0,
         open_interest_notional=100_000.0,
         oi_change_15m=-0.02,
-        short_liquidation_notional=25_000.0,
-        positioning_state="SHORT_SQUEEZE",
+        long_liquidation_notional=25_000.0,
+        positioning_state="DELEVERAGING_FLUSH",
     )
     context = Mock()
     context.timestamp = snapshot_timestamp
@@ -319,11 +319,11 @@ async def test_dispatch_signal_record_snapshots_derivatives_in_indicators():
     evaluator.binbot_api = Mock()
     evaluator.binbot_api.create_signal = AsyncMock(return_value=SimpleNamespace(id=43))
     value = SignalsConsumer(
-        direction="LONG",
+        direction="SHORT",
         bot_params=BotBase(
             pair="MOVEUSDTM",
-            name="liquidation_sweep_pump",
-            position=Position.long,
+            name="top_gainer_short",
+            position=Position.short,
             market_type=MarketType.FUTURES,
         ),
     )
@@ -358,19 +358,19 @@ def test_finalize_signal_bot_params_rejects_snapshot_stale_at_signal_time():
         open_interest=1_000.0,
         open_interest_notional=100_000.0,
         oi_change_15m=-0.02,
-        short_liquidation_notional=25_000.0,
-        positioning_state="SHORT_SQUEEZE",
+        long_liquidation_notional=25_000.0,
+        positioning_state="DELEVERAGING_FLUSH",
     )
     context = Mock()
     context.timestamp = stale_timestamp
     context.get_symbol_features.return_value = SimpleNamespace(derivatives=derivatives)
     evaluator.latest_market_context = context
     value = SignalsConsumer(
-        direction="LONG",
+        direction="SHORT",
         bot_params=BotBase(
             pair="MOVEUSDTM",
-            name="liquidation_sweep_pump",
-            position=Position.long,
+            name="top_gainer_short",
+            position=Position.short,
             market_type=MarketType.FUTURES,
             fiat_order_size=2.0,
         ),
@@ -432,11 +432,6 @@ async def test_process_data_runs_only_enabled_strategies_in_every_environment(
             side_effect=lambda **_kwargs: signal_threads.append(get_ident())
         )
         for name in (
-            "TopGainerEarlyMomentum",
-            "TopGainerMomentumRecovery",
-            "FailedSpikeFade",
-            "LiquidationSweepPump",
-            "LadderDeployer",
             "TopGainerShort",
             "DarkKnight",
             "TopLoserEarlyMomentum",
@@ -448,7 +443,6 @@ async def test_process_data_runs_only_enabled_strategies_in_every_environment(
     evaluator.symbol = "TESTUSDTM"
     evaluator.latest_market_context = None
     evaluator.market_breadth_data = None
-    evaluator.symbol_dependent_data = Mock()
     evaluator.refresh_grid_only_policy = Mock()
     evaluator.bb_spreads = lambda df: HABollinguerSpread(
         bb_high=101.0,
@@ -456,25 +450,12 @@ async def test_process_data_runs_only_enabled_strategies_in_every_environment(
         bb_low=99.0,
     )
 
-    def load_15m_algorithms():
-        evaluator.top_gainer_early_momentum = SimpleNamespace(
-            signal=strategy_signals["TopGainerEarlyMomentum"]
-        )
-        evaluator.top_gainer_momentum_recovery = SimpleNamespace(
-            signal=strategy_signals["TopGainerMomentumRecovery"]
-        )
-        evaluator.failed_spike_fade = SimpleNamespace(
-            signal=strategy_signals["FailedSpikeFade"]
-        )
-        evaluator.dark_knight = SimpleNamespace(signal=strategy_signals["DarkKnight"])
-        evaluator.top_gainer_short = SimpleNamespace(
-            signal=strategy_signals["TopGainerShort"]
-        )
-        evaluator.top_loser_early_momentum = SimpleNamespace(
-            signal=strategy_signals["TopLoserEarlyMomentum"]
+    for name, signal in strategy_signals.items():
+        monkeypatch.setattr(
+            f"producers.context_evaluator.{name}",
+            lambda cls, signal=signal: SimpleNamespace(signal=signal),  # noqa: ARG005
         )
 
-    evaluator.load_15m_algorithms = load_15m_algorithms
     monkeypatch.setattr("producers.context_evaluator.Candles", FakeCandles)
     monkeypatch.setattr(
         "producers.context_evaluator.calculate_candles", calculate_frame
@@ -486,8 +467,8 @@ async def test_process_data_runs_only_enabled_strategies_in_every_environment(
     finally:
         evaluator.calculation_pool.close()
 
-    for name, signal in strategy_signals.items():
-        assert signal.await_count == (1 if name in ALL_NOTIFICATION_STRATEGIES else 0)
+    for signal in strategy_signals.values():
+        assert signal.await_count == 1
     assert len(calculation_threads) == 2
     assert all(thread != get_ident() for thread in calculation_threads)
     assert signal_threads == [get_ident()] * len(ALL_NOTIFICATION_STRATEGIES)

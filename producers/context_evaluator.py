@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from time import monotonic, time
 from typing import Any, Literal, cast
 
-from numpy import isnan
 from numpy import log as logarithm
 from numpy import nan
 from pandas import DataFrame, Series, to_numeric
@@ -20,7 +19,6 @@ from pybinbot import (
     BinanceApi,
     BinanceKlineIntervals,
     BinbotApi,
-    BotModel,
     Candles,
     ExchangeId,
     HABollinguerSpread,
@@ -31,9 +29,7 @@ from pybinbot import (
     GainersLosersSnapshot,
     FastestMoversSnapshot,
     MarketBreadthSeries,
-    MarketDominance,
     MarketType,
-    Position,
     SignalsConsumer,
     SymbolModel,
     round_numbers,
@@ -47,13 +43,10 @@ from market_regime.open_interest_order_sizing import (
     OI_SIZED_STRATEGIES,
     apply_open_interest_sizing,
 )
-from market_regime.signal_context_scorer import SignalContextScorer
 from shared.config import Config
 from shared.calculation_pool import CalculationPool
 from shared.candle_calculations import calculate_candles
 from shared.order_book_liquidity import LiquidityAssessment, assess_futures_order_book
-from shared.utils import format_context_timestamp_line
-from strategies.liquidation_sweep_pump import LiquidationSweepPortfolioSelector
 from strategies.dark_knight import DarkKnight
 from strategies.top_gainer_short import TopGainerShort
 from strategies.top_loser_early_momentum import TopLoserEarlyMomentum
@@ -75,11 +68,8 @@ class ContextEvaluator:
         current_symbol_data: SymbolModel,
         market_breadth_data: MarketBreadthSeries | None,
         gainers_losers_series: list[GainersLosersSnapshot],
-        all_symbols: list[SymbolModel],
         ac_api: AutotradeConsumer,
         exchange: ExchangeId,
-        first_seen_at: int,
-        feed_interval: BinanceKlineIntervals | KucoinKlineIntervals,
         candlestick_interval: BinanceKlineIntervals | KucoinKlineIntervals,
         binbot_api: BinbotApi,
         telegram_notifier: TelegramSignalNotifier,
@@ -87,15 +77,8 @@ class ContextEvaluator:
         fastest_movers: FastestMoversSnapshot | None = None,
         protection_candles: dict[tuple[str, int, int], list] | None = None,
         strategy_cooldowns: dict[tuple[str, str], int] | None = None,
-        strategy_states: dict[tuple[str, str], dict[str, float | int]] | None = None,
-        liquidation_sweep_portfolio_selector: (
-            LiquidationSweepPortfolioSelector | None
-        ) = None,
-        kucoin_symbol=None,
         market_type: MarketType = MarketType.SPOT,
         latest_market_context: LiveMarketContext | None = None,
-        top_gainer_recovery_bots: list[BotModel] | None = None,
-        top_gainer_recovery_attempted_source_ids: set[str] | None = None,
     ) -> None:
         """
         Only variables no data requests (third party or db)
@@ -110,45 +93,21 @@ class ContextEvaluator:
         self.market_type = market_type
         self.binbot_api = binbot_api
         self.symbol = symbol
-        self.kucoin_symbol = kucoin_symbol
         self.df_5m: TypedDataFrame[KlineSchema]
         self.df_15m: TypedDataFrame[KlineSchema]
         self.df_1h: TypedDataFrame[KlineSchema]
         self.df_1d: TypedDataFrame[KlineSchema]
         self.df_btc_15m: TypedDataFrame[KlineSchema]
         self.exchange = exchange
-        self.feed_interval = feed_interval
         self.candlestick_interval = candlestick_interval
-        # describes current USDC market: gainers vs losers
-        self.current_market_dominance: MarketDominance = MarketDominance.NEUTRAL
-        # describes whether tide is shifting
-        self.market_domination_reversal: bool = False
-        self.bot_strategy: Position = Position.long
         self.market_breadth_data = market_breadth_data
         self.gainers_losers_series = gainers_losers_series
         self.fastest_movers = fastest_movers
-        self.btc_correlation: float = 0
-        self.btc_beta: float = 0
-        self.btc_price_change: float = 0
-        self.repeated_signals: dict = {}
-        self.all_symbols = all_symbols
-        # theorically current_symbol_data is always defined
-        # if it's not defined, then it wouldn't subscribe with websockets
         self.current_symbol_data = current_symbol_data
         self.price_precision = self.current_symbol_data.price_precision
         self.telegram_notifier = telegram_notifier
         self.strategy_cooldowns = strategy_cooldowns
-        self.strategy_states = strategy_states if strategy_states is not None else {}
-        self.top_gainer_recovery_bots = top_gainer_recovery_bots or []
-        self.top_gainer_recovery_attempted_source_ids = (
-            top_gainer_recovery_attempted_source_ids
-            if top_gainer_recovery_attempted_source_ids is not None
-            else set()
-        )
-        self.liquidation_sweep_portfolio_selector = liquidation_sweep_portfolio_selector
         self.at_consumer = ac_api
-        # Countdown for Apex Flow score system
-        self.first_seen_at = first_seen_at
         self.latest_market_context = latest_market_context
         self.macroregime_directional: Literal["UP", "DOWN", "NONE"] | None = None
         self.macroregime_oscillation_intensity: float | None = None
@@ -156,13 +115,6 @@ class ContextEvaluator:
         self.microregime_oscillation_intensity: float | None = None
         self.grid_only_policy = GridOnlyPolicy.disabled("not_evaluated")
         self.at_consumer.grid_only_policy = self.grid_only_policy
-        self.signal_context_scorer = SignalContextScorer(
-            context_weight=0.35,
-            risk_weight=0.35,
-            support_weight=0.2,
-        )
-        self._breadth_cross_tolerance = 0.05
-        self._autotrade_stress_threshold = 0.35
         self._liquidity_book: GetPartOrderBookResp | None = None
         self._liquidity_checked_at = float("-inf")
         self.protection_candles = (
@@ -221,12 +173,6 @@ class ContextEvaluator:
             )
         self.at_consumer.grid_only_policy = self.grid_only_policy
         return self.grid_only_policy
-
-    def context_timestamp_line(self, context: LiveMarketContext | None = None) -> str:
-        resolved_context = (
-            context if context is not None else self.latest_market_context
-        )
-        return format_context_timestamp_line(resolved_context)
 
     @classmethod
     def assess_directional_and_oscillation(
@@ -340,51 +286,6 @@ class ContextEvaluator:
             )
         )
 
-    def days(self, secs):
-        return secs * 86400
-
-    def dynamic_btc_beta_corr(self, window=50) -> tuple[float, float]:
-        """
-        Rolling beta and correlation of asset returns vs BTC returns
-        Caches returns for BTC but not for the asset
-
-        - Correlation = move
-        - Beta = magnitude
-        """
-        if "returns" not in self.df_btc_15m:
-            self.df_btc_15m["returns"] = logarithm(
-                self.df_btc_15m["close"] / self.df_btc_15m["close"].shift(1)
-            )
-
-        self.df_15m["returns"] = logarithm(
-            self.df_15m["close"] / self.df_15m["close"].shift(1)
-        )
-
-        # Align returns
-        returns = (
-            self.df_15m[["returns"]]
-            .join(self.df_btc_15m["returns"], how="inner", rsuffix="_btc")
-            .dropna()
-        )
-        returns.columns = ["alt", "btc"]
-
-        if len(returns) < window:
-            return 0.0, 0.0
-
-        # Use aligned returns for rolling calculations
-        cov = returns["alt"].rolling(window).cov(returns["btc"])
-        var = returns["btc"].rolling(window).var()
-
-        beta_series = cov / var.replace(0, nan)
-
-        beta = beta_series.iloc[-1]
-        corr = returns["alt"].rolling(window).corr(returns["btc"]).iloc[-1]
-
-        beta_value = round_numbers(beta, 6) if not isnan(beta) else 0.0
-        corr_value = 0.0 if isnan(corr) else round_numbers(corr, 6)
-
-        return beta_value, corr_value
-
     def bb_spreads(self, df: TypedDataFrame[KlineSchema]) -> HABollinguerSpread:
         """
         Calculate Bollinger band spreads for trailing strategies.
@@ -400,23 +301,12 @@ class ContextEvaluator:
             bb_low=round_numbers(bb_low, 6),
         )
 
-    def symbol_dependent_data(self):
-        """
-        Reload symbol-dependent data such as price and qty precision
-        """
-        self.current_symbol_data = [s for s in self.all_symbols if s.id == self.symbol][
-            0
-        ]
-        self.price_precision = self.current_symbol_data.price_precision
-        self.qty_precision = self.current_symbol_data.qty_precision
-
     def load_15m_algorithms(self):
         """
-        Initialize the temporarily enabled 15m algorithms.
+        Initialize the active 15m algorithms.
         """
         self.top_gainer_short = TopGainerShort(cls=self)
         self.dark_knight = DarkKnight(cls=self)
-        # TopGainerEarlyMomentum signals disabled after inconsistent opportunities.
         self.top_loser_early_momentum = TopLoserEarlyMomentum(cls=self)
 
     async def _safe_signal(self, name: str, coro: Awaitable[None]) -> None:
@@ -587,7 +477,6 @@ class ContextEvaluator:
 
         Algorithms should consume this data
         """
-        self.symbol_dependent_data()
         self.refresh_grid_only_policy()
         # Only independent calculations enter the pool. Strategy instances,
         # shared state and signal dispatch remain on this event-loop thread;
@@ -638,20 +527,6 @@ class ContextEvaluator:
                 if btc_candles_15m
                 else cast(TypedDataFrame[KlineSchema], DataFrame())
             )
-            # Default BTC-derived metrics let downstream algorithms run even
-            # when benchmark candle preprocessing yields no usable rows.
-            self.btc_beta = 0.0
-            self.btc_correlation = 0.0
-            self.btc_price_change = 0.0
-
-            # correlation with BTC
-            if not self.df_btc_15m.empty and self.df_btc_15m.close.size > 0:
-                self.btc_beta, self.btc_correlation = self.dynamic_btc_beta_corr()
-                df_pct_change = self.df_btc_15m["close"].pct_change(periods=96) * 100
-                self.btc_price_change = (
-                    df_pct_change[-1:].iloc[0] if not df_pct_change.empty else 0.0
-                )
-
             self.refresh_regime_measures()
 
             self.df_15m = raw_candles_15m.post_process(self.df_15m)

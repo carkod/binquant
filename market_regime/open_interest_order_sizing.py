@@ -22,11 +22,7 @@ MAX_SNAPSHOT_FUTURE_SKEW_MS = 5 * 60 * 1000
 
 OI_SIZED_STRATEGIES = frozenset(
     {
-        "coinrule_price_tracker",
-        "failed_spike_fade",
-        "liquidation_sweep_pump",
         "top_gainer_short",
-        "top_gainer_early_momentum",
         "top_loser_early_momentum",
     }
 )

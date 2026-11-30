@@ -142,7 +142,6 @@ class TestAutotradeConsumer:
             )
             self.consumer = AutotradeConsumer(
                 autotrade_settings=self.settings,
-                all_symbols=[],
                 active_grid_ladders=[],
                 binbot_api=self.mock_binbot_api,
             )
@@ -326,7 +325,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDT",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.SPOT,
                 position=Position.long,
                 fiat="USDT",
@@ -367,7 +366,7 @@ class TestAutotradeConsumer:
             autotrade=True,
             bot_params=BotBase(
                 pair="BTCUSDT",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.SPOT,
                 position=Position.long,
                 fiat="USDT",
@@ -388,7 +387,7 @@ class TestAutotradeConsumer:
         autotrade_cls.assert_called_once_with(
             pair="BTCUSDT",
             settings=self.settings,
-            algorithm_name="coinrule_buy_the_dip",
+            algorithm_name="dark_knight",
             binbot_api=self.mock_binbot_api,
         )
         autotrade_instance.activate_autotrade.assert_awaited_once_with(signal)
@@ -407,10 +406,7 @@ class TestAutotradeConsumer:
     @pytest.mark.parametrize(
         "algorithm_name",
         [
-            "coinrule_buy_the_dip",
-            "failed_spike_fade",
-            "mean_reversion_fade",
-            "liquidation_sweep_pump",
+            "dark_knight",
             "top_gainer_short",
         ],
     )
@@ -444,75 +440,17 @@ class TestAutotradeConsumer:
         autotrade_instance.activate_autotrade.assert_awaited_once_with(signal)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("algorithm_name", "opposite_algorithm", "opposite_status"),
-        [
-            (
-                "top_gainer_early_momentum",
-                "top_loser_early_momentum",
-                Status.active,
-            ),
-            (
-                "top_gainer_early_momentum",
-                "top_loser_early_momentum",
-                Status.pending,
-            ),
-            (
-                "top_gainer_short",
-                "top_gainer_early_momentum",
-                Status.active,
-            ),
-            (
-                "top_gainer_short",
-                "top_gainer_early_momentum",
-                Status.pending,
-            ),
-            (
-                "top_gainer_early_momentum",
-                "top_gainer_short",
-                Status.active,
-            ),
-            (
-                "top_gainer_early_momentum",
-                "top_gainer_short",
-                Status.pending,
-            ),
-            (
-                "top_loser_early_momentum",
-                "top_gainer_early_momentum",
-                Status.active,
-            ),
-            (
-                "top_loser_early_momentum",
-                "top_gainer_early_momentum",
-                Status.pending,
-            ),
-        ],
-    )
-    async def test_opposite_early_momentum_bot_blocks_real_autotrade(
-        self,
-        algorithm_name,
-        opposite_algorithm,
-        opposite_status,
-    ):
-        existing_bot = BotModel(
-            pair="ETHUSDT",
-            name=opposite_algorithm,
-            status=opposite_status,
-        )
-
-        def bots_by_status(*, status, **_kwargs):
-            return [existing_bot] if status == opposite_status else []
-
-        self.mock_binbot_api.get_bots_by_status.side_effect = bots_by_status
+    async def test_grid_only_policy_blocks_momentum_when_grid_ladders_enabled(self):
+        self.settings.enable_grid_ladders = True
+        self.consumer.grid_only_policy = active_grid_only_policy()
         signal = SignalsConsumer(
             autotrade=True,
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDT",
-                name=algorithm_name,
+                name="top_gainer_short",
                 market_type=MarketType.SPOT,
-                position=Position.long,
+                position=Position.short,
                 fiat="USDT",
                 fiat_order_size=25,
             ),
@@ -521,20 +459,15 @@ class TestAutotradeConsumer:
         with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
             await self.consumer.process_autotrade_restrictions(signal)
 
+        self.mock_binbot_api.get_available_fiat.assert_not_called()
         autotrade_cls.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_same_strategy_does_not_conflict(self):
-        existing_bot = BotModel(
-            pair="ETHUSDT",
-            name="top_gainer_short",
-            status=Status.active,
-        )
-        self.mock_binbot_api.get_bots_by_status.side_effect = (
-            lambda *, status, **_kwargs: (
-                [existing_bot] if status == Status.active else []
-            )
-        )
+    async def test_active_grid_ladder_still_blocks_standard_bot_on_same_symbol(self):
+        """A symbol owned by an active grid ladder remains unavailable."""
+        self.mock_binbot_api.get_active_grid_ladders.return_value = [
+            {"symbol": "BTCUSDT", "market_type": "SPOT"}
+        ]
         signal = SignalsConsumer(
             autotrade=True,
             current_price=100,
@@ -549,105 +482,8 @@ class TestAutotradeConsumer:
         )
 
         with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
-            autotrade_instance = autotrade_cls.return_value
-            autotrade_instance.activate_autotrade = AsyncMock()
             await self.consumer.process_autotrade_restrictions(signal)
 
-        autotrade_instance.activate_autotrade.assert_awaited_once_with(signal)
-
-    @pytest.mark.asyncio
-    async def test_grid_only_policy_blocks_momentum_when_grid_ladders_enabled(self):
-        self.settings.enable_grid_ladders = True
-        self.consumer.grid_only_policy = active_grid_only_policy()
-        signal = SignalsConsumer(
-            autotrade=True,
-            current_price=100,
-            bot_params=BotBase(
-                pair="BTCUSDT",
-                name="top_loser_early_momentum",
-                market_type=MarketType.SPOT,
-                position=Position.long,
-                fiat="USDT",
-                fiat_order_size=25,
-            ),
-        )
-
-        with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
-            await self.consumer.process_autotrade_restrictions(signal)
-
-        self.mock_binbot_api.get_available_fiat.assert_not_called()
-        autotrade_cls.assert_not_called()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("algorithm_name", ["failed_spike_fade"])
-    async def test_grid_only_policy_allows_range_strategy_exceptions(
-        self, algorithm_name
-    ):
-        self.settings.enable_grid_ladders = True
-        self.consumer.grid_only_policy = active_grid_only_policy()
-        signal = SignalsConsumer(
-            autotrade=True,
-            current_price=100,
-            bot_params=BotBase(
-                pair="BTCUSDT",
-                name=algorithm_name,
-                market_type=MarketType.SPOT,
-                position=Position.long,
-                fiat="USDT",
-                fiat_order_size=25,
-            ),
-        )
-
-        with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
-            autotrade_instance = autotrade_cls.return_value
-            autotrade_instance.activate_autotrade = AsyncMock()
-            await self.consumer.process_autotrade_restrictions(signal)
-
-        autotrade_instance.activate_autotrade.assert_awaited_once_with(signal)
-
-    @pytest.mark.asyncio
-    async def test_active_grid_ladder_still_blocks_standard_bot_on_same_symbol(self):
-        """A symbol owned by an active grid ladder remains unavailable."""
-        self.mock_binbot_api.get_active_grid_ladders.return_value = [
-            {"symbol": "BTCUSDT", "market_type": "SPOT"}
-        ]
-        signal = SignalsConsumer(
-            autotrade=True,
-            current_price=100,
-            bot_params=BotBase(
-                pair="BTCUSDT",
-                name="failed_spike_fade",
-                market_type=MarketType.SPOT,
-                position=Position.long,
-                fiat="USDT",
-                fiat_order_size=25,
-            ),
-        )
-
-        with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
-            await self.consumer.process_autotrade_restrictions(signal)
-
-        autotrade_cls.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_disabled_price_tracker_cannot_activate_from_queued_signal(self):
-        signal = SignalsConsumer(
-            autotrade=True,
-            current_price=100,
-            bot_params=BotBase(
-                pair="BTCUSDT",
-                name="coinrule_price_tracker",
-                market_type=MarketType.SPOT,
-                position=Position.long,
-                fiat="USDT",
-                fiat_order_size=25,
-            ),
-        )
-
-        with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
-            await self.consumer.process_autotrade_restrictions(signal)
-
-        self.mock_binbot_api.get_available_fiat.assert_not_called()
         autotrade_cls.assert_not_called()
 
     @pytest.mark.asyncio
@@ -655,7 +491,6 @@ class TestAutotradeConsumer:
         "algorithm_name,position",
         [
             ("top_loser_early_momentum", Position.short),
-            ("top_gainer_early_momentum", Position.long),
         ],
     )
     async def test_disabled_early_momentum_cannot_activate_from_queued_signal(
@@ -710,13 +545,13 @@ class TestAutotradeConsumer:
         self.mock_binbot_api.create_grid_ladder.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_failed_spike_fade_shadow_signal_never_creates_real_bot(self):
+    async def test_shadow_signal_never_creates_real_bot(self):
         signal = SignalsConsumer(
             autotrade=False,
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDT",
-                name="failed_spike_fade",
+                name="top_gainer_short",
                 market_type=MarketType.SPOT,
                 position=Position.long,
                 fiat="USDT",
@@ -755,7 +590,7 @@ class TestAutotradeConsumer:
             current_price=10,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat="USDT",
@@ -803,7 +638,7 @@ class TestAutotradeConsumer:
             current_price=10,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat="USDT",
@@ -850,7 +685,7 @@ class TestAutotradeConsumer:
             current_price=10,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat="USDT",
@@ -889,7 +724,7 @@ class TestAutotradeConsumer:
         autotrade_cls.assert_called_once_with(
             pair="BTCUSDTM",
             settings=self.settings,
-            algorithm_name="coinrule_buy_the_dip",
+            algorithm_name="dark_knight",
             binbot_api=self.mock_binbot_api,
         )
         autotrade_instance.activate_autotrade.assert_awaited_once_with(signal)
@@ -918,7 +753,7 @@ class TestAutotradeConsumer:
             current_price=10,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat="USDT",
@@ -1080,7 +915,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 entry_mode="conditional_limit",
                 entry_price=90,
@@ -1142,7 +977,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 entry_mode="conditional_limit",
@@ -1156,7 +991,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDTM",
                 settings=make_autotrade_settings(exchange_id=ExchangeId.KUCOIN),
-                algorithm_name="coinrule_buy_the_dip",
+                algorithm_name="dark_knight",
                 binbot_api=self.mock_binbot_api,
             )
             await autotrade.activate_autotrade(signal)
@@ -1177,7 +1012,7 @@ class TestAutotradeConsumer:
             bot_params=BotBase(
                 pair="BTCUSDT",
                 signal_id=41,
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.SPOT,
                 position=Position.long,
                 fiat_order_size=25,
@@ -1199,7 +1034,7 @@ class TestAutotradeConsumer:
         create_payload = self.mock_binbot_api.create_bot.call_args.args[0]
         assert create_payload["pair"] == "BTCUSDT"
         assert create_payload["signal_id"] == 41
-        assert create_payload["name"] == "coinrule_buy_the_dip"
+        assert create_payload["name"] == "dark_knight"
         assert create_payload["market_type"] == "SPOT"
         assert create_payload["position"] == "long"
         assert create_payload["fiat_order_size"] == 25
@@ -1258,7 +1093,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDT",
                 settings=settings,
-                algorithm_name="coinrule_buy_the_dip",
+                algorithm_name="dark_knight",
                 binbot_api=self.mock_binbot_api,
             )
 
@@ -1289,7 +1124,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDT",
                 settings=settings,
-                algorithm_name="coinrule_buy_the_dip",
+                algorithm_name="dark_knight",
                 binbot_api=self.mock_binbot_api,
             )
 
@@ -1356,7 +1191,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="failed_spike_fade",
+                name="top_gainer_short",
                 market_type=MarketType.FUTURES,
                 position=Position.long,
             ),
@@ -1366,7 +1201,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDTM",
                 settings=settings,
-                algorithm_name="failed_spike_fade",
+                algorithm_name="top_gainer_short",
                 binbot_api=self.mock_binbot_api,
             )
 
@@ -1438,7 +1273,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="failed_spike_fade",
+                name="top_gainer_short",
                 market_type=MarketType.FUTURES,
                 position=Position.long,
                 recovery_params=None,
@@ -1449,7 +1284,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDTM",
                 settings=settings,
-                algorithm_name="failed_spike_fade",
+                algorithm_name="top_gainer_short",
                 binbot_api=self.mock_binbot_api,
             )
 
@@ -1467,7 +1302,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="failed_spike_fade",
+                name="top_gainer_short",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat_order_size=10,
@@ -1485,7 +1320,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDTM",
                 settings=settings,
-                algorithm_name="failed_spike_fade",
+                algorithm_name="top_gainer_short",
                 binbot_api=self.mock_binbot_api,
             )
 
@@ -1507,7 +1342,7 @@ class TestAutotradeConsumer:
             current_price=100,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="failed_spike_fade",
+                name="top_gainer_short",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat_order_size=10,
@@ -1526,7 +1361,7 @@ class TestAutotradeConsumer:
             autotrade = Autotrade(
                 pair="BTCUSDTM",
                 settings=settings,
-                algorithm_name="failed_spike_fade",
+                algorithm_name="top_gainer_short",
                 binbot_api=self.mock_binbot_api,
             )
 
@@ -1662,7 +1497,7 @@ class TestAutotradeConsumer:
             current_price=10,
             bot_params=BotBase(
                 pair="BTCUSDTM",
-                name="coinrule_buy_the_dip",
+                name="dark_knight",
                 market_type=MarketType.FUTURES,
                 position=Position.short,
                 fiat="USDT",
@@ -1692,7 +1527,7 @@ class TestAutotradeConsumer:
         )
         assert signal.grid_params is not None
         signal.grid_params.signal_id = 42
-        signal.grid_params.total_margin = 1.0  # placeholder from LadderDeployer
+        signal.grid_params.total_margin = 1.0  # placeholder before grid calculation
 
         await self.consumer.process_autotrade_restrictions(signal)
 

@@ -148,9 +148,6 @@ async def test_protection_cache_survives_new_evaluators_for_successive_klines(
         )
     ]
     monkeypatch.setattr(provider, "_refresh_market_tape_for_bucket", AsyncMock())
-    monkeypatch.setattr(
-        provider, "_refresh_top_gainer_recovery_bots_for_bucket", Mock()
-    )
     monkeypatch.setattr(provider, "_refresh_symbol_histories", Mock())
     evaluators = []
     frames = {15: frame(15, wide=True), 5: frame(5, wide=True)}

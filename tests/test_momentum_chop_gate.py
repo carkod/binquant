@@ -10,13 +10,7 @@ from pybinbot.strategy.price_crossings import (
     price_crossings_six_hours,
 )
 
-from strategies.top_gainer_early_momentum import TopGainerEarlyMomentum
 from strategies.top_loser_early_momentum import TopLoserEarlyMomentum
-from tests.test_top_gainer_early_momentum import (
-    make_breakout_candles,
-    make_context as make_gainer_context,
-    make_market_context,
-)
 from tests.test_top_loser_early_momentum import (
     make_breakdown_candles,
     make_context as make_loser_context,
@@ -56,7 +50,6 @@ def test_crossings_cover_six_hours_at_candle_interval(interval_ms: int) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("direction", ["long", "short"])
 @pytest.mark.parametrize(
     "case",
     [
@@ -73,19 +66,11 @@ def test_crossings_cover_six_hours_at_candle_interval(interval_ms: int) -> None:
     ],
 )
 async def test_momentum_chop_gate_before_dispatch_and_cooldown(
-    monkeypatch, direction: str, case: str
+    monkeypatch, case: str
 ) -> None:
-    strategy: TopGainerEarlyMomentum | TopLoserEarlyMomentum
-    if direction == "long":
-        frame = make_breakout_candles()
-        context = make_gainer_context(
-            df_15m=frame, latest_market_context=make_market_context()
-        )
-        strategy = TopGainerEarlyMomentum(cast(Any, context))
-    else:
-        frame = make_breakdown_candles()
-        context = make_loser_context(frame)
-        strategy = TopLoserEarlyMomentum(cast(Any, context))
+    frame = make_breakdown_candles()
+    context = make_loser_context(frame)
+    strategy = TopLoserEarlyMomentum(cast(Any, context))
 
     current_price = float(frame.iloc[-1]["close"])
     now_ms = int(frame.iloc[-1]["close_time"]) + 60_001
@@ -126,7 +111,7 @@ async def test_momentum_chop_gate_before_dispatch_and_cooldown(
         live = frame.iloc[-1].copy()
         live["open_time"] += 900_000
         live["close_time"] += 900_000
-        live["close"] = current_price + (1 if direction == "long" else -1)
+        live["close"] = current_price - 1
         frame.loc[len(frame)] = live
 
     await strategy.signal(
