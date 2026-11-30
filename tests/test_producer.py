@@ -384,6 +384,8 @@ def test_finalize_signal_bot_params_rejects_snapshot_stale_at_signal_time():
 
 
 ALL_NOTIFICATION_STRATEGIES = {
+    "Moonshot",
+    "Skyfall",
     "TopGainerShort",
     "DarkKnight",
     "TopLoserEarlyMomentum",
@@ -432,6 +434,8 @@ async def test_process_data_runs_only_enabled_strategies_in_every_environment(
             side_effect=lambda **_kwargs: signal_threads.append(get_ident())
         )
         for name in (
+            "Moonshot",
+            "Skyfall",
             "TopGainerShort",
             "DarkKnight",
             "TopLoserEarlyMomentum",

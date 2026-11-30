@@ -50,6 +50,8 @@ from shared.order_book_liquidity import LiquidityAssessment, assess_futures_orde
 from strategies.dark_knight import DarkKnight
 from strategies.top_gainer_short import TopGainerShort
 from strategies.top_loser_early_momentum import TopLoserEarlyMomentum
+from strategies.moonshot import Moonshot
+from strategies.skyfall import Skyfall
 
 
 class ContextEvaluator:
@@ -75,6 +77,7 @@ class ContextEvaluator:
         telegram_notifier: TelegramSignalNotifier,
         calculation_pool: CalculationPool,
         fastest_movers: FastestMoversSnapshot | None = None,
+        previous_fastest_movers: FastestMoversSnapshot | None = None,
         protection_candles: dict[tuple[str, int, int], list] | None = None,
         strategy_cooldowns: dict[tuple[str, str], int] | None = None,
         market_type: MarketType = MarketType.SPOT,
@@ -103,6 +106,7 @@ class ContextEvaluator:
         self.market_breadth_data = market_breadth_data
         self.gainers_losers_series = gainers_losers_series
         self.fastest_movers = fastest_movers
+        self.previous_fastest_movers = previous_fastest_movers
         self.current_symbol_data = current_symbol_data
         self.price_precision = self.current_symbol_data.price_precision
         self.telegram_notifier = telegram_notifier
@@ -308,6 +312,8 @@ class ContextEvaluator:
         self.top_gainer_short = TopGainerShort(cls=self)
         self.dark_knight = DarkKnight(cls=self)
         self.top_loser_early_momentum = TopLoserEarlyMomentum(cls=self)
+        self.moonshot = Moonshot(cls=self)
+        self.skyfall = Skyfall(cls=self)
 
     async def _safe_signal(self, name: str, coro: Awaitable[None]) -> None:
         """
@@ -546,6 +552,26 @@ class ContextEvaluator:
 
             close_price = float(self.df_15m["close"].iloc[-1])
             spreads = self.bb_spreads(self.df_15m)
+
+            await self._safe_signal(
+                "Moonshot",
+                self.moonshot.signal(
+                    current_price=close_price,
+                    bb_high=spreads.bb_high,
+                    bb_mid=spreads.bb_mid,
+                    bb_low=spreads.bb_low,
+                ),
+            )
+
+            await self._safe_signal(
+                "Skyfall",
+                self.skyfall.signal(
+                    current_price=close_price,
+                    bb_high=spreads.bb_high,
+                    bb_mid=spreads.bb_mid,
+                    bb_low=spreads.bb_low,
+                ),
+            )
 
             await self._safe_signal(
                 "TopGainerShort",

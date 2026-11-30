@@ -4,9 +4,10 @@ The [Binbot](https://github.com/carkod/binbot) quantitative analyses tool.
 
 Performs technical and statistical analysis and feeds it to the signal and telegram systems to eventually create autotrades for Binbot.
 
-`notifiers/` handles Telegram delivery for trading strategy signals.
+`notifiers/` handles Telegram delivery through pybinbot.
 Notifications respect `telegram_signals` and suppress duplicates.
-Telegram transport is provided by the published pybinbot package.
+`moonshot` watches emerging risers with higher lows; `skyfall` watches emerging fallers with lower highs.
+Both require top-five fastest-mover entry, an aligned three-hour move over 3%, and exclusion from the corresponding gainers/losers list. Autotrade stays disabled; alerts include dashboard and KuCoin links.
 
 Potential replacement of binbot-research, now running as a single-process websocket ingest and strategy pipeline connected by an in-memory `asyncio.Queue`.
 
