@@ -488,10 +488,8 @@ async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> 
         "Entry: conditional limit at 135.0; expires when the protection swing reaches three hours old"
         in msg
     )
-    assert (
-        "SHORT when a fresh lower high confirms for a symbol in the Falling top-10"
-        in msg
-    )
+    assert "- Score: 3.5" in msg
+    assert "- Futures leverage: 4x" in msg
     assert indicators["lower_high_first_peak"] == 145.0
     assert indicators["lower_high_second_peak"] == 136.0
     assert indicators["price_crossings_six_hours"] == 0
@@ -500,10 +498,7 @@ async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> 
     assert indicators["lower_high_stop_buffer_pct"] == 2.0
     assert indicators["stop_loss_price_at_signal"] == 138.375
     assert indicators["protective_exit"] == "full_stop_loss"
-    assert "no automatic reductions or increases" in msg
-    assert "full-position stop on a confirmed 5m swing within 2.5% of entry" in msg
     assert value.score == 3.5
-    context.regime_telegram_lines.assert_called_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(value)
 
 
@@ -668,9 +663,8 @@ async def test_signal_emits_without_top_gainer_bonus_when_ranking_is_unavailable
     assert indicators["strong_gainer"] is False
     assert "top_gainer_rank" not in indicators
     msg = context.telegram_notifier.dispatch_signal.await_args.args[0]
-    assert "Top-gainer context: no fresh top-10 membership" in msg
-    assert "Top-gainer score bonus: +0.0" in msg
-    assert "SHORT when a fresh lower high confirms" in msg
+    assert "- Score: 1.0" in msg
+    assert "- Futures leverage: 1x" in msg
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(value)
 
 
@@ -720,7 +714,7 @@ async def test_top_gainer_bonus_does_not_require_six_hour_watch(
     assert indicators["top_gainer_watch_hours"] == snapshot_count - 1
     assert indicators["top_gainer_score_bonus"] == 2.0
     msg = context.telegram_notifier.dispatch_signal.await_args.args[0]
-    assert "Top-gainer score bonus: +2.0" in msg
+    assert "- Score: 3.5" in msg
 
 
 @pytest.mark.asyncio
@@ -776,13 +770,7 @@ async def test_stretch_scores_price_history_without_inventing_missing_gainer_dat
     # New high and extension still score without a ranking; record gain needs data.
     assert value.score == (5.0 if ranked else 2.0)
     msg = context.telegram_notifier.dispatch_signal.await_args.args[0]
-    assert f"Stretch score: +{1.5 if ranked else 1.0}" in msg
-    assert "weekly high above all prior daily highs: Yes" in msg
-    assert (
-        "record 24h gain: Yes (23.0%"
-        if ranked
-        else "record 24h gain: n/a (no fresh top-10 gain data)"
-    ) in msg
+    assert f"- Score: {value.score}" in msg
 
 
 @pytest.mark.asyncio
@@ -1247,10 +1235,10 @@ async def test_falling_symbol_and_market_cvd_allow_signal_with_evidence(
     context.binbot_api.get_cvd_symbol.assert_awaited_once_with("TESTUSDTM", limit=15)
     context.binbot_api.get_cvd_aggregate.assert_awaited_once_with(limit=15)
     message = context.telegram_notifier.dispatch_signal.await_args.args[0]
-    assert "Symbol CVD: falling" in message
-    assert "Market CVD: falling" in message
-    assert f"slope {symbol['slope_usdt_per_minute']:+.2f} USDT/min" in message
-    assert f"Pearson r {market['pearson_r']:+.3f}" in message
+    assert f"- Score: {signal['value'].score}" in message
+    assert (
+        f"- Futures leverage: {signal['value'].bot_params.futures_leverage}x" in message
+    )
 
 
 @pytest.mark.asyncio
@@ -1363,8 +1351,8 @@ async def test_failed_liquidity_still_checks_cvd_and_emits_at_lower_leverage(rea
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
     message = context.telegram_notifier.dispatch_signal.await_args.args[0]
-    assert "Soft score penalties: liquidity 1.0" in message
-    assert reason in message
+    assert "- Score: 2.5" in message
+    assert "- Futures leverage: 3x" in message
 
 
 @pytest.mark.asyncio

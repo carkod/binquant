@@ -6,6 +6,12 @@ Telegram observations. **It never calls autotrading**, in any environment;
 `bot_params.futures_leverage` is a proposal for calibration, not an executed trade.
 The existing Top Gainer Short score and execution logic are not reused or changed.
 
+See the [shared liquidity assessment](README.md#shared-liquidity-assessment),
+[swing-pattern gates](README.md#shared-swing-pattern-gates), and
+[entry protection](README.md#entry-protection-and-parameter-ownership) for the
+common rules and supporting code. The liquidity assessment is a hard gate for
+Dark Knight.
+
 The `dark_knight_v2` score is a heuristic quality measure from 0 to 100,
 not a probability or a score directly comparable to other strategies. It retains
 the fresh confirmed lower-high trigger, BTC-or-breadth higher-low confirmation,
@@ -46,8 +52,9 @@ leverage, market evidence, timestamps and scoring version. The closest confirmed
 15m/hourly swing low below entry supplies separate downside room: under 2% is
 limited, 2% to below 4.5% moderate, and 4.5%+ large. Missing support is unknown.
 This is a candidate price distance, not an expected return, and does not change
-the leverage proposal. The 2% buffer above the lower high is recorded as an
-initial dynamic reduction threshold, not a guaranteed full-position stop.
+the leverage proposal. Initial protection uses a recent refined swing within
+2.5% of entry, including a 2% buffer. The selected protection distance also
+supplies the proposed trailing deviation.
 
 Only option 2 is implemented: deterministic rules and proposed leverage tiers.
 There is no outcome tracking, probability fitting, per-coin model or automated

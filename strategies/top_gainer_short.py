@@ -26,8 +26,8 @@ from pybinbot.strategy.price_crossings import (
 )
 
 from shared.swing_protection import resolve_entry_protection
-from shared.cvd import CvdDirection, calculate_cvd_direction, cvd_telegram_line
-from shared.utils import build_links_msg, format_context_timestamp_line
+from shared.cvd import CvdDirection, calculate_cvd_direction
+from shared.utils import build_links_msg
 from shared.lower_high_pattern import LowerHighPattern
 
 if TYPE_CHECKING:
@@ -328,28 +328,6 @@ class TopGainerShort:
             "stretch_extended": extension_pct >= cls.STRETCH_EXTENSION_THRESHOLD_PCT,
         }
 
-    def _stretch_telegram_line(
-        self,
-        stretch: dict[str, float | bool] | None,
-        stretch_score: float,
-        max_gain_24h_pct: float | None,
-    ) -> str:
-        if stretch is None:
-            return "- Stretch score: n/a (under 14 prior daily candles)"
-        record_gain = (
-            f"{'Yes' if stretch['stretch_record_gain'] else 'No'}"
-            f" ({round_numbers(max_gain_24h_pct, 2)}% vs prior best daily {round_numbers(stretch['stretch_prior_best_daily_gain_pct'], 2)}%)"
-            if max_gain_24h_pct is not None
-            else "n/a (no fresh top-10 gain data)"
-        )
-        return (
-            f"- Stretch score: +{stretch_score} of {self.RECORD_GAIN_SCORE_BONUS + self.NEW_HIGH_SCORE_BONUS + self.EXTENSION_SCORE_BONUS}"
-            f" | record 24h gain: {record_gain}"
-            f" | weekly high above all prior daily highs: {'Yes' if stretch['stretch_new_high'] else 'No'}"
-            f" | weekly high vs prior median close: +{round_numbers(stretch['stretch_extension_pct'], 1)}%"
-            f" ({'>=' if stretch['stretch_extended'] else '<'} {self.STRETCH_EXTENSION_THRESHOLD_PCT}%)"
-        )
-
     def _already_emitted(self, confirmation_open_time: int) -> bool:
         if self.strategy_cooldowns is None:
             return self._last_emitted_confirmation_open_time == confirmation_open_time
@@ -517,7 +495,6 @@ class TopGainerShort:
                 futures_leverage,
             )
         quote_asset = self.current_symbol_data.quote_asset
-        context = self.ti.latest_market_context
         autotrade_enabled = False if self.config.env == "development" else True
         kucoin_link, terminal_link = build_links_msg(
             self.config.frontend_domain,
@@ -613,41 +590,17 @@ class TopGainerShort:
                 bb_low=bb_low,
             ),
         )
-        top_gainer_lines = (
-            f"- Top-gainer rank / 24h move: {top_gainer_watch['top_gainer_rank']} / {round_numbers(top_gainer_watch['top_gainer_price_change_24h_pct'], 2)}%\n"
-            f"- Continuous top-10 watch: {round_numbers(top_gainer_watch['top_gainer_watch_hours'], 2)}h; maximum 24h gain: {round_numbers(top_gainer_watch['top_gainer_watch_max_gain_24h_pct'], 2)}%"
-            if top_gainer_watch is not None
-            else f"- Top-gainer context: no fresh top-10 membership above {self.MIN_TOP_GAINER_GAIN_PCT}%"
-        )
         msg = f"""
             - [{self.config.env}] <strong>#{self.ALGO} algorithm</strong> #{self.symbol}
             - Action: SHORT ENTRY
-            - Current price: {round_numbers(current_price, self.price_precision)}
-            - Entry: conditional limit at {round_numbers(current_price, self.price_precision)}; expires when the protection swing reaches three hours old
-            - Rule intent: SHORT when a fresh lower high confirms for a symbol in the Falling top-10; liquidity and CVD reduce score and leverage when unfavorable or unavailable
+            - Score: {score}
+            - Futures leverage: {futures_leverage}x
             - Falling rank / 1h move: {falling["falling_rank"]} / {round_numbers(falling["falling_price_change_1h_pct"], 2)}%
-            {top_gainer_lines}
-            - Top-gainer score bonus: +{top_gainer_score}
-            - Strong-gainer threshold (>= {self.STRONG_GAIN_THRESHOLD_PCT}%): {"Yes" if strong_gainer else "No"}
-            - Lower high first / second peak: {round_numbers(lower_high["earlier_high"], self.price_precision)} / {round_numbers(lower_high["later_high"], self.price_precision)}
-            - Lower high: >{self.LOWER_HIGH_MIN_DROP_PCT}% peak separation; declining slope from second peak through confirmation
-            - Soft score penalties: liquidity {liquidity_penalty}, symbol CVD {symbol_cvd_penalty}, market CVD {aggregate_cvd_penalty}; score floor {round_numbers(self.MIN_SCORE, 4)}
-            - Liquidity assessment: {liquidity.reason}; assessed notional {liquidity_assessed_notional} {quote_asset}
-            {cvd_telegram_line("Symbol CVD", cvd_symbol)}
-            {cvd_telegram_line("Market CVD", cvd_aggregate)}
-            {self._stretch_telegram_line(stretch, stretch_score, max_gain_24h_pct)}
-            {format_context_timestamp_line(context)}
-            {self.ti.regime_telegram_lines()}
+            - Entry: conditional limit at {round_numbers(current_price, self.price_precision)}; expires when the protection swing reaches three hours old
             - Initial margin: {fiat_order_size} {quote_asset}
-            - Current-price crossings over 6h: {crossings}; rejected at {CHOP_CROSSING_THRESHOLD}+; score penalty: {CHOP_CROSSING_SCORE_PENALTY} per crossing
             - Initial stop: {stop_loss_price} ({stop_loss_pct}%; {self.MAX_STOP_LOSS_PCT}% maximum)
-            - Position sizing: fixed after entry; no automatic reductions or increases
-            - Stop behavior: full-position stop on a confirmed {protection.interval_minutes}m swing within {self.MAX_STOP_LOSS_PCT}% of entry; no reversal position
-            - Protection swing: {protection.swing_open_time_ms}; maximum age three hours
             - Trailing fallback: arms after {self.TRAILING_PROFIT_PCT}% profit with {trailing_deviation_pct}% deviation
             - Pair cooldown: {self.ENTRY_COOLDOWN_MINUTES} minutes
-            - Confidence score: {score}
-            - Futures leverage: {futures_leverage}x (score range {round_numbers(self.MIN_SCORE, 4)}–{self.MAX_SCORE})
             - Autotrade: {"enabled" if autotrade_enabled else "disabled; notification only"}
             - <a href='{kucoin_link}'>KuCoin</a>
             - <a href='{terminal_link}'>Dashboard trade</a>
