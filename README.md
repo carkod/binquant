@@ -39,6 +39,10 @@ behaviour.
 
 ### Python runtime
 
+Entry protection reads smaller candles at most once per symbol, timeframe and
+candle boundary. `KlinesProvider` owns this cache and shares it with each new
+`ContextEvaluator`; failed reads are cached until the next boundary as well.
+
 Binquant requires free-threaded Python 3.15. The `.python-version` file selects
 `3.15t` for local development, CI and the Docker dependency build. Use a recent uv
 release to install the runtime and dependencies:
