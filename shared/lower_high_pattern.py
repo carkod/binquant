@@ -1,4 +1,5 @@
 from time import time
+from typing import Literal
 
 from pandas import DataFrame, to_numeric
 
@@ -57,7 +58,19 @@ class LowerHighPattern:
         return positions
 
     @classmethod
-    def detect(cls, df: DataFrame | None) -> dict[str, float | int] | None:
+    def detect(
+        cls,
+        df: DataFrame | None,
+        *,
+        min_drop_pct: float = MIN_DROP_PCT,
+        trend_window: Literal["full", "since_second_peak"] = "full",
+    ) -> dict[str, float | int] | None:
+        """Confirm the latest peak pair using the requested separation and trend.
+
+        The default checks the full lookback. A recent trend uses only the
+        second peak and its confirmation candles, allowing early reversals
+        before the full-window regression turns negative.
+        """
         if df is None or "close_time" not in df.columns:
             return None
 
@@ -85,21 +98,26 @@ class LowerHighPattern:
         rise_pct = (earlier_high / swing_low - 1) * 100
         drop_pct = (1 - later_high / earlier_high) * 100
         if rise_pct < cls.MIN_RISE_PCT or later_high >= earlier_high * (
-            1 - cls.MIN_DROP_PCT / 100
+            1 - min_drop_pct / 100
         ):
             return None
+        confirmation_pos = later_pos + cls.FRACTAL_WING
+        trend = (
+            window.iloc[later_pos : confirmation_pos + 1]
+            if trend_window == "since_second_peak"
+            else window
+        )
         slope = regression_slope(
             [
                 (float(timestamp) / 1000, float(close))
                 for timestamp, close in zip(
-                    window["open_time"], window["close"], strict=True
+                    trend["open_time"], trend["close"], strict=True
                 )
             ]
         )
         if slope is None or slope >= 0:
             return None
 
-        confirmation_pos = later_pos + cls.FRACTAL_WING
         return {
             "earlier_high": earlier_high,
             "later_high": later_high,

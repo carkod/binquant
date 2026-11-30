@@ -1,9 +1,17 @@
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pandas as pd
 import pytest
-from pybinbot import KucoinFutures, Position
+from pybinbot import (
+    AutotradeSettingsSchema,
+    ExchangeId,
+    KucoinFutures,
+    Position,
+    SymbolModel,
+)
 
+from consumers.klines_provider import KlinesProvider
+from producers.context_evaluator import ContextEvaluator
 from shared.swing_protection import resolve_entry_protection
 
 NOW_MS = 1_800_000_000_000
@@ -36,15 +44,15 @@ def frame(interval, *, wide=False):
     )
 
 
-async def resolve(frames, api, cache=None):
+async def resolve(frames, api, cache=None, *, symbol="NESUSDTM", now_ms=NOW_MS):
     return await resolve_entry_protection(
         frames=frames,
         candle_cache=cache if cache is not None else {},
         api=api,
-        symbol="NESUSDTM",
+        symbol=symbol,
         position=Position.short,
         current_price=100,
-        now_ms=NOW_MS,
+        now_ms=now_ms,
         price_precision=4,
         not_before_ms=NOW_MS - 3600000,
         buffer_pct=0.1,
@@ -71,7 +79,7 @@ async def test_oversized_fifteen_minute_swing_uses_existing_five_minute_frame():
 async def test_oversized_five_minute_swing_descends_to_cached_one_minute_history():
     api = Mock(spec=KucoinFutures)
     api.get_klines.return_value = rows(1)
-    cache: dict[tuple[int, int], list] = {}
+    cache: dict[tuple[str, int, int], list] = {}
     frames = {15: frame(15, wide=True), 5: frame(5, wide=True)}
     first = await resolve(frames, api, cache)
     second = await resolve(frames, api, cache)
@@ -90,7 +98,7 @@ async def test_oversized_five_minute_swing_descends_to_cached_one_minute_history
 async def test_missing_or_failed_small_candles_provide_no_entry_placement():
     api = Mock(spec=KucoinFutures)
     api.get_klines.side_effect = RuntimeError("unavailable")
-    cache: dict[tuple[int, int], list] = {}
+    cache: dict[tuple[str, int, int], list] = {}
     assert await resolve({15: frame(15, wide=True)}, api, cache) is None
     assert await resolve({15: frame(15, wide=True)}, api, cache) is None
     assert api.get_klines.call_count == 1  # Unusable 5m data ends refinement.
@@ -116,3 +124,81 @@ async def test_unreliable_one_minute_data_uses_a_bounded_five_minute_stop(gaps):
     assert candidate.interval_minutes == 5
     assert 0 < candidate.distance_pct <= 2.5
     assert candidate.candle_range_pct > 3
+
+
+@pytest.mark.asyncio
+async def test_protection_cache_survives_new_evaluators_for_successive_klines(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "consumers.klines_provider.BinbotApi.get_autotrade_settings",
+        Mock(return_value=AutotradeSettingsSchema(exchange_id="kucoin")),
+    )
+    provider = KlinesProvider(calculation_pool=Mock())
+    api = Mock(spec=KucoinFutures)
+    api.get_klines.return_value = rows(1)
+    provider.kucoin_futures_api = api
+    provider.all_symbols = [
+        SymbolModel(
+            id="NESUSDTM",
+            exchange_id=ExchangeId.KUCOIN,
+            base_asset="NES",
+            quote_asset="USDT",
+            price_precision=4,
+        )
+    ]
+    monkeypatch.setattr(provider, "_refresh_market_tape_for_bucket", AsyncMock())
+    monkeypatch.setattr(
+        provider, "_refresh_top_gainer_recovery_bots_for_bucket", Mock()
+    )
+    monkeypatch.setattr(provider, "_refresh_symbol_histories", Mock())
+    evaluators = []
+    frames = {15: frame(15, wide=True), 5: frame(5, wide=True)}
+
+    async def process_data(evaluator, **_kwargs):
+        evaluators.append(evaluator)
+        candidate = await resolve(frames, api, evaluator.protection_candles)
+        assert candidate is not None and candidate.interval_minutes == 1
+
+    monkeypatch.setattr(ContextEvaluator, "process_data", process_data)
+    payload = {
+        "symbol": "NESUSDTM",
+        "open_time": str(NOW_MS),
+        "close_time": str(NOW_MS + 300_000 - 1),
+        "open_price": "100",
+        "close_price": "100",
+        "high_price": "100",
+        "low_price": "100",
+        "volume": 10,
+        "market_type": "FUTURES",
+    }
+    await provider.aggregate_data(payload)
+    await provider.aggregate_data(payload)
+
+    assert evaluators[0] is not evaluators[1]
+    assert all(
+        item.protection_candles is provider.protection_candles for item in evaluators
+    )
+    api.get_klines.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_cached_candles_are_isolated_by_symbol_and_refreshed_at_the_boundary():
+    api = Mock(spec=KucoinFutures)
+    api.get_klines.return_value = rows(1)
+    cache: dict[tuple[str, int, int], list] = {}
+    frames = {15: frame(15, wide=True), 5: frame(5, wide=True)}
+    assert await resolve(frames, api, cache) is not None
+    assert await resolve(frames, api, cache, symbol="OTHERUSDTM") is not None
+    assert await resolve(frames, api, cache) is not None
+    assert api.get_klines.call_count == 2
+    assert {key[0] for key in cache} == {"NESUSDTM", "OTHERUSDTM"}
+
+    newer_rows = rows(1)
+    for row in newer_rows:
+        row[0] += 60_000
+        row[6] += 60_000
+    api.get_klines.return_value = newer_rows
+    assert await resolve(frames, api, cache, now_ms=NOW_MS + 60_000) is not None
+    assert api.get_klines.call_count == 3
+    assert list(cache) == [("NESUSDTM", 1, (NOW_MS + 60_000) // 60_000)]

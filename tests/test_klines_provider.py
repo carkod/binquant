@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
@@ -12,6 +12,7 @@ from pybinbot import (
     KucoinKlineIntervals,
     GainerLoserEntry,
     GainersLosersSnapshot,
+    FastestMoversSnapshot,
     MarketBreadthSeries,
     MarketType,
     Status,
@@ -47,6 +48,7 @@ class TestKlinesProvider:
         api_instance.get_active_pairs.return_value = set()
         api_instance.get_market_breadth = AsyncMock(return_value={})
         api_instance.get_gainers_losers_series = AsyncMock(return_value=[])
+        api_instance.get_fastest_movers = AsyncMock(return_value=None)
         api_instance.get_autotrade_settings.return_value = AutotradeSettingsSchema(
             exchange_id="kucoin"
         )
@@ -67,6 +69,7 @@ class TestKlinesProvider:
         api_instance.get_gainers_losers_series = AsyncMock(
             side_effect=RuntimeError("backend unavailable")
         )
+        api_instance.get_fastest_movers = AsyncMock(return_value=None)
         provider.binbot_api = api_instance
 
         await provider.load_data_on_start()
@@ -340,9 +343,11 @@ def make_market_tape_refresh_provider() -> Any:
     provider.binbot_api = SimpleNamespace(
         get_market_breadth=AsyncMock(),
         get_gainers_losers_series=AsyncMock(return_value=[]),
+        get_fastest_movers=AsyncMock(return_value=None),
     )
     provider.market_breadth_data = make_market_breadth_series(0.1, 0.09)
     provider.gainers_losers_series = []
+    provider.fastest_movers = None
     provider._last_market_tape_bucket = None
     provider.candlestick_interval = KucoinKlineIntervals.FIFTEEN_MINUTES
     return provider
@@ -385,6 +390,14 @@ async def test_refresh_market_tape_once_per_15m_bucket():
     provider.binbot_api.get_market_breadth.return_value = refreshed
     snapshots = [make_gainers_losers_snapshot("BTRUSDTM", 181.88)]
     provider.binbot_api.get_gainers_losers_series.return_value = snapshots
+    falling = FastestMoversSnapshot(
+        source="kucoin_futures",
+        recorded_at=datetime(2026, 7, 4, 12, 0, tzinfo=UTC),
+        comparison_at=datetime(2026, 7, 4, 11, 0, tzinfo=UTC),
+        gainers=[],
+        losers=[],
+    )
+    provider.binbot_api.get_fastest_movers.return_value = falling
 
     await provider._refresh_market_tape_for_bucket(datetime(2026, 7, 4, 12, 15, 1))
     await provider._refresh_market_tape_for_bucket(datetime(2026, 7, 4, 12, 29, 59))
@@ -393,6 +406,8 @@ async def test_refresh_market_tape_once_per_15m_bucket():
     provider.binbot_api.get_gainers_losers_series.assert_awaited_once()
     assert provider.market_breadth_data == refreshed
     assert provider.gainers_losers_series == snapshots
+    provider.binbot_api.get_fastest_movers.assert_awaited_once_with(limit=10)
+    assert provider.fastest_movers is falling
 
 
 @pytest.mark.asyncio
@@ -410,6 +425,7 @@ async def test_refresh_market_tape_again_on_next_15m_bucket():
 
     assert provider.binbot_api.get_market_breadth.await_count == 2
     assert provider.binbot_api.get_gainers_losers_series.await_count == 2
+    assert provider.binbot_api.get_fastest_movers.await_count == 2
     assert provider.market_breadth_data == second_refresh
 
 
@@ -431,6 +447,30 @@ async def test_refresh_market_tape_retains_previous_series_after_failure():
     assert provider.market_breadth_data == refreshed_breadth
     assert provider.gainers_losers_series == previous
     provider.binbot_api.get_gainers_losers_series.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_falling_ranking_refresh_failure_retains_previous_snapshot_and_other_feeds():
+    provider = make_market_tape_refresh_provider()
+    previous = FastestMoversSnapshot(
+        source="kucoin_futures",
+        recorded_at=None,
+        comparison_at=None,
+        gainers=[],
+        losers=[],
+    )
+    provider.fastest_movers = previous
+    provider.binbot_api.get_fastest_movers.side_effect = RuntimeError(
+        "backend unavailable"
+    )
+    updated = [make_gainers_losers_snapshot("NEWUSDTM", 10)]
+    provider.binbot_api.get_gainers_losers_series.return_value = updated
+
+    await provider._refresh_market_tape_for_bucket(datetime(2026, 7, 4, 12, 15))
+
+    assert provider.fastest_movers is previous
+    assert provider.gainers_losers_series == updated
+    provider.binbot_api.get_fastest_movers.assert_awaited_once_with(limit=10)
 
 
 def test_refresh_latest_market_context_keeps_existing_context_when_refresh_is_none():

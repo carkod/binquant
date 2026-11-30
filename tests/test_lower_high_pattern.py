@@ -94,6 +94,22 @@ def test_lower_high_pattern_rejects_flat_or_rising_full_window(slope):
     assert LowerHighPattern.detect(frame) is None
 
 
+def test_recent_confirmation_trend_can_pass_before_full_window_turns_down():
+    frame = make_lower_high_df(second_peak_high=136.6)
+    frame["close"] = [50 + i for i in range(len(frame))]
+    frame.loc[21:23, "close"] = [100, 99, 98]
+    frame["high"] = frame[["high", "close"]].max(axis=1) + 0.01
+    frame["low"] = frame[["low", "close"]].min(axis=1) - 0.01
+    frame.loc[8, "low"] = 45
+    assert LowerHighPattern.detect(frame, min_drop_pct=1.0) is None
+    pattern = LowerHighPattern.detect(
+        frame, min_drop_pct=1.0, trend_window="since_second_peak"
+    )
+    assert pattern is not None
+    assert 1 < pattern["drop_pct"] < 5
+    assert pattern["trend_slope_per_hour"] == pytest.approx(-4)
+
+
 def test_lower_high_pattern_skips_when_fewer_than_two_swing_highs():
     assert LowerHighPattern.detect(make_flat_uptrend_df()) is None
 

@@ -15,7 +15,7 @@ from pybinbot.strategy.swing_protection import (
 async def resolve_entry_protection(
     *,
     frames: dict[int, DataFrame],
-    candle_cache: dict[tuple[int, int], list],
+    candle_cache: dict[tuple[str, int, int], list],
     api: KucoinFutures,
     symbol: str,
     position: Position,
@@ -58,10 +58,10 @@ async def resolve_entry_protection(
         if interval is None:
             return selection.protection
         interval_ms = interval * 60000
-        key = (interval, now_ms // interval_ms)
+        key = (symbol, interval, now_ms // interval_ms)
         if key not in candle_cache:
             for stale in list(candle_cache):
-                if stale[0] == interval:
+                if stale[2] != now_ms // (stale[1] * 60000):
                     del candle_cache[stale]
             candle_cache[key] = []
             try:
