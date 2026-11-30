@@ -3,8 +3,13 @@
 Keep strategy descriptions and trading rules in Markdown files in this directory.
 The repository [README](../README.md) covers project setup and operation.
 
-- [Top Gainer Short](TOP_GAINER_SHORT.md)
-- [Dark Knight](DARKKNIGHT.md)
+`ContextEvaluator` runs `top_gainer_short`, `dark_knight`, and
+`top_loser_early_momentum`. These are the concrete strategy implementations
+available for algorithm discovery. Top Loser Early Momentum still emits signals,
+but autotrade remains disabled for it.
+
+- [Top Gainer Short](top_gainer_short.md)
+- [Dark Knight](darkknight.md)
 
 ## Shared liquidity assessment
 
@@ -46,7 +51,7 @@ that functionality.
 The [lower-high detector](../shared/lower_high_pattern.py) defaults to peak
 separation strictly above 5% and a negative least-squares slope across all 40
 completed candle closes. Top Gainer Short uses the different entry thresholds
-documented in [TOP_GAINER_SHORT.md](TOP_GAINER_SHORT.md#entry-requirements).
+documented in [top_gainer_short.md](top_gainer_short.md#entry-requirements).
 Other strategies retain the detector's defaults.
 
 The [higher-low helper](../shared/higher_low.py) requires a rise strictly greater

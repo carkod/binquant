@@ -19,7 +19,6 @@ from pybinbot import (
     Position,
     SignalsConsumer,
     Status,
-    SymbolModel,
     round_numbers,
 )
 
@@ -33,24 +32,9 @@ class AutotradeConsumer:
     GRID_DEPLOYMENT_ATTEMPT_COOLDOWN_SECONDS = 60 * 60
     # top_loser_early_momentum: disabled 2026-09-28, net-losing in live trading
     # (majority of filled trades lost, ~50% no-fill rate on top).
-    # top_gainer_early_momentum: disabled 2026-10-17, inconsistent opportunities.
     DISABLED_STRATEGIES = frozenset(
         {
-            "coinrule_price_tracker",
             "top_loser_early_momentum",
-            "top_gainer_early_momentum",
-        }
-    )
-    MUTUALLY_EXCLUSIVE_MOMENTUM_STRATEGIES = {
-        "top_gainer_early_momentum": frozenset(
-            {"top_gainer_short", "top_loser_early_momentum"}
-        ),
-        "top_gainer_short": frozenset({"top_gainer_early_momentum"}),
-        "top_loser_early_momentum": frozenset({"top_gainer_early_momentum"}),
-    }
-    GRID_ONLY_STANDARD_BOT_ALLOWLIST = frozenset(
-        {
-            "failed_spike_fade",
         }
     )
     # Circuit breaker: stop opening new real bots/ladders once today's
@@ -69,23 +53,17 @@ class AutotradeConsumer:
     def __init__(
         self,
         autotrade_settings: AutotradeSettingsSchema,
-        all_symbols: list[SymbolModel],
         active_grid_ladders,
         binbot_api: BinbotApi,
     ) -> None:
-        self.market_domination_reversal = False
         self.active_bots: list = []
         self.active_grid_ladders = active_grid_ladders
         self.grid_ladder_attempts: dict[tuple[str, str, str, str], float] = {}
         self.grid_only_policy = GridOnlyPolicy.disabled("not_evaluated")
         self._futures_multiplier_cache: dict[str, float] = {}
-        # Because market domination analysis 40 weight from binance endpoints
-        self.btc_change_perc = 0
-        self.volatility = 0
 
         # API dependencies
         self.autotrade_settings = autotrade_settings
-        self.all_symbols = all_symbols
         self.exchange = autotrade_settings.exchange_id
         self.config = Config()
         self.binbot_api = binbot_api
@@ -248,31 +226,6 @@ class AutotradeConsumer:
             len(self.active_bots) >= self.autotrade_settings.max_active_autotrade_bots
         )
 
-    def conflicting_momentum_bot(
-        self, algorithm_name: str, collection_name: str
-    ) -> BotModel | None:
-        """Return an active or pending conflicting momentum bot, if any."""
-        opposite_algorithms = self.MUTUALLY_EXCLUSIVE_MOMENTUM_STRATEGIES.get(
-            algorithm_name
-        )
-        if opposite_algorithms is None:
-            return None
-
-        for status in (Status.active, Status.pending):
-            bots = self.binbot_api.get_bots_by_status(
-                start_date=None,
-                end_date=None,
-                collection_name=collection_name,
-                status=status,
-            )
-            conflict = next(
-                (bot for bot in bots if bot.name in opposite_algorithms), None
-            )
-            if conflict is not None:
-                return conflict
-
-        return None
-
     def _futures_contract_multiplier(self, symbol: str) -> float | None:
         """KuCoin futures order fills record `filled_size` as a contract
         count (see binbot's futures_deal.py), not a base-asset quantity —
@@ -359,20 +312,6 @@ class AutotradeConsumer:
             )
             return True
         return False
-
-    def is_margin_available(self, symbol: str) -> bool:
-        """
-        Check if margin trading is allowed for a symbol
-        """
-        is_margin_allowed = next(
-            (
-                item.is_margin_trading_allowed
-                for item in self.all_symbols
-                if item.id == symbol
-            ),
-            False,
-        )
-        return is_margin_allowed
 
     @staticmethod
     def _record_value(record: Any, field_name: str) -> Any:
@@ -564,18 +503,11 @@ class AutotradeConsumer:
         )
 
         if grid_only_active and result.autotrade:
-            if algorithm_name in self.GRID_ONLY_STANDARD_BOT_ALLOWLIST:
-                logging.info(
-                    "Allowing autotrade through grid-only policy exception: %s (%s)",
-                    algorithm_name,
-                    self.grid_only_policy.reason,
-                )
-            else:
-                logging.info(
-                    "Skipping autotrade: grid_only_block (%s)",
-                    self.grid_only_policy.reason,
-                )
-                return
+            logging.info(
+                "Skipping autotrade: grid_only_block (%s)",
+                self.grid_only_policy.reason,
+            )
+            return
 
         conditional_entry = bot_params.entry_mode == EntryMode.conditional_limit
         if not conditional_entry:
@@ -631,13 +563,6 @@ class AutotradeConsumer:
             if self.reached_max_active_autobots():
                 logging.info(
                     "Reached maximum number of active bots set in controller settings"
-                )
-            elif conflict := self.conflicting_momentum_bot(algorithm_name, "bots"):
-                logging.info(
-                    "Skipping autotrade: %s conflicts with %s bot on %s",
-                    algorithm_name,
-                    conflict.name,
-                    conflict.pair,
                 )
             elif self.daily_loss_limit_reached():
                 logging.warning(

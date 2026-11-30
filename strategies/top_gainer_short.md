@@ -65,8 +65,8 @@ penalty.
 
 Liquidity is assessed at the notional implied by the score before soft
 penalties; the final submitted notional can only be smaller or equal. The
-[shared assessment rules](README.md#shared-liquidity-assessment) define the
-order-book limits; [CVD measurement](README.md#cvd-measurement) defines coverage,
+[shared assessment rules](readme.md#shared-liquidity-assessment) define the
+order-book limits; [CVD measurement](readme.md#cvd-measurement) defines coverage,
 freshness and direction classification.
 
 All assessments and penalties are stored in signal indicators. Telegram shows
@@ -83,7 +83,7 @@ does not clip an unsafe structural stop to force an entry. Trailing profit
 activates at 4.5%, with deviation equal to the selected protection distance.
 The pair cooldown is 60 minutes.
 
-See [entry protection and parameter ownership](README.md#entry-protection-and-parameter-ownership)
+See [entry protection and parameter ownership](readme.md#entry-protection-and-parameter-ownership)
 for the shared selector, candle cache and bot-parameter merge.
 
 ## Calculation workers

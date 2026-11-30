@@ -149,8 +149,7 @@ class RegimeTransitionDetector:
         context.stress_regime_score = stress_score
         context.regime_is_transitioning = regime_is_transitioning
 
-        # Track when the current regime was first entered so downstream
-        # consumers can gate on regime stability (see is_regime_stable).
+        # Preserve the regime start time in the persisted context snapshot.
         if (
             previous_context is None
             or previous_context.market_regime != regime

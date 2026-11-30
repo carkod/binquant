@@ -4,12 +4,11 @@
 
 This module builds a market-wide context snapshot, classifies both the overall market and each individual symbol, and then annotates transitions between snapshots so strategies can react to changing conditions instead of only point-in-time scores.
 
-The system has four layers:
+The system has three layers:
 
 1. Snapshot assembly
 2. Feature extraction
 3. Regime classification
-4. Transition-aware routing
 
 
 ## Snapshot Layer
@@ -174,36 +173,13 @@ In practice:
 
 That makes `regime_is_transitioning` the stronger operational safety flag.
 
-## Routing Layer
+## Current consumers
 
-Strategies should not consume the raw regime labels directly unless they have a very specific reason to do so. The normal entry point is `regime_routing.py`, which exposes:
+`LiveMarketContext` remains legacy compatibility infrastructure. Its snapshots
+are persisted with signals, used for derivatives sizing and leverage calibration,
+and read by Top Loser Early Momentum's existing risk checks. The grid-only policy
+also consumes legacy context when grid ladders are enabled.
 
-- `resolve_symbol_features(...)`
-- `allows_long_autotrade(...)`
-- `allows_short_autotrade(...)`
-
-These helpers combine:
-
-- market regime
-- market stress
-- symbol micro regime
-- symbol transition events
-- the top-level `regime_is_transitioning` safety flag
-
-Current routing policy:
-
-```text
-if context.regime_is_transitioning:
-    return False
-```
-
-This means strategies are paused not only when the market is explicitly `TRANSITIONAL`, but also during strong regime handoffs that have not stabilized yet.
-
-## Practical Mental Model
-
-Use this shorthand when reasoning about the system:
-
-- `market_regime` answers: "What is the broad environment?"
-- `micro_regime` answers: "What is this symbol doing inside that environment?"
-- transition fields answer: "Is the environment changing fast enough that we should hesitate?"
-- routing answers: "Given all of the above, should this strategy be allowed to act?"
+The retained strategies use the shared macro/micro directional and oscillation
+measures from `ContextEvaluator` for regime information. New strategy context
+should come from that evaluator and its shared accessors.

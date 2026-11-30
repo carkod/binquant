@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from shared.cvd import calculate_cvd_direction, cvd_telegram_line
+from shared.cvd import calculate_cvd_direction
 from tests.cvd_fixtures import cvd_snapshot
 
 NOW = datetime(2026, 11, 16, 19, 0, tzinfo=UTC)
@@ -220,27 +220,3 @@ def test_untrustworthy_or_missing_history_is_unavailable(case):
     assert result.direction == "unavailable"
     assert result.slope_usdt_per_minute is None
     assert result.pearson_r is None
-
-
-def test_telegram_includes_the_same_direction_and_statistics_as_signal_evidence():
-    snapshot = cvd_snapshot([1000, 850, 900, 700, 600, 500], now=NOW)
-    result = calculate_cvd_direction(
-        snapshot, interval_seconds=60, now_seconds=NOW.timestamp()
-    )
-    line = cvd_telegram_line("Symbol CVD", result)
-    assert "Symbol CVD: falling" in line
-    assert f"slope {result.slope_usdt_per_minute:+.2f} USDT/min" in line
-    assert f"Pearson r {result.pearson_r:+.3f}" in line
-    assert "threshold ±0.70" in line
-    assert "6 completed 1m points" in line
-
-
-def test_telegram_distinguishes_unavailable_data_from_measured_no_direction():
-    snapshot = cvd_snapshot([], now=NOW)
-    result = calculate_cvd_direction(
-        snapshot, interval_seconds=900, now_seconds=NOW.timestamp()
-    )
-    assert (
-        cvd_telegram_line("Market CVD", result)
-        == "- Market CVD: unavailable (no observations)"
-    )

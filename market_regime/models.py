@@ -51,10 +51,6 @@ type PositioningState = Literal[
 ]
 
 
-def _normalize_direction(value: str) -> str:
-    return value.upper().strip()
-
-
 def _canonicalize_symbol(value: str) -> str:
     return value.upper().strip().replace("-", "").replace("_", "")
 
@@ -252,52 +248,3 @@ class LiveMarketContext(BaseModel):
             if _canonicalize_symbol(known_symbol) == canonical:
                 return features
         return None
-
-
-class MarketContextScore(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    symbol: str
-    direction: str
-    context_timestamp: int | None
-    confidence: float = Field(ge=0.0, le=1.0)
-    long_tailwind: float = Field(ge=-1.0, le=1.0)
-    short_tailwind: float = Field(ge=-1.0, le=1.0)
-    breadth_score: float = Field(ge=-1.0, le=1.0)
-    btc_alignment_score: float = Field(ge=-1.0, le=1.0)
-    cross_asset_confirmation: float = Field(ge=-1.0, le=1.0)
-    market_stress_score: float = Field(ge=0.0, le=1.0)
-    followthrough_score: float = Field(ge=-1.0, le=1.0)
-    adverse_excursion_risk: float = Field(ge=0.0, le=1.0)
-    override_strength: float = Field(ge=0.0, le=1.0)
-    supportiveness_score: float = Field(ge=-1.0, le=1.0)
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("symbol")
-    @classmethod
-    def validate_symbol(cls, value: str) -> str:
-        return value.strip().upper()
-
-    @field_validator("direction")
-    @classmethod
-    def validate_direction(cls, value: str) -> str:
-        return _normalize_direction(value)
-
-    @field_validator("context_timestamp")
-    @classmethod
-    def validate_context_timestamp(cls, value: int | None) -> int | None:
-        if value is not None and value < 0:
-            raise ValueError("context_timestamp must be non-negative")
-        return value
-
-
-class SignalContextEvaluation(BaseModel):
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
-
-    symbol: str
-    direction: str
-    local_score: float
-    local_features: dict[str, float]
-    adjusted_score: float
-    emit: bool = Field(default=True)
-    context_score: MarketContextScore

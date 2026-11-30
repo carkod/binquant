@@ -2,7 +2,7 @@
 
 The [Binbot](https://github.com/carkod/binbot) quantitative analyses tool.
 
-Performs technical, statistical, AI analysis and feeds it to the signal and telegram systems to eventually create autotrades for Binbot.
+Performs technical and statistical analysis and feeds it to the signal and telegram systems to eventually create autotrades for Binbot.
 
 `notifiers/` handles Telegram delivery for trading strategy signals.
 Notifications respect `telegram_signals` and suppress duplicates.
@@ -12,7 +12,7 @@ Potential replacement of binbot-research, now running as a single-process websoc
 
 <img width="2067" height="1885" alt="Binbot architecture-2025-10-26-144727" src="https://github.com/user-attachments/assets/cd3b76a4-0653-421c-b8e0-24685b7d6dd8" />
 
-Strategy descriptions and trading rules live in [strategies/](strategies/README.md).
+Strategy descriptions and trading rules live in [strategies/](strategies/readme.md).
 
 ## Development
 
@@ -32,8 +32,7 @@ At most two snapshots are submitted at once; additional submissions wait before
 copying inputs. Cancellation retains capacity until the running calculation
 finishes. The pool is shut down when the application exits.
 
-Messages are still processed one at a time. Strategy state, cooldowns, portfolio
-selection and trading decisions remain on the main asyncio loop, preserving
+Messages are still processed one at a time. Strategy cooldowns and trading decisions remain on the main asyncio loop, preserving
 their ordering. The websocket input queue is separate and retains its existing
 behaviour.
 

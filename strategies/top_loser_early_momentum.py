@@ -22,7 +22,6 @@ from pybinbot.strategy.price_crossings import (
 )
 
 from market_regime.models import LiveMarketContext, SymbolMarketFeatures
-from market_regime.regime_routing import resolve_symbol_features
 from shared.utils import build_links_msg, format_context_timestamp_line
 
 if TYPE_CHECKING:
@@ -463,7 +462,9 @@ class TopLoserEarlyMomentum:
             return
 
         context = self.ti.latest_market_context
-        symbol_features = resolve_symbol_features(context=context, symbol=self.symbol)
+        symbol_features = (
+            context.get_symbol_features(self.symbol) if context is not None else None
+        )
         risk_allowed, risk_reason = self._risk_profile_allows(
             context=context,
             features=symbol_features,

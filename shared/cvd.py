@@ -141,14 +141,3 @@ def calculate_cvd_direction(
         slope_usdt_per_minute=slope,
         pearson_r=r,
     )
-
-
-def cvd_telegram_line(label: str, result: CvdDirection) -> str:
-    if result.direction == "unavailable":
-        return f"- {label}: unavailable ({result.reason.replace('_', ' ')})"
-    return (
-        f"- {label}: {result.direction.replace('_', ' ')}"
-        f" | slope {result.slope_usdt_per_minute:+.2f} USDT/min"
-        f" | Pearson r {result.pearson_r:+.3f} (threshold ±{result.pearson_threshold:.2f})"
-        f" | {result.sample_count} completed {result.interval_seconds // 60}m points"
-    )
