@@ -17,6 +17,7 @@ from pybinbot import (
     SymbolModel,
     MarketBreadthSeries,
     GainersLosersSnapshot,
+    FastestMoversSnapshot,
     Status,
 )
 from consumers.leverage_calibrator import LeverageCalibrator
@@ -81,6 +82,7 @@ class KlinesProvider:
         self.market_state_store = MarketStateStore(max_bars_per_symbol=self.LIMIT)
         self.market_breadth_data: MarketBreadthSeries | None = None
         self.gainers_losers_series: list[GainersLosersSnapshot] = []
+        self.fastest_movers: FastestMoversSnapshot | None = None
         self.liquidation_store = liquidation_store or LiquidationStateStore()
         self.kucoin_futures_api = KucoinFutures(
             key=self.config.kucoin_key,
@@ -101,6 +103,7 @@ class KlinesProvider:
         )
         self.strategy_cooldowns: dict[tuple[str, str], int] = {}
         self.strategy_states: dict[tuple[str, str], dict[str, float | int]] = {}
+        self.protection_candles: dict[tuple[str, int, int], list] = {}
         self.top_gainer_recovery_bots: list[BotModel] = []
         self.top_gainer_recovery_attempted_source_ids: set[str] = set()
         self._last_top_gainer_recovery_bucket: int | None = None
@@ -386,6 +389,13 @@ class KlinesProvider:
                 "Gainers/losers series refresh failed; retaining the previous series."
             )
 
+        try:
+            self.fastest_movers = await self.binbot_api.get_fastest_movers(limit=10)
+        except Exception:
+            logging.exception(
+                "Fastest movers refresh failed; retaining the previous snapshot."
+            )
+
     async def load_data_on_start(self):
         """Load initial BTC benchmark candles and market data."""
         # Load market-level data
@@ -484,6 +494,7 @@ class KlinesProvider:
             current_symbol_data=current_symbol_data,
             market_breadth_data=self.market_breadth_data,
             gainers_losers_series=self.gainers_losers_series,
+            fastest_movers=self.fastest_movers,
             all_symbols=self.all_symbols,
             ac_api=self.ac_api,
             exchange=self.exchange,
@@ -495,6 +506,7 @@ class KlinesProvider:
             binbot_api=self.binbot_api,
             telegram_notifier=self.telegram_notifier,
             calculation_pool=self.calculation_pool,
+            protection_candles=self.protection_candles,
             strategy_cooldowns=self.strategy_cooldowns,
             strategy_states=self.strategy_states,
             liquidation_sweep_portfolio_selector=(

@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 class TopGainerShort:
-    """Short a fresh 15m lower high with falling symbol and market CVD.
+    """Short a fresh 15m lower high in the current Falling top-10 ranking.
 
     Reject at three current-price crossings over six hours, including wicks.
     Top-10 gains above 20%, strong gains, and historical stretch boost the score; crossings
@@ -45,8 +45,8 @@ class TopGainerShort:
     without dynamic position sizing.
     The strategy sets initial margin from autotrade settings.
     Enter through a conditional limit that expires when its protection swing reaches three hours old.
-    Require a fresh, tight order book with sufficient depth on both sides.
-    Require falling symbol and aggregate CVD (negative slopes, Pearson r <= -0.70).
+    Require peak separation above 1% and a declining post-peak confirmation slope.
+    Liquidity and each non-falling or unavailable CVD assessment reduce the score.
     Autotrade runs in staging and production, with recovery disabled.
     """
 
@@ -64,6 +64,11 @@ class TopGainerShort:
     STRONG_GAIN_THRESHOLD_PCT = 20.0
     MAX_GAINERS_SNAPSHOT_AGE_SECONDS = 75 * 60
     CVD_REQUEST_LIMIT = 15
+    FALLING_RANK_LIMIT = 10
+    MAX_FALLING_SNAPSHOT_AGE_SECONDS = 45 * 60
+    LOWER_HIGH_MIN_DROP_PCT = 1.0
+    LIQUIDITY_SCORE_PENALTY = 1.0
+    CVD_SCORE_PENALTY = 1.0
 
     BASE_SCORE = 1.0
     TOP_GAINER_SCORE_BONUS = 2.0
@@ -212,6 +217,37 @@ class TopGainerShort:
             "top_gainer_watch_max_gain_24h_pct": highest_gain_pct,
         }
 
+    def _falling_ranking(self) -> dict[str, Any] | None:
+        """Match the dashboard's fresh one-hour Falling list, not 24h losers."""
+        snapshot = self.ti.fastest_movers
+        if (
+            snapshot is None
+            or snapshot.source != "kucoin_futures"
+            or snapshot.recorded_at is None
+            or not self._timestamp_is_fresh(
+                snapshot.recorded_at.timestamp(), self.MAX_FALLING_SNAPSHOT_AGE_SECONDS
+            )
+            or snapshot.comparison_at is None
+            or not 50 * 60
+            <= (snapshot.recorded_at - snapshot.comparison_at).total_seconds()
+            <= 70 * 60
+        ):
+            return None
+        for rank, entry in enumerate(snapshot.losers[: self.FALLING_RANK_LIMIT], 1):
+            if (
+                entry.symbol == self.symbol
+                and isfinite(entry.price_change_1h_percent)
+                and entry.price_change_1h_percent < 0
+            ):
+                return {
+                    "falling_rank": rank,
+                    "falling_price_change_1h_pct": entry.price_change_1h_percent,
+                    "falling_price_change_3h_pct": entry.price_change_3h_percent,
+                    "falling_recorded_at": snapshot.recorded_at.isoformat(),
+                    "falling_comparison_at": snapshot.comparison_at.isoformat(),
+                }
+        return None
+
     @staticmethod
     def _timestamp_is_fresh(timestamp: object, max_age_seconds: int) -> bool:
         timestamp_seconds = timestamp_sort_key(timestamp)
@@ -229,7 +265,11 @@ class TopGainerShort:
 
         close_times = to_numeric(df["close_time"], errors="coerce")
         completed_candles = df.loc[close_times < now_seconds * 1000]
-        pattern = LowerHighPattern.detect(completed_candles)
+        pattern = LowerHighPattern.detect(
+            completed_candles,
+            min_drop_pct=TopGainerShort.LOWER_HIGH_MIN_DROP_PCT,
+            trend_window="since_second_peak",
+        )
         if pattern is None:
             return None
 
@@ -333,6 +373,13 @@ class TopGainerShort:
         if self.market_type != MarketType.FUTURES:
             return
 
+        falling = self._falling_ranking()
+        if falling is None:
+            logging.info(
+                "%s %s skipped: not_in_fresh_falling_ranking", self.ALGO, self.symbol
+            )
+            return
+
         top_gainer_watch = self._top_gainer_watch()
 
         # Workers receive private snapshots and one evaluation timestamp. They
@@ -429,10 +476,46 @@ class TopGainerShort:
             4,
         )
         chop_score_penalty = crossings * CHOP_CROSSING_SCORE_PENALTY
-        score = round_numbers(score_before_chop_penalty - chop_score_penalty, 4)
-        futures_leverage = self.futures_leverage_for_score(score)
+        score_before_soft_penalties = round_numbers(
+            score_before_chop_penalty - chop_score_penalty, 4
+        )
 
         fiat_order_size = self.at_consumer.autotrade_settings.base_order_size
+        # Assess at the unpenalized exposure. Soft penalties can only reduce
+        # the submitted notional, so no second book request or sizing loop is needed.
+        liquidity_assessed_notional = fiat_order_size * self.futures_leverage_for_score(
+            score_before_soft_penalties
+        )
+        liquidity, cvd_symbol, cvd_aggregate = await gather(
+            self.ti.assess_futures_liquidity(liquidity_assessed_notional),
+            self.assess_cvd_direction(),
+            self.assess_cvd_direction(aggregate=True),
+        )
+        liquidity_penalty = 0.0 if liquidity.allowed else self.LIQUIDITY_SCORE_PENALTY
+        symbol_cvd_penalty = (
+            0.0 if cvd_symbol.direction == "falling" else self.CVD_SCORE_PENALTY
+        )
+        aggregate_cvd_penalty = (
+            0.0 if cvd_aggregate.direction == "falling" else self.CVD_SCORE_PENALTY
+        )
+        soft_score_penalty = (
+            liquidity_penalty + symbol_cvd_penalty + aggregate_cvd_penalty
+        )
+        score = round_numbers(
+            max(self.MIN_SCORE, score_before_soft_penalties - soft_score_penalty), 4
+        )
+        futures_leverage = self.futures_leverage_for_score(score)
+        if soft_score_penalty:
+            logging.info(
+                "%s %s soft penalties: liquidity=%s symbol_cvd=%s aggregate_cvd=%s score=%s leverage=%sx",
+                self.ALGO,
+                self.symbol,
+                liquidity.reason,
+                cvd_symbol.direction,
+                cvd_aggregate.direction,
+                score,
+                futures_leverage,
+            )
         quote_asset = self.current_symbol_data.quote_asset
         context = self.ti.latest_market_context
         autotrade_enabled = False if self.config.env == "development" else True
@@ -445,6 +528,7 @@ class TopGainerShort:
 
         indicators: dict[str, Any] = {
             "entry_reason": "lower_high_breakdown",
+            **falling,
             **(top_gainer_watch if top_gainer_watch is not None else {}),
             "current_top_gainer": top_gainer_watch is not None,
             "top_gainer_score_bonus": top_gainer_score,
@@ -453,12 +537,24 @@ class TopGainerShort:
             "lower_high_first_peak": lower_high["earlier_high"],
             "lower_high_second_peak": lower_high["later_high"],
             "lower_high_drop_pct": lower_high["drop_pct"],
+            "lower_high_min_drop_pct": self.LOWER_HIGH_MIN_DROP_PCT,
+            "lower_high_trend_window": "since_second_peak",
+            "lower_high_trend_slope_per_hour": lower_high["trend_slope_per_hour"],
             "lower_high_confirmation_open_time": confirmation_open_time,
             "price_crossings_six_hours": crossings,
             "chop_crossing_threshold": CHOP_CROSSING_THRESHOLD,
             "chop_score_penalty_per_crossing": CHOP_CROSSING_SCORE_PENALTY,
             "chop_score_penalty": chop_score_penalty,
             "score_before_chop_penalty": score_before_chop_penalty,
+            "score_before_soft_penalties": score_before_soft_penalties,
+            "liquidity_score_penalty": liquidity_penalty,
+            "cvd_symbol_score_penalty": symbol_cvd_penalty,
+            "cvd_aggregate_score_penalty": aggregate_cvd_penalty,
+            "soft_score_penalty": soft_score_penalty,
+            "order_book_liquidity": asdict(liquidity),
+            "liquidity_assessed_notional": liquidity_assessed_notional,
+            "cvd_symbol": asdict(cvd_symbol),
+            "cvd_aggregate": asdict(cvd_aggregate),
             "futures_leverage": futures_leverage,
             "futures_leverage_score_min": round_numbers(self.MIN_SCORE, 4),
             "futures_leverage_score_max": self.MAX_SCORE,
@@ -517,35 +613,6 @@ class TopGainerShort:
                 bb_low=bb_low,
             ),
         )
-        assert value.bot_params is not None
-        fiat_order_size = value.bot_params.fiat_order_size
-        liquidity = await self.ti.assess_futures_liquidity(
-            fiat_order_size * value.bot_params.futures_leverage
-        )
-        if not liquidity.allowed:
-            logging.info(
-                "%s %s skipped: order_book_liquidity=%s",
-                self.ALGO,
-                self.symbol,
-                asdict(liquidity),
-            )
-            return
-        indicators["order_book_liquidity"] = asdict(liquidity)
-        cvd_symbol, cvd_aggregate = await gather(
-            self.assess_cvd_direction(), self.assess_cvd_direction(aggregate=True)
-        )
-        if cvd_symbol.direction != "falling" or cvd_aggregate.direction != "falling":
-            logging.info(
-                "%s %s skipped: cvd_gate symbol=%s aggregate=%s",
-                self.ALGO,
-                self.symbol,
-                asdict(cvd_symbol),
-                asdict(cvd_aggregate),
-            )
-            return
-        indicators["cvd_symbol"] = asdict(cvd_symbol)
-        indicators["cvd_aggregate"] = asdict(cvd_aggregate)
-
         top_gainer_lines = (
             f"- Top-gainer rank / 24h move: {top_gainer_watch['top_gainer_rank']} / {round_numbers(top_gainer_watch['top_gainer_price_change_24h_pct'], 2)}%\n"
             f"- Continuous top-10 watch: {round_numbers(top_gainer_watch['top_gainer_watch_hours'], 2)}h; maximum 24h gain: {round_numbers(top_gainer_watch['top_gainer_watch_max_gain_24h_pct'], 2)}%"
@@ -557,11 +624,15 @@ class TopGainerShort:
             - Action: SHORT ENTRY
             - Current price: {round_numbers(current_price, self.price_precision)}
             - Entry: conditional limit at {round_numbers(current_price, self.price_precision)}; expires when the protection swing reaches three hours old
-            - Rule intent: SHORT when price confirms a lower high and symbol and market CVD are falling; current top-10 gainers above {self.MIN_TOP_GAINER_GAIN_PCT}% receive a score bonus
+            - Rule intent: SHORT when a fresh lower high confirms for a symbol in the Falling top-10; liquidity and CVD reduce score and leverage when unfavorable or unavailable
+            - Falling rank / 1h move: {falling["falling_rank"]} / {round_numbers(falling["falling_price_change_1h_pct"], 2)}%
             {top_gainer_lines}
             - Top-gainer score bonus: +{top_gainer_score}
             - Strong-gainer threshold (>= {self.STRONG_GAIN_THRESHOLD_PCT}%): {"Yes" if strong_gainer else "No"}
             - Lower high first / second peak: {round_numbers(lower_high["earlier_high"], self.price_precision)} / {round_numbers(lower_high["later_high"], self.price_precision)}
+            - Lower high: >{self.LOWER_HIGH_MIN_DROP_PCT}% peak separation; declining slope from second peak through confirmation
+            - Soft score penalties: liquidity {liquidity_penalty}, symbol CVD {symbol_cvd_penalty}, market CVD {aggregate_cvd_penalty}; score floor {round_numbers(self.MIN_SCORE, 4)}
+            - Liquidity assessment: {liquidity.reason}; assessed notional {liquidity_assessed_notional} {quote_asset}
             {cvd_telegram_line("Symbol CVD", cvd_symbol)}
             {cvd_telegram_line("Market CVD", cvd_aggregate)}
             {self._stretch_telegram_line(stretch, stretch_score, max_gain_24h_pct)}

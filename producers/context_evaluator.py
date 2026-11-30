@@ -29,6 +29,7 @@ from pybinbot import (
     KucoinFutures,
     KucoinKlineIntervals,
     GainersLosersSnapshot,
+    FastestMoversSnapshot,
     MarketBreadthSeries,
     MarketDominance,
     MarketType,
@@ -83,6 +84,8 @@ class ContextEvaluator:
         binbot_api: BinbotApi,
         telegram_notifier: TelegramSignalNotifier,
         calculation_pool: CalculationPool,
+        fastest_movers: FastestMoversSnapshot | None = None,
+        protection_candles: dict[tuple[str, int, int], list] | None = None,
         strategy_cooldowns: dict[tuple[str, str], int] | None = None,
         strategy_states: dict[tuple[str, str], dict[str, float | int]] | None = None,
         liquidation_sweep_portfolio_selector: (
@@ -123,6 +126,7 @@ class ContextEvaluator:
         self.bot_strategy: Position = Position.long
         self.market_breadth_data = market_breadth_data
         self.gainers_losers_series = gainers_losers_series
+        self.fastest_movers = fastest_movers
         self.btc_correlation: float = 0
         self.btc_beta: float = 0
         self.btc_price_change: float = 0
@@ -161,7 +165,9 @@ class ContextEvaluator:
         self._autotrade_stress_threshold = 0.35
         self._liquidity_book: GetPartOrderBookResp | None = None
         self._liquidity_checked_at = float("-inf")
-        self.protection_candles: dict[tuple[int, int], list] = {}
+        self.protection_candles = (
+            protection_candles if protection_candles is not None else {}
+        )
 
     async def assess_futures_liquidity(
         self, position_notional: float

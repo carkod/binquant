@@ -12,6 +12,8 @@ from pybinbot import (
     EntryMode,
     ExchangeId,
     GainerLoserEntry,
+    FastestMoverEntry,
+    FastestMoversSnapshot,
     GainersLosersSnapshot,
     KucoinKlineIntervals,
     KucoinFutures,
@@ -211,6 +213,25 @@ def make_top_gainers(
     return snapshots
 
 
+def make_falling_snapshot() -> FastestMoversSnapshot:
+    return FastestMoversSnapshot(
+        source="kucoin_futures",
+        recorded_at=NOW - timedelta(minutes=20),
+        comparison_at=NOW - timedelta(minutes=80),
+        gainers=[],
+        losers=[
+            FastestMoverEntry(
+                symbol="TESTUSDTM",
+                price_change_1h_percent=-3.0,
+                price_change_3h_percent=-5.0,
+                price_change_percent=23.0,
+                last_price=135.0,
+                turnover_24h=1_000_000,
+            )
+        ],
+    )
+
+
 def make_context(
     *,
     breadth: MarketBreadthSeries | None = None,
@@ -229,6 +250,8 @@ def make_context(
         symbol_df["close"] = symbol_df["close"].clip(lower=135.1)
         symbol_df["low"] = symbol_df["low"].clip(lower=135.05)
         symbol_df.loc[10, "low"] = 105.0
+        symbol_df.loc[37:39, "close"] = [135.8, 135.4, 135.1]
+        symbol_df.loc[38, "high"] = 135.5
 
     return SimpleNamespace(
         api=Mock(spec=KucoinFutures),
@@ -273,6 +296,7 @@ def make_context(
             if gainers is not None
             else make_top_gainers(symbol_rank=symbol_rank)
         ),
+        fastest_movers=make_falling_snapshot(),
         strategy_cooldowns={},
         latest_market_context=None,
         regime_telegram_lines=Mock(return_value="- Regime measures: test"),
@@ -309,6 +333,112 @@ def test_strategy_tracks_top_gainer_watch_duration() -> None:
 
     assert watch is not None
     assert watch["top_gainer_watch_hours"] == 6.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid_ranking",
+    [
+        "missing",
+        "stale",
+        "future",
+        "wrong_source",
+        "no_comparison",
+        "wrong_comparison",
+        "rising_only",
+        "other_symbol",
+        "non_falling",
+        "outside_top_ten",
+    ],
+)
+async def test_falling_ranking_requires_current_matching_top_ten_decliner(
+    invalid_ranking,
+):
+    context = make_context()
+    snapshot = context.fastest_movers
+    if invalid_ranking == "missing":
+        context.fastest_movers = None
+    elif invalid_ranking == "stale":
+        snapshot.recorded_at = NOW - timedelta(minutes=46)
+        snapshot.comparison_at = snapshot.recorded_at - timedelta(hours=1)
+    elif invalid_ranking == "future":
+        snapshot.recorded_at = NOW + timedelta(minutes=1)
+    elif invalid_ranking == "wrong_source":
+        snapshot.source = "binance"
+    elif invalid_ranking == "no_comparison":
+        snapshot.comparison_at = None
+    elif invalid_ranking == "wrong_comparison":
+        snapshot.comparison_at = snapshot.recorded_at - timedelta(minutes=30)
+    elif invalid_ranking == "rising_only":
+        snapshot.gainers = snapshot.losers
+        snapshot.losers = []
+    elif invalid_ranking == "other_symbol":
+        snapshot.losers[0].symbol = "OTHERUSDTM"
+    elif invalid_ranking == "non_falling":
+        snapshot.losers[0].price_change_1h_percent = 0.0
+    else:
+        match = snapshot.losers[0]
+        snapshot.losers = [
+            match.model_copy(update={"symbol": f"OTHER{i}USDTM"}) for i in range(10)
+        ] + [match]
+
+    await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
+
+    context.dispatch_signal_record.assert_not_awaited()
+    context.telegram_notifier.dispatch_signal.assert_not_awaited()
+    context.assess_futures_liquidity.assert_not_awaited()
+    assert context.strategy_cooldowns == {}
+
+
+@pytest.mark.asyncio
+async def test_falling_ranking_can_retry_when_a_matching_snapshot_arrives():
+    context = make_context()
+    context.fastest_movers = None
+    strategy = TopGainerShort(cast(Any, context))
+    await strategy.signal(135, 140, 132, 120)
+    context.fastest_movers = make_falling_snapshot()
+    await strategy.signal(135, 140, 132, 120)
+    signal = context.dispatch_signal_record.await_args.kwargs
+    context.dispatch_signal_record.assert_awaited_once()
+    assert signal["indicators"]["falling_rank"] == 1
+    assert signal["indicators"]["falling_price_change_1h_pct"] == -3.0
+    assert (
+        signal["indicators"]["falling_recorded_at"]
+        == context.fastest_movers.recorded_at.isoformat()
+    )
+    assert (
+        "Falling rank / 1h move: 1 / -3.0%"
+        in context.telegram_notifier.dispatch_signal.await_args.args[0]
+    )
+
+
+@pytest.mark.parametrize(
+    "second_peak,passes", [(143.56, False), (143.55, False), (143.54, True)]
+)
+def test_top_gainer_short_requires_peak_separation_strictly_above_one_percent(
+    second_peak, passes
+):
+    frame = make_lower_high_df()
+    frame.loc[37, "high"] = second_peak
+    result = TopGainerShort._fresh_lower_high(frame, now_seconds=NOW.timestamp())
+    assert (result is not None) is passes
+
+
+def test_recent_lower_high_can_confirm_while_ten_hour_trend_still_rises():
+    frame = make_lower_high_df()
+    frame.loc[:29, "close"] = [100 + i for i in range(30)]
+    frame["low"] = frame[["low", "close"]].min(axis=1) - 0.01
+    pattern = TopGainerShort._fresh_lower_high(frame, now_seconds=NOW.timestamp())
+    assert pattern is not None
+    assert pattern["trend_slope_per_hour"] < 0
+
+
+@pytest.mark.parametrize("closes", [[130, 130, 130], [120, 122, 123]])
+def test_recent_lower_high_still_requires_declining_confirmation_closes(closes):
+    frame = make_lower_high_df()
+    frame.loc[37:39, "close"] = closes
+    frame["low"] = frame[["low", "close"]].min(axis=1) - 0.01
+    assert TopGainerShort._fresh_lower_high(frame, now_seconds=NOW.timestamp()) is None
 
 
 @pytest.mark.asyncio
@@ -359,7 +489,7 @@ async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> 
         in msg
     )
     assert (
-        "SHORT when price confirms a lower high and symbol and market CVD are falling"
+        "SHORT when a fresh lower high confirms for a symbol in the Falling top-10"
         in msg
     )
     assert indicators["lower_high_first_peak"] == 145.0
@@ -540,7 +670,7 @@ async def test_signal_emits_without_top_gainer_bonus_when_ranking_is_unavailable
     msg = context.telegram_notifier.dispatch_signal.await_args.args[0]
     assert "Top-gainer context: no fresh top-10 membership" in msg
     assert "Top-gainer score bonus: +0.0" in msg
-    assert "SHORT when price confirms a lower high" in msg
+    assert "SHORT when a fresh lower high confirms" in msg
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(value)
 
 
@@ -1125,18 +1255,22 @@ async def test_falling_symbol_and_market_cvd_allow_signal_with_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["get_cvd_symbol", "get_cvd_aggregate"])
-async def test_either_failed_cvd_endpoint_blocks_all_signal_delivery(
-    endpoint,
-):
+async def test_failed_cvd_reduces_score_and_leverage_but_still_emits(endpoint):
     context = make_context()
     getattr(context.binbot_api, endpoint).side_effect = RuntimeError("API unavailable")
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    context.dispatch_signal_record.assert_not_awaited()
-    context.telegram_notifier.dispatch_signal.assert_not_awaited()
-    context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
-    assert context.strategy_cooldowns == {}
+    signal = context.dispatch_signal_record.await_args.kwargs
+    assert signal["value"].score == 2.5
+    assert signal["value"].bot_params.futures_leverage == 3
+    assert signal["indicators"]["soft_score_penalty"] == 1.0
+    evidence = "cvd_aggregate" if endpoint == "get_cvd_aggregate" else "cvd_symbol"
+    assert signal["indicators"][evidence]["reason"] == "request_failed"
+    context.telegram_notifier.dispatch_signal.assert_awaited_once()
+    context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(
+        signal["value"]
+    )
 
 
 @pytest.mark.asyncio
@@ -1151,9 +1285,7 @@ async def test_either_failed_cvd_endpoint_blocks_all_signal_delivery(
         pytest.param([3, 2, 1, 0], id="insufficient_coverage"),
     ],
 )
-async def test_either_cvd_must_confirm_falling_before_any_signal_is_emitted(
-    aggregate, values
-):
+async def test_non_falling_cvd_is_a_score_penalty(aggregate, values):
     context = make_context()
     snapshot = cvd_snapshot(values, now=NOW, interval_seconds=900 if aggregate else 60)
     endpoint = "get_cvd_aggregate" if aggregate else "get_cvd_symbol"
@@ -1161,32 +1293,30 @@ async def test_either_cvd_must_confirm_falling_before_any_signal_is_emitted(
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    context.dispatch_signal_record.assert_not_awaited()
-    context.telegram_notifier.dispatch_signal.assert_not_awaited()
-    context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
-    assert context.strategy_cooldowns == {}
+    signal = context.dispatch_signal_record.await_args.kwargs
+    assert signal["value"].score == 2.5
+    assert signal["value"].bot_params.futures_leverage == 3
+    assert signal["indicators"]["cvd_aggregate_score_penalty"] == float(aggregate)
+    assert signal["indicators"]["cvd_symbol_score_penalty"] == float(not aggregate)
+    context.telegram_notifier.dispatch_signal.assert_awaited_once()
+    context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["get_cvd_symbol", "get_cvd_aggregate"])
-async def test_stale_cvd_blocks_signal_until_the_same_setup_has_valid_falling_cvd(
-    endpoint,
-):
+async def test_stale_cvd_emits_once_with_penalty_and_consumes_the_setup(endpoint):
     context = make_context()
     snapshot = getattr(context.binbot_api, endpoint).return_value
     snapshot.stale = True
     strategy = TopGainerShort(cast(Any, context))
 
     await strategy.signal(135, 140, 132, 120)
-
-    context.dispatch_signal_record.assert_not_awaited()
-    context.telegram_notifier.dispatch_signal.assert_not_awaited()
-    context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
-    assert context.strategy_cooldowns == {}
-
     snapshot.stale = False
     await strategy.signal(135, 140, 132, 120)
 
+    signal = context.dispatch_signal_record.await_args.kwargs
+    assert signal["value"].score == 2.5
+    assert signal["indicators"]["soft_score_penalty"] == 1.0
     context.dispatch_signal_record.assert_awaited_once()
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
@@ -1211,17 +1341,48 @@ async def test_cvd_does_not_swallow_strategy_cancellation():
 
 
 @pytest.mark.asyncio
-async def test_cvd_is_only_requested_after_entry_liquidity_passes():
+@pytest.mark.parametrize(
+    "reason",
+    ["insufficient_bid_depth", "order_book_unavailable", "order_book_stale_or_future"],
+)
+async def test_failed_liquidity_still_checks_cvd_and_emits_at_lower_leverage(reason):
     context = make_context()
-    context.assess_futures_liquidity.return_value = LiquidityAssessment(
-        False, "insufficient_bid_depth"
-    )
+    context.assess_futures_liquidity.return_value = LiquidityAssessment(False, reason)
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    context.binbot_api.get_cvd_symbol.assert_not_awaited()
-    context.binbot_api.get_cvd_aggregate.assert_not_awaited()
-    context.dispatch_signal_record.assert_not_awaited()
+    signal = context.dispatch_signal_record.await_args.kwargs
+    assert signal["value"].score == 2.5
+    assert signal["value"].bot_params.futures_leverage == 3
+    assert signal["indicators"]["order_book_liquidity"]["reason"] == reason
+    assert signal["indicators"]["liquidity_score_penalty"] == 1.0
+    assert signal["indicators"]["liquidity_assessed_notional"] == 24.0
+    context.assess_futures_liquidity.assert_awaited_once_with(24.0)
+    context.binbot_api.get_cvd_symbol.assert_awaited_once()
+    context.binbot_api.get_cvd_aggregate.assert_awaited_once()
+    context.telegram_notifier.dispatch_signal.assert_awaited_once()
+    context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
+    message = context.telegram_notifier.dispatch_signal.await_args.args[0]
+    assert "Soft score penalties: liquidity 1.0" in message
+    assert reason in message
+
+
+@pytest.mark.asyncio
+async def test_soft_penalties_stack_and_floor_score_at_minimum_leverage():
+    context = make_context()
+    context.assess_futures_liquidity.return_value = LiquidityAssessment(
+        False, "spread_too_wide"
+    )
+    context.binbot_api.get_cvd_symbol.return_value.stale = True
+    context.binbot_api.get_cvd_aggregate.return_value.stale = True
+    await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
+    signal = context.dispatch_signal_record.await_args.kwargs
+    assert signal["indicators"]["score_before_soft_penalties"] == 3.5
+    assert signal["indicators"]["soft_score_penalty"] == 3.0
+    assert signal["value"].score == pytest.approx(0.8)
+    assert signal["value"].bot_params.futures_leverage == 1
+    assert signal["indicators"]["futures_leverage"] == 1
+    context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
 
 
 @pytest.mark.asyncio

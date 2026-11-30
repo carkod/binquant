@@ -13,26 +13,39 @@ Potential replacement of binbot-research, now running as a single-process websoc
 <img width="2067" height="1885" alt="Binbot architecture-2025-10-26-144727" src="https://github.com/user-attachments/assets/cd3b76a4-0653-421c-b8e0-24685b7d6dd8" />
 
 `top_gainer_short` and `dark_knight` check KuCoin USDT futures order-book
-liquidity before recording or notifying a signal. They require a spread of at
+liquidity before recording or notifying a signal. The assessment requires a spread of at
 most 0.3% and at least 5,000 USDT on **each** side within 0.5% of the midpoint,
 or 20 times the proposed position notional if larger. Notional is margin times
 leverage; book quantities are contracts and use the symbol's contract multiplier.
 Only the top 100 levels count. Missing, malformed, or more than 10-second-old
-snapshots block the signal; a request has a 3-second waiting limit. A snapshot
+snapshots fail the assessment; a request has a 3-second waiting limit. A snapshot
 can be reused for 2 seconds across these strategies within one evaluation.
 Limits live in `shared/order_book_liquidity.py`; accepted measurements are saved
-in signal indicators and rejected checks are logged. A snapshot cannot guarantee
+in signal indicators and rejected checks are logged. `dark_knight` blocks on a
+failed assessment. `top_gainer_short` deducts one score point and still emits.
+A snapshot cannot guarantee
 liquidity will remain available when a bot executes or later exits.
 
-`top_gainer_short` requires falling CVD for both the contract and the aggregate
-KuCoin futures market: each linear regression must have a negative slope and
-Pearson r <= -0.70. It reads `/charts/cvd-symbol` and `/charts/cvd-aggregate`
-concurrently after the existing entry and liquidity checks pass. If either
-assessment fails this condition or is unavailable, the strategy returns without
-persisting a signal, sending Telegram, or triggering autotrade. Rejected CVD
-checks do not consume the setup, so it can be retried later. Accepted assessments
-are saved as `indicators.cvd_symbol` and `indicators.cvd_aggregate` and displayed
-in Telegram. CVD does not change confidence score, leverage or margin.
+`top_gainer_short` uses liquidity and CVD as soft score checks. Falling CVD
+requires a negative regression slope and Pearson r <= -0.70. The strategy reads
+`/charts/cvd-symbol`, `/charts/cvd-aggregate`, and the order book concurrently
+after the structural entry checks pass. Each non-falling or unavailable CVD
+assessment deducts one score point, independently of the one-point liquidity
+penalty. The final score is floored at 0.8 and maps to whole leverage levels
+from 1x to 5x on the existing 0.8–5.0 scale. Initial margin stays unchanged.
+Liquidity is assessed at the notional implied by the score before soft penalties;
+the final submitted notional can only be smaller or equal. All assessments and
+penalties are stored in signal indicators and displayed in Telegram. A signal
+emitted with penalties consumes its setup through the normal duplicate protection.
+
+The dashboard's **Falling** ranking is a hard entry requirement: the symbol must
+be in `losers` from `/charts/fastest_movers?limit=10`, ranked by negative one-hour
+price change. This is separate from the 24h top-gainer score bonus. `KlinesProvider`
+refreshes the ranking once per 15-minute cycle and passes it to `ContextEvaluator`.
+Missing rankings, snapshots older than 45 minutes or in the future, wrong sources,
+and missing or invalid one-hour comparisons block entry. Three-hour changes are
+context only. A failed refresh retains the prior snapshot, subject to the same
+freshness requirement.
 
 Each assessment fits a line to the latest continuous segment of 5–12 completed
 observations in a 15-bucket request. Contract buckets are one minute; aggregate
@@ -77,17 +90,26 @@ behaviour.
 
 ### Swing-pattern gates
 
-Lower highs require the second peak to be strictly more than 5% below the first
-and a negative least-squares slope across all 40 completed candle closes. The
+The shared lower-high detector defaults to peak separation strictly above 5%
+and a negative least-squares slope across all 40 completed candle closes.
+`top_gainer_short` instead requires separation strictly above 1% and a negative
+slope from the second peak through its two subsequent confirmation candles.
+It still requires the confirmation to be the latest completed 15-minute candle
+and an initial rise of at least 2% into the first peak. Other strategies retain
+the detector's defaults. The
 shared higher-low helper requires a rise strictly greater than 5% and a positive
 slope across its full completed sample window (BTC lows or market breadth).
 For signed breadth, the rise is measured against the absolute first trough;
 a zero trough requires a positive rise. Flat slopes fail. Existing fractal
 confirmation, freshness and unbroken-trough checks remain. Both calculations
-feed trading strategy gates. `top_gainer_short` requires a fresh lower high,
-falling symbol and market CVD, valid swing protection, acceptable six-hour price
-crossings, and sufficient order-book liquidity. `dark_knight` uses the shared
+feed trading strategy gates. `top_gainer_short` requires Falling membership,
+a fresh lower high, valid swing protection, and acceptable six-hour price
+crossings. Liquidity and CVD affect its score and leverage. `dark_knight` uses the shared
 higher-low helper for BTC or market-breadth confirmation.
+
+Entry protection reads smaller candles at most once per symbol, timeframe and
+candle boundary. `KlinesProvider` owns this cache and shares it with each new
+`ContextEvaluator`; failed reads are cached until the next boundary as well.
 
 Binquant requires free-threaded Python 3.15. The `.python-version` file selects
 `3.15t` for local development, CI and the Docker dependency build. Use a recent uv

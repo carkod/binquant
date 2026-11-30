@@ -206,9 +206,8 @@ async def test_unsupported_contract_market_cannot_bypass_gate(evaluator):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("strategy_type", [TopGainerShort, DarkKnight])
-async def test_rejected_liquidity_prevents_all_emissions_and_can_retry_same_setup(
-    strategy_type, monkeypatch
+async def test_dark_knight_rejected_liquidity_blocks_emission_and_can_retry_same_setup(
+    monkeypatch,
 ):
     for module in (
         "strategies.top_gainer_short",
@@ -220,7 +219,7 @@ async def test_rejected_liquidity_prevents_all_emissions_and_can_retry_same_setu
     context.assess_futures_liquidity.return_value = LiquidityAssessment(
         False, "insufficient_ask_depth"
     )
-    strategy = strategy_type(cast(Any, context))
+    strategy = DarkKnight(cast(Any, context))
     await strategy.signal(135.0, 140, 132, 120)
     context.assess_futures_liquidity.assert_awaited_once()
     context.dispatch_signal_record.assert_not_awaited()
