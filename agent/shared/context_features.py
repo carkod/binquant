@@ -1,8 +1,8 @@
 """Local calculations over existing production evidence; no network or storage."""
 
 from datetime import datetime
-from json import dumps
 from itertools import pairwise
+from json import dumps
 from math import isfinite
 from typing import Any
 
@@ -16,7 +16,7 @@ def aligned_closes(
     series = {}
     for name, snapshot in (("asset", market), ("btc", benchmark)):
         source = snapshot.sources.get("candles_60")
-        if source is None or source.error or not -10 <= now - source.observed_at <= 180:
+        if source is None or source.error or source.observed_at > now + 10:
             raise ValueError("Fresh hourly candles unavailable")
         closes = {
             int(row[0]): float(row[4])

@@ -5,7 +5,8 @@ values and historical hold/update rules.
 """
 
 import pytest
-from agent import analysis as analyze
+
+from agent.shared import analysis as analyze
 
 
 @pytest.fixture

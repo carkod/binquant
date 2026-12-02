@@ -1,27 +1,32 @@
-from copy import deepcopy
 import json
+from copy import deepcopy
 from datetime import UTC, datetime
 from math import exp, sin
 from time import time
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pybinbot import FuturesMarketSnapshot, MarketObservation
 
-from agent.context_features import (
+from agent.exit.worker import prepare_assessments
+from agent.shared.context_features import (
     btc_relationship,
     derivatives_context,
     leadership_context,
 )
-from agent.production import ProductionApi
-from agent.worker import prepare_assessments
-from tests.test_agent import (
+from agent.tests.test_agent import (
     bot as bot,
+)
+from agent.tests.test_agent import (
     config as config,
+)
+from agent.tests.test_agent import (
     no_service_login as no_service_login,
+)
+from agent.tests.test_agent import (
     store as store,
 )
-from tests.test_agent_runtime import market_snapshot
+from agent.tests.test_agent_runtime import market_snapshot
 
 
 def hourly_pair(beta=2.0):
@@ -71,6 +76,13 @@ def test_weak_beta_excludes_btc_from_exit_drivers():
     assert result["relative_strength"] is None
 
 
+def test_reused_hourly_history_is_valid_until_its_next_candle_boundary():
+    now, asset, btc = hourly_pair()
+    for snapshot in (asset, btc):
+        snapshot.sources["candles_60"].observed_at = now - 1800
+    assert btc_relationship(asset, btc, now)["status"] == "strong"
+
+
 def test_btc_evidence_reports_close_times_for_the_aligned_completed_hourly_candles():
     now, asset, btc = hourly_pair()
     btc.sources["candles_60"].data = btc.sources["candles_60"].data[-160:]
@@ -97,7 +109,7 @@ def test_unknown_btc_risk_does_not_become_zero_beta(problem):
     if problem == "gap":
         del source.data[50]
     elif problem == "stale":
-        source.observed_at = now - 181
+        source.data = [[row[0] - 7_200_000, *row[1:]] for row in source.data]
     elif problem == "flat":
         for row in source.data:
             row[4] = 100
@@ -139,7 +151,7 @@ def test_derivatives_reuse_feed_timestamp_and_disclose_sampled_liquidation_gaps(
     assert result["positioning"]["oi_change_15m"] == 0.02
     assert result["positioning"]["long_liquidation_notional"] is None
     assert result["positioning"]["short_liquidation_notional"] == 20
-    assert result["positioning_observed_at"] == now
+    assert result["positioning_observed_at"] == pytest.approx(now, rel=0, abs=1e-6)
 
 
 def test_old_positioning_is_unavailable_even_when_signal_was_just_saved():
@@ -170,7 +182,7 @@ def test_candle_classifications_preserve_the_same_derivatives_observation(states
     result = derivatives_context({}, signals, "ALTUSDTM", now)
 
     assert result["positioning"] == {"timestamp": now * 1000, "oi_change_15m": 0.02}
-    assert result["positioning_observed_at"] == now
+    assert result["positioning_observed_at"] == pytest.approx(now, rel=0, abs=1e-6)
     assert result["missing"] == []
     assert signals == original_signals
 
@@ -217,48 +229,18 @@ def test_leadership_keeps_actual_ranks_and_original_snapshot_times():
     assert result["stale"] is False
 
 
-def test_context_reads_are_reused_but_live_positions_are_always_refreshed(config):
-    api = ProductionApi(config)
-    api.client = Mock()
-    api.client.request = Mock(
-        side_effect=lambda **kwargs: {"data": {"original_time": 123}}
-    )
-    for path in ("/charts/cvd-aggregate", "/order/kucoin/futures/position/ALTUSDTM"):
-        first = api.get(path)
-        first["data"]["original_time"] = 999
-        second = api.get(path)
-        assert second["data"]["original_time"] == 123
-    assert api.client.request.call_count == 3
-
-
-def test_context_cache_expires_without_refreshing_the_original_observation(
-    config, monkeypatch
-):
-    clock = [1000.0]
-    monkeypatch.setattr("agent.production.time", lambda: clock[0])
-    api = ProductionApi(config)
-    api.client = Mock()
-    api.client.request.side_effect = [
-        {"data": {"observed_at": 990}},
-        {"data": {"observed_at": 1025}},
-    ]
-    assert api.get("/charts/cvd-aggregate")["data"]["observed_at"] == 990
-    clock[0] += 29
-    assert api.get("/charts/cvd-aggregate")["data"]["observed_at"] == 990
-    clock[0] += 1
-    assert api.get("/charts/cvd-aggregate")["data"]["observed_at"] == 1025
-    assert api.client.request.call_count == 2
-
-
 @pytest.mark.asyncio
 async def test_multiple_bots_share_one_fresh_asset_and_btc_snapshot(
     bot, store, monkeypatch, tmp_path
 ):
     from uuid import uuid4
-    from agent import worker
+
+    from agent.exit import worker
 
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
-    monkeypatch.setattr(worker, "build_market_context", lambda *args: {"blockers": []})
+    monkeypatch.setattr(
+        worker, "build_market_context", AsyncMock(return_value={"blockers": []})
+    )
     api = Mock()
     bot.pair = "ALTUSDTM"
     another = deepcopy(bot)

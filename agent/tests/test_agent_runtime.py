@@ -1,34 +1,41 @@
 import asyncio
-from datetime import UTC, datetime
 import json
+import plistlib
+from datetime import UTC, datetime
 from time import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
-import plistlib
-
 import pytest
 from pybinbot import FuturesMarketSnapshot, MarketObservation
 from requests import HTTPError, Response, Timeout
 
-from agent import market_context, service, worker
-from agent.config import AGENT_DIR, load_config
-from agent.market_context import (
+from agent.exit import service, worker
+from agent.exit.approvals import cleanup_proposals
+from agent.exit.main import WorkflowRuntime
+from agent.exit.proposals import ExitDecision, ExitParameters
+from agent.exit.worker import decision_proposal, prepare_assessments, submit_decision
+from agent.shared import context as market_context
+from agent.shared.config import AGENT_DIR, load_config
+from agent.shared.context import (
+    build_market_context,
     candle_context,
     cvd_context,
     liquidity_context,
     regime_measures,
 )
-from agent.production import ProductionApi, ProductionApiError
-from agent.main import WorkflowRuntime
-from agent.proposals import ExitDecision, ExitParameters
-from agent.telegram import cleanup_proposals
-from agent.worker import decision_proposal, prepare_assessments, submit_decision
-from tests.test_agent import (
+from agent.shared.production import ProductionApi, ProductionApiError
+from agent.tests.test_agent import (
     bot as bot,
+)
+from agent.tests.test_agent import (
     config as config,
+)
+from agent.tests.test_agent import (
     no_service_login as no_service_login,
+)
+from agent.tests.test_agent import (
     store as store,
 )
 
@@ -121,18 +128,34 @@ def market_snapshot(now):
 
 
 def mock_production(api, now, bot):
-    def get(path, _params=None):
-        if path == "/charts/cvd-symbol":
-            return cvd_payload(now)
-        if path == "/charts/cvd-aggregate":
-            return cvd_payload(now, symbol=False)
-        if "/position/" in path:
-            return {"data": {"current_qty": 2, "symbol": bot.pair}}
-        if path in {"/signals", "/charts/gainers-losers-series"}:
-            return {"data": []}
-        return {"data": {"source": "production"}}
+    from pybinbot import FastestMoversSnapshot
+    from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
+    from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
+        GetPositionDetailsResp,
+    )
 
-    api.get = Mock(side_effect=get)
+    api.client.get_cvd_symbol = AsyncMock(
+        return_value=CvdSymbolResponse.model_validate(cvd_payload(now))
+    )
+    api.client.get_cvd_aggregate = AsyncMock(
+        return_value=CvdAggregateResponse.model_validate(cvd_payload(now, symbol=False))
+    )
+    api.client.get_market_breadth = AsyncMock(return_value=None)
+    api.client.get_fastest_movers = AsyncMock(
+        return_value=FastestMoversSnapshot(
+            source="kucoin_futures",
+            recorded_at=datetime.fromtimestamp(now, UTC),
+            comparison_at=datetime.fromtimestamp(now - 3600, UTC),
+            gainers=[],
+            losers=[],
+        )
+    )
+    api.client.get_gainers_losers_series = AsyncMock(return_value=[])
+    api.client.get_single_symbol = Mock(side_effect=ValueError("Metadata unavailable"))
+    api.client.get_futures_position.return_value = GetPositionDetailsResp(
+        current_qty=2, symbol=bot.pair
+    )
+    api.client.get_signals.return_value = []
 
 
 def test_candle_context_calculates_multiple_indicators_from_completed_bars():
@@ -145,6 +168,26 @@ def test_candle_context_calculates_multiple_indicators_from_completed_bars():
     assert evidence["indicators"]["bb_lower"] < evidence["indicators"]["bb_upper"]
     assert evidence["recent_candles"][-1] == rows[-2]
     assert evidence["recent_coverage"] == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, "invalid", "NaN", float("inf"), float("-inf")]
+)
+def test_invalid_exchange_candle_values_cannot_be_used_as_market_evidence(invalid):
+    now = time()
+    rows = candle_rows(now)
+    rows[-1][4] = invalid
+    with pytest.raises(ValueError, match="finite numbers"):
+        candle_context(rows, 15, now, "long")
+
+
+def test_numeric_exchange_strings_produce_the_same_candle_evidence():
+    now = time()
+    rows = candle_rows(now)
+    strings = [[str(value) for value in row] for row in rows]
+    assert candle_context(strings, 15, now, "long") == candle_context(
+        rows, 15, now, "long"
+    )
 
 
 def test_direction_and_oscillation_match_trending_and_flat_business_cases():
@@ -175,8 +218,8 @@ def test_liquidity_uses_contract_multiplier_and_the_correct_exit_side():
         {"price": 100, "size": 1, "side": "buy", "ts": now * 1e9},
         {"price": 100, "size": 2, "side": "sell", "ts": now * 1e9},
     ]
-    short = liquidity_context(book, trades, 0.01, 10, "short")
-    long = liquidity_context(book, trades, 0.01, 10, "long")
+    short = liquidity_context(book, trades, 0.01, "short", notional=10)
+    long = liquidity_context(book, trades, 0.01, "long", notional=10)
     assert short["book"]["depth"]["25"]["ask_usdt"] == pytest.approx(20.02)
     assert short["book"]["position_vs_exit_depth_25bps"] == pytest.approx(10 / 20.02)
     assert long["book"]["position_vs_exit_depth_25bps"] == pytest.approx(10 / 9.99)
@@ -184,14 +227,17 @@ def test_liquidity_uses_contract_multiplier_and_the_correct_exit_side():
     assert short["tape"]["sell_usdt"] == 2
 
 
-def test_production_context_includes_live_position_risk_and_all_available_flow(
+@pytest.mark.asyncio
+async def test_production_context_includes_live_position_risk_and_all_available_flow(
     bot,
 ):
     now = time()
     api = Mock()
     mock_production(api, now, bot)
     snapshot = market_snapshot(now)
-    evidence = market_context.build_market_context(api, bot, snapshot, snapshot)
+    evidence = await build_market_context(
+        api, bot.pair, bot.position, snapshot, snapshot, bot=bot
+    )
     assert evidence["blockers"] == []
     assert evidence["symbol_cvd"]["windows"]["60"]["imbalance"] == pytest.approx(1 / 3)
     assert evidence["position_metrics"]["notional_usdt"] == pytest.approx(
@@ -220,7 +266,9 @@ async def test_stale_core_data_holds_without_preparing_evidence_for_a_decision(
     api.active_futures_bots.return_value = [bot]
     api.market_snapshot.return_value = market_snapshot(time())
     monkeypatch.setattr(
-        worker, "build_market_context", lambda *args: {"blockers": ["stale CVD"]}
+        worker,
+        "build_market_context",
+        AsyncMock(return_value={"blockers": ["stale CVD"]}),
     )
     results = await prepare_assessments(api, store)
     assert results[0]["status"] == "held"
@@ -260,7 +308,7 @@ async def test_full_assessment_proposes_exact_agent_values_and_suppresses_duplic
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
     )
-    api.apply.assert_not_called()
+    api.update_deal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -297,7 +345,7 @@ async def test_decision_without_prepared_evidence_is_rejected(config, bot, store
 
 
 def test_response_schema_matches_the_decision_model():
-    published = json.loads((AGENT_DIR / "response.schema.json").read_text())
+    published = json.loads((AGENT_DIR / "exit" / "response.schema.json").read_text())
     assert published == ExitDecision.model_json_schema()
 
 
@@ -360,7 +408,7 @@ async def test_widening_only_sends_an_exact_proposal_without_applying_it(
         == decision.parameters.model_dump()
     )
     transport.send_message.assert_awaited_once()
-    api.apply.assert_not_called()
+    api.update_deal.assert_not_called()
 
 
 def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(bot):
@@ -481,7 +529,7 @@ def test_background_job_stays_local_and_does_not_persist_credentials(
     assert service.start_service()["running"] is True
     with service.PLIST.open("rb") as stream:
         job = plistlib.load(stream)
-    assert job["ProgramArguments"][-2:] == ["agent.main", "listen"]
+    assert job["ProgramArguments"][-2:] == ["agent.exit.main", "listen"]
     assert job["WorkingDirectory"] == str(tmp_path.parent)
     assert job["StandardOutPath"] == str(tmp_path / "worker.log")
     assert "SERVICE_PASSWORD" not in job["EnvironmentVariables"]
@@ -560,7 +608,7 @@ async def test_listener_shutdown_cancels_maintenance_before_waiting_for_approval
         finally:
             stopped.set()
 
-    monkeypatch.setattr("agent.main.maintain_proposals", maintain)
+    monkeypatch.setattr("agent.exit.main.maintain_proposals", maintain)
     await runtime.start(app)
     await started.wait()
     runtime.request_stop(app)
@@ -576,7 +624,7 @@ async def test_unanswered_proposal_is_reassessed_and_resent_after_its_response_w
     clock = [time()]
     for module in (worker, market_context):
         monkeypatch.setattr(module, "time", lambda: clock[0])
-    monkeypatch.setattr("agent.telegram.time", lambda: clock[0])
+    monkeypatch.setattr("agent.exit.approvals.time", lambda: clock[0])
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     api.get_bot.return_value = bot
@@ -614,13 +662,13 @@ async def test_unanswered_proposal_is_reassessed_and_resent_after_its_response_w
     fresh = store.recent_status()[0]
     assert fresh["id"] != original["id"]
     assert fresh["expires_at"] == clock[0] + 900
-    api.apply.assert_not_called()
+    api.update_deal.assert_not_called()
 
 
 def test_production_api_uses_binquant_service_login_not_backend_domain(
     tmp_path, monkeypatch
 ):
-    from agent import config as config_module
+    from agent.shared import config as config_module
 
     monkeypatch.setattr(config_module, "REPOSITORY_DIR", tmp_path)
     monkeypatch.setattr(config_module, "AGENT_DIR", tmp_path / "agent")

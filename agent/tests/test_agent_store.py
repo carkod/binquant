@@ -1,0 +1,136 @@
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+import json
+from sqlite3 import connect
+from time import time
+from uuid import uuid4
+
+import pytest
+from pybinbot import FastestMoversSnapshot
+
+from agent.shared.store import WorkflowStore
+
+
+@pytest.mark.parametrize("key", ["symbol", "bot_id", "subject_id"])
+def test_shared_store_preserves_existing_history_and_pending_approvals(tmp_path, key):
+    path = tmp_path / "state.sqlite3"
+    subject = "SOLUSDTM" if key == "symbol" else str(uuid4())
+    earlier = {"action": "HOLD", "reason": "Wait for confirmed structure"}
+    with closing(connect(path)) as db, db:
+        db.execute(f"""
+            CREATE TABLE assessments (
+                id INTEGER PRIMARY KEY,
+                {key} TEXT NOT NULL,
+                recorded_at REAL NOT NULL,
+                evidence TEXT NOT NULL,
+                decision TEXT NOT NULL
+            )
+        """)
+        db.execute(
+            f"INSERT INTO assessments ({key}, recorded_at, evidence, decision) VALUES (?, ?, ?, ?)",
+            (subject, time(), "{}", json.dumps(earlier)),
+        )
+    proposal: dict = {
+        "id": uuid4().hex,
+        "bot_id": str(uuid4()),
+        "expires_at": time() + 900,
+        "before": {"stop_loss": 3},
+        "after": {"stop_loss": 2.5},
+    }
+    store = WorkflowStore(path)
+    assert store.previous_decision(subject) == earlier
+    store.create(proposal, 123)
+    store.attach_message(proposal, 42)
+    reloaded = WorkflowStore(path)
+    assert reloaded.previous_decision(subject) == earlier
+    assert reloaded.recent_status()[0]["status"] == "pending"
+    recovered = reloaded.decide(
+        proposal["id"],
+        approve=True,
+        chat_id=123,
+        message_id=42,
+        user_id=123,
+        now=time(),
+    )
+    assert recovered == proposal
+    reloaded.record_assessment(subject, {}, {"action": "UPDATE"})
+    replayed = WorkflowStore(path)
+    assert replayed.previous_decision(subject) == {"action": "UPDATE"}
+    assert replayed.recent_status()[0]["status"] == "applying"
+
+
+def test_one_store_handles_symbol_bot_history_and_ranking_observations(tmp_path):
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    bot_id = uuid4()
+    store.record_assessment("SOLUSDTM", {}, {"action": "ENTER"})
+    store.record_assessment(bot_id, {}, {"action": "UPDATE"})
+    now = datetime.now(UTC)
+    snapshot = FastestMoversSnapshot(
+        source="kucoin_futures",
+        recorded_at=now,
+        comparison_at=now - timedelta(hours=1),
+        gainers=[],
+        losers=[],
+    )
+    assert store.observe(snapshot) is None
+    reloaded = WorkflowStore(store.path)
+    assert reloaded.previous_decision("SOLUSDTM") == {"action": "ENTER"}
+    assert reloaded.previous_decision(bot_id) == {"action": "UPDATE"}
+    assert (
+        reloaded.observe(
+            snapshot.model_copy(update={"recorded_at": now + timedelta(minutes=15)})
+        )
+        == snapshot
+    )
+
+
+def test_shared_assessment_retention_removes_expired_history(tmp_path, monkeypatch):
+    clock = [time() - 8 * 86400]
+    monkeypatch.setattr("agent.shared.store.time", lambda: clock[0])
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    store.record_assessment("OLDUSDTM", {}, {"action": "HOLD"})
+    clock[0] += 8 * 86400
+    store.record_assessment("SOLUSDTM", {}, {"action": "ENTER"})
+    assert store.previous_decision("OLDUSDTM") is None
+    assert store.previous_decision("SOLUSDTM") == {"action": "ENTER"}
+
+
+def test_opening_the_store_cleans_expired_history_but_preserves_uncertain_actions(
+    tmp_path, monkeypatch
+):
+    clock = [time() - 8 * 86400]
+    monkeypatch.setattr("agent.shared.store.time", lambda: clock[0])
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    store.record_assessment("OLDUSDTM", {}, {"action": "HOLD"})
+    bot_id = uuid4()
+    assert store.claim_panic_command(123, 1, 123, "SOLUSDTM")
+    assert store.begin_panic_close(123, 1, bot_id)
+    store.finish_panic_command(123, 1, status="uncertain")
+    assert store.claim_panic_command(123, 2, 123, "SOLUSDTM")
+    store.finish_panic_command(123, 2, status="completed")
+    clock[0] += 8 * 86400
+    reopened = WorkflowStore(store.path)
+    assert reopened.previous_decision("OLDUSDTM") is None
+    assert [row["status"] for row in reopened.recent_panic_commands()] == ["uncertain"]
+    assert reopened.awaiting_response(bot_id, clock[0])
+
+
+def test_unknown_schema_version_is_reported_without_discarding_data(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    with closing(connect(path)) as db, db:
+        db.execute("PRAGMA user_version = 99")
+        db.execute("CREATE TABLE preserved (message TEXT)")
+        db.execute("INSERT INTO preserved VALUES ('keep this')")
+    with pytest.raises(RuntimeError, match="schema is newer"):
+        WorkflowStore(path)
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT message FROM preserved").fetchone()[0] == "keep this"
+
+
+def test_incompatible_table_shape_is_not_silently_reset(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    WorkflowStore(path)
+    with closing(connect(path)) as db, db:
+        db.execute("ALTER TABLE snapshots RENAME COLUMN payload TO incompatible")
+    with pytest.raises(RuntimeError, match="Incompatible workflow snapshots schema"):
+        WorkflowStore(path)

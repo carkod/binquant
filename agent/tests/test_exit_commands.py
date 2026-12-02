@@ -1,0 +1,326 @@
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
+from uuid import uuid4
+
+import pytest
+from pybinbot import BotResponse, MarketType, Status
+from requests import Timeout
+from telegram import Chat, Message, Update, User
+from telegram.ext import MessageHandler
+
+from agent.exit import main
+from agent.exit.approvals import ApprovalHandler
+from agent.exit.commands import PanicCloseHandler
+from agent.shared.production import ProductionApi, ProductionApiError
+from agent.shared.store import WorkflowStore
+from agent.tests.test_agent import (
+    bot as bot,
+    callback,
+    config as config,
+    no_service_login as no_service_login,
+    proposal as proposal,
+    store as store,
+)
+
+
+def command(text="/panic-close XBTUSDTM", *, user_id=123, chat_id=123, message_id=81):
+    return SimpleNamespace(
+        message=SimpleNamespace(
+            text=text,
+            chat=SimpleNamespace(id=chat_id),
+            message_id=message_id,
+            date=datetime.now(UTC),
+            forward_origin=None,
+            reply_text=AsyncMock(),
+        ),
+        effective_user=SimpleNamespace(id=user_id),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text", ["/panic-close xbtusdtm", "/panic_close@ExitBot XBTUSDTM"]
+)
+async def test_panic_command_closes_only_the_newest_active_terminal_bot(
+    config, bot, store, text
+):
+    old = bot.model_copy(update={"id": uuid4(), "created_at": 10})
+    newest = bot.model_copy(update={"created_at": 20})
+    completed = bot.model_copy(
+        update={"id": uuid4(), "created_at": 40, "status": Status.completed}
+    )
+    strategy = bot.model_copy(
+        update={"id": uuid4(), "created_at": 50, "name": "skyfall"}
+    )
+    other_symbol = bot.model_copy(
+        update={"id": uuid4(), "pair": "FOLKSUSDTM", "created_at": 60}
+    )
+    api = Mock()
+    api.active_futures_bots.return_value = [
+        completed,
+        strategy,
+        newest,
+        other_symbol,
+        old,
+    ]
+    update = command(text)
+
+    await PanicCloseHandler(config, store, api).handle(
+        update, Mock(bot=Mock(username="ExitBot"))
+    )
+
+    api.panic_close.assert_called_once_with(newest.id, newest.pair)
+    assert str(newest.id) in update.message.reply_text.await_args.args[0]
+    assert "confirmed" in update.message.reply_text.await_args.args[0]
+    record = store.recent_panic_commands()[0]
+    assert record["bot_id"] == str(newest.id)
+    assert record["status"] == "completed"
+    assert api.log.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text,user_id,chat_id",
+    [
+        ("/panic-close XBTUSDTM", 999, 123),
+        ("/panic-close XBTUSDTM", 123, 999),
+        ("/panic_close@AnotherBot XBTUSDTM", 123, 123),
+        ("/panic-close", 123, 123),
+        ("/panic-close XBTUSDTM ETHUSDTM", 123, 123),
+        ("/panic-close XBT/USDT", 123, 123),
+    ],
+)
+async def test_panic_command_requires_the_configured_identity_chat_and_one_symbol(
+    config, store, text, user_id, chat_id
+):
+    api = Mock()
+    update = command(text, user_id=user_id, chat_id=chat_id)
+    await PanicCloseHandler(config, store, api).handle(
+        update, Mock(bot=Mock(username="ExitBot"))
+    )
+    api.active_futures_bots.assert_not_called()
+    api.panic_close.assert_not_called()
+    assert store.recent_panic_commands() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["forwarded", "edited", "stale"])
+async def test_only_fresh_original_messages_can_authorize_panic_close(
+    config, store, kind
+):
+    api = Mock()
+    update = command()
+    if kind == "forwarded":
+        update.message.forward_origin = object()
+    elif kind == "edited":
+        update.edited_message = update.message
+        update.message = None
+    else:
+        update.message.date -= timedelta(minutes=6)
+    await PanicCloseHandler(config, store, api).handle(update, Mock())
+    api.panic_close.assert_not_called()
+    api.active_futures_bots.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_redelivered_command_does_not_close_an_older_bot_after_restart(
+    config, bot, store
+):
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    update = command()
+    await PanicCloseHandler(config, store, api).handle(update, Mock())
+    api.active_futures_bots.return_value = [bot.model_copy(update={"id": uuid4()})]
+    await PanicCloseHandler(config, WorkflowStore(store.path), api).handle(
+        update, Mock()
+    )
+    api.panic_close.assert_called_once_with(bot.id, bot.pair)
+    api.active_futures_bots.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_no_active_bot_is_reported_without_a_close(config, store):
+    api = Mock()
+    api.active_futures_bots.return_value = []
+    update = command()
+    await PanicCloseHandler(config, store, api).handle(update, Mock())
+    api.panic_close.assert_not_called()
+    assert "No active terminal" in update.message.reply_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_read_failure_does_not_send_a_close_or_expose_request_details(
+    config, store
+):
+    api = Mock()
+    api.active_futures_bots.side_effect = RuntimeError("private token")
+    update = command()
+    await PanicCloseHandler(config, store, api).handle(update, Mock())
+    api.panic_close.assert_not_called()
+    assert "No panic close was sent" in update.message.reply_text.await_args.args[0]
+    assert "private token" not in str(update.message.reply_text.await_args)
+
+
+@pytest.mark.asyncio
+async def test_uncertain_close_is_persisted_and_blocks_retry_and_parameter_approval(
+    config, bot, store, proposal
+):
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    api.panic_close.side_effect = Timeout("private request details")
+    update = command()
+    await PanicCloseHandler(config, store, api).handle(update, Mock())
+    reloaded = WorkflowStore(store.path)
+    assert reloaded.recent_panic_commands()[0]["status"] == "uncertain"
+    assert reloaded.awaiting_response(bot.id, 0)
+    assert "could not be confirmed" in update.message.reply_text.await_args.args[0]
+    assert "private request details" not in str(update.message.reply_text.await_args)
+    await PanicCloseHandler(config, reloaded, api).handle(
+        command(message_id=82), Mock()
+    )
+    api.panic_close.assert_called_once()
+    # An externally prepared proposal must not bypass the uncertain-close guard.
+    reloaded.create(proposal.model_dump(mode="json"), config.chat_id)
+    reloaded.attach_message(proposal.model_dump(mode="json"), 42)
+    await ApprovalHandler(config, reloaded, api).handle(callback(proposal), Mock())
+    api.update_deal.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_panic_close_supersedes_pending_parameter_proposals(
+    config, bot, store, proposal
+):
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    await PanicCloseHandler(config, store, api).handle(command(), Mock())
+    await ApprovalHandler(config, store, api).handle(callback(proposal), Mock())
+    api.panic_close.assert_called_once()
+    api.update_deal.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_in_flight_parameter_write_prevents_overlapping_close(
+    config, bot, store, proposal
+):
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
+    store.decide(
+        proposal.id,
+        approve=True,
+        chat_id=123,
+        message_id=42,
+        user_id=123,
+        now=proposal.created_at,
+    )
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    await PanicCloseHandler(config, store, api).handle(command(), Mock())
+    api.panic_close.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_close_remains_blocked_after_restart(config, bot, store):
+    assert store.claim_panic_command(123, 81, 123, bot.pair)
+    assert store.begin_panic_close(123, 81, bot.id)
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    await PanicCloseHandler(config, WorkflowStore(store.path), api).handle(
+        command(message_id=82), Mock()
+    )
+    api.panic_close.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [Status.completed, Status.closed, Status.inactive])
+def test_panic_close_posts_the_dashboard_deactivation_and_verifies_zero_position(
+    config, bot, status
+):
+    api = ProductionApi(config)
+    api.client = Mock()
+    closed = bot.model_copy(deep=True, update={"status": status})
+    closed.deal.current_position_qty = 0
+    api.client.get_bot.side_effect = [bot, closed]
+    api.client.deactivate_bot.return_value = BotResponse(message="Deactivated", error=0)
+    assert api.panic_close(bot.id, bot.pair) == closed
+    api.client.deactivate_bot.assert_called_once_with(
+        str(bot.id), algorithmic_close=False
+    )
+    api.client.edit_bot.assert_not_called()
+    api.client.activate_bot.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"status": Status.completed},
+        {"name": "skyfall"},
+        {"market_type": MarketType.SPOT},
+        {"pair": "FOLKSUSDTM"},
+    ],
+)
+def test_panic_close_rechecks_the_pinned_bot_before_writing(config, bot, changes):
+    api = ProductionApi(config)
+    api.client = Mock()
+    api.client.get_bot.return_value = bot.model_copy(update=changes)
+    with pytest.raises(ValueError, match="no longer"):
+        api.panic_close(bot.id, bot.pair)
+    api.client.deactivate_bot.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["rejected", "timeout", "still-active", "residual"])
+def test_unconfirmed_deactivation_never_claims_success_or_retries(config, bot, outcome):
+    api = ProductionApi(config)
+    api.client = Mock()
+    closed = bot.model_copy(deep=True, update={"status": Status.completed})
+    if outcome == "residual":
+        closed.deal.current_position_qty = 1
+    if outcome == "still-active":
+        closed.status = Status.active
+    api.client.get_bot.side_effect = [bot, closed]
+    api.client.deactivate_bot.return_value = BotResponse(
+        message="Deactivation response", error=int(outcome == "rejected")
+    )
+    if outcome == "timeout":
+        api.client.deactivate_bot.side_effect = Timeout("private request details")
+    with pytest.raises(ProductionApiError):
+        api.panic_close(bot.id, bot.pair)
+    api.client.deactivate_bot.assert_called_once()
+
+
+def test_listener_registers_plain_text_panic_commands_and_polls_messages(
+    config, store, monkeypatch
+):
+    monkeypatch.setattr(main, "listener_lock", nullcontext)
+    monkeypatch.setattr(main, "check_telegram", Mock())
+    monkeypatch.setattr(main, "ProductionApi", Mock())
+    monkeypatch.setattr(main, "WorkflowStore", lambda: store)
+    monkeypatch.setattr(main.asyncio, "Runner", MagicMock())
+    application = Mock()
+    builder = Mock()
+    for method in ("token", "post_init", "post_stop"):
+        getattr(builder, method).return_value = builder
+    builder.build.return_value = application
+    monkeypatch.setattr(main, "ApplicationBuilder", Mock(return_value=builder))
+    main.run_worker(config)
+    application.run_polling.assert_called_once_with(
+        allowed_updates=["callback_query", "message"],
+        close_loop=False,
+        stop_signals=None,
+    )
+    handler = next(
+        call.args[0]
+        for call in application.add_handler.call_args_list
+        if isinstance(call.args[0], MessageHandler)
+    )
+    message = Message(
+        message_id=81,
+        date=datetime.now(UTC),
+        chat=Chat(123, "private"),
+        from_user=User(123, "Approver", False),
+        text="/panic-close FOLKSUSDTM",
+    )
+    assert handler.check_update(Update(1, message=message))
+    assert not handler.check_update(Update(2, edited_message=message))

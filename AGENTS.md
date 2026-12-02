@@ -2,15 +2,17 @@
 
 ## Python packages
 
+- Before adding utilities, models, exchange helpers, or API calls, inspect pybinbot's existing `shared/`, `models/`, and API clients, including `BinbotApi`. Reuse the existing implementation and typed methods before writing equivalent local code or raw HTTP requests. Check the installed published release as well as the pybinbot source; if the required functionality is only in unpublished source, publish that release first and then upgrade this project's dependency and lockfile. Consume pybinbot through published PyPI releases, never a local path, editable checkout, or Git override.
 - Use implicit namespace packages, consistent with existing application folders.
 - Do not add `__init__.py` merely to mark a directory as a package or hold a docstring. Add it only when required for package initialization, intentional exports, tooling, or import resolution.
 
-## Local exit-parameter agent
+## Local entry and exit agent skills
 
-- `agent/` is a local-only tool, run from the repository root with `uv run python -m agent.main <command>`. It reads production through binbot's API (`BinbotApi` service login) and changes bots only after a Telegram approval, through the terminal's Update deal flow.
-- It is not part of the binquant service. Do not import it from `main.py`, producers or consumers, and do not add it to Docker or Compose; `.dockerignore` keeps it out of the image.
-- The `exit-params` skill lives in `agent/SKILL.md`. Whenever the user asks to assess exit parameters (`stop_loss`, `trailing_profit`, `trailing_deviation`) for KuCoin futures bots, runs `/exit-params`, or asks to start, stop or inspect the Telegram approval listener, read `agent/SKILL.md` first and follow it exactly. This applies to every agent (Claude, Codex or others); there is no copy under `.claude/skills` or `.agents/skills`.
-- `agent/README.md` documents configuration and behaviour.
+- `agent/` is local-only and excluded from the service image. Never import it from service entrypoints, producers or consumers, or add it to Docker/Compose.
+- Trigger the skills separately: `/entry-strategies` (new entry recommendations) reads `agent/entry/SKILL.md`; `/exit-params` (existing bot exit parameters or approval listener operations) reads `agent/exit/SKILL.md`. Follow the relevant skill for each request; neither invocation runs the other.
+- Run from the repository root: `uv run python -m agent.entry.main <command>` or `uv run python -m agent.exit.main <command>`. Entry recommends trades with dashboard links for manual creation; only the exit listener applies existing-bot changes after Telegram approval.
+- Shared configuration, the single production client and context builder, Telegram notification transport, and the single `WorkflowStore` stay in `agent/shared/`. Keep selection rules in `entry/rules.py` and approval callbacks in `exit/approvals.py`. Entry/exit prompts, schemas and workflow-specific code stay in their own folders. Agent tests live in `agent/tests/`; run `uv run pytest agent/tests` for focused validation.
+- `agent/README.md` is the human usage guide and architecture diagram; agent operating instructions live in each `SKILL.md`. These instructions apply to every invoking agent; there are no copied skills under `.claude/skills` or `.agents/skills`.
 
 ## Docker Compose
 

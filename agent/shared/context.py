@@ -1,5 +1,6 @@
 """Compact, timestamped evidence calculated exclusively from production reads."""
 
+from asyncio import timeout, to_thread
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite, log
@@ -7,27 +8,34 @@ from statistics import median
 from time import time
 from typing import Any, cast
 
-from pandas import DataFrame
-from pandera.typing import DataFrame as TypedDataFrame
-from pybinbot import BotModel, Indicators, KlineSchema, Position
-from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
+from pandas import DataFrame
+from pandera.typing import DataFrame as TypedDataFrame
+from pybinbot import (
+    BotModel,
+    FuturesMarketSnapshot,
+    Indicators,
+    KlineSchema,
+    Position,
+    coerce_number,
+)
+from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
 
-from agent.analysis import recommend, structure
-from agent.context_features import (
+from agent.shared.analysis import recommend, structure
+from agent.shared.context_features import (
     btc_relationship,
     derivatives_context,
     leadership_context,
 )
-from agent.production import ProductionApi
-from pybinbot import FuturesMarketSnapshot
+from agent.shared.production import ProductionApi
 
 
 def finite_number(value: Any) -> float:
-    number = float(value)
-    if not isfinite(number):
+    """Reject missing market data after pybinbot's optional numeric parsing."""
+    number = coerce_number(value)
+    if number is None:
         raise ValueError("Market data must contain finite numbers")
     return number
 
@@ -48,9 +56,8 @@ def regime_measures(closes: list[float]) -> dict[str, Any]:
     }
 
 
-def candle_context(
-    raw: list, minutes: int, now: float, position: str
-) -> dict[str, Any]:
+def completed_candles(raw: list, minutes: int, now: float) -> list:
+    """Normalize raw production OHLCV rows, deduplicate and omit forming candles."""
     interval_ms = minutes * 60_000
     candles = sorted(
         {
@@ -59,6 +66,14 @@ def candle_context(
             if len(row) >= 6 and int(row[0]) + interval_ms <= now * 1000
         }.values()
     )
+    return candles
+
+
+def candle_context(
+    raw: list, minutes: int, now: float, position: str
+) -> dict[str, Any]:
+    interval_ms = minutes * 60_000
+    candles = completed_candles(raw, minutes, now)
     if not candles or any(min(row[1:5]) <= 0 or row[2] < row[3] for row in candles):
         raise ValueError("No valid completed candles")
     frame = cast(
@@ -128,11 +143,20 @@ def candle_context(
     }
 
 
-def cvd_context(payload: dict, now: float, *, symbol: bool) -> dict[str, Any]:
+def cvd_context(
+    payload: dict | CvdSymbolResponse | CvdAggregateResponse,
+    now: float,
+    *,
+    symbol: bool,
+) -> dict[str, Any]:
     cvd = (
-        CvdSymbolResponse.model_validate(payload)
-        if symbol
-        else CvdAggregateResponse.model_validate(payload)
+        payload
+        if isinstance(payload, (CvdSymbolResponse, CvdAggregateResponse))
+        else (
+            CvdSymbolResponse.model_validate(payload)
+            if symbol
+            else CvdAggregateResponse.model_validate(payload)
+        )
     )
     step = 60 if symbol else 900
     end = int(now) // step * step
@@ -176,7 +200,11 @@ def cvd_context(payload: dict, now: float, *, symbol: bool) -> dict[str, Any]:
 
 
 def liquidity_context(
-    book: dict, trades: list, multiplier: float, notional: float, position: str
+    book: dict,
+    trades: list,
+    multiplier: float,
+    position: str,
+    notional: float | None = None,
 ) -> dict:
     bids = [(finite_number(price), finite_number(size)) for price, size in book["bids"]]
     asks = [(finite_number(price), finite_number(size)) for price, size in book["asks"]]
@@ -234,7 +262,7 @@ def liquidity_context(
             "depth": depth,
             "exchange_at": finite_number(book["ts"]) / 1e9,
             "position_vs_exit_depth_25bps": notional / exit_depth
-            if exit_depth
+            if exit_depth and notional is not None
             else None,
         },
         "tape": {
@@ -250,19 +278,21 @@ def liquidity_context(
     }
 
 
-def build_market_context(
+async def build_market_context(
     api: ProductionApi,
-    bot: BotModel,
+    symbol: str,
+    position: str,
     market: FuturesMarketSnapshot,
     benchmark: FuturesMarketSnapshot | None,
+    *,
+    bot: BotModel | None = None,
 ) -> dict[str, Any]:
     now = time()
     warnings: list[str] = []
     blockers: list[str] = []
     evidence: dict[str, Any] = {
-        "symbol": bot.pair,
+        "symbol": symbol,
         "captured_at": market.captured_at,
-        "bot": bot.model_dump(mode="json", exclude={"logs", "orders"}),
         "source_times": {
             name: source.observed_at for name, source in market.sources.items()
         },
@@ -278,11 +308,16 @@ def build_market_context(
     for minutes in (5, 15, 60, 1440):
         try:
             source = market.sources[f"candles_{minutes}"]
-            if source.error or not -10 <= now - source.observed_at <= 180:
+            if source.error or source.observed_at > now + 10:
                 raise ValueError("Candle source is stale or unavailable")
-            candles[str(minutes)] = candle_context(
-                source.data, minutes, now, bot.position
-            )
+            candles[str(minutes)] = candle_context(source.data, minutes, now, position)
+            if (
+                not 0
+                <= now - candles[str(minutes)]["last_closed_at"]
+                <= minutes * 60 + 60
+            ):
+                del candles[str(minutes)]
+                raise ValueError("Completed candle history is stale")
         except KeyError, TypeError, ValueError:
             warnings.append(f"{minutes}m candles unavailable")
     evidence["candles"] = candles
@@ -303,57 +338,66 @@ def build_market_context(
     if benchmark is not None and relationship["consider_btc"]:
         try:
             evidence["btc"] = candle_context(
-                benchmark.sources["candles_15"].data, 15, now, bot.position
+                benchmark.sources["candles_15"].data, 15, now, position
             )
         except KeyError, TypeError, ValueError:
             warnings.append("BTC context unavailable")
-    for name, path, params in (
-        ("symbol_cvd", "/charts/cvd-symbol", {"symbol": bot.pair, "limit": 720}),
-        ("market_cvd", "/charts/cvd-aggregate", {"limit": 48}),
-        ("breadth", "/charts/market-breadth", {"size": 14}),
-        ("symbol_metadata", f"/symbol/{bot.pair}", {}),
-        ("exchange_position", f"/order/kucoin/futures/position/{bot.pair}", {}),
+    for name, read in (
+        ("symbol_cvd", lambda: api.client.get_cvd_symbol(symbol, limit=720)),
+        ("market_cvd", lambda: api.client.get_cvd_aggregate(limit=48)),
+        ("breadth", lambda: api.client.get_market_breadth(size=14)),
+        ("symbol_metadata", lambda: to_thread(api.client.get_single_symbol, symbol)),
+        (
+            "exchange_position",
+            lambda: to_thread(api.client.get_futures_position, symbol),
+        ),
     ):
         try:
-            payload = api.get(path, params)
+            async with timeout(30):
+                payload = await read()
             evidence[name] = (
                 cvd_context(payload, now, symbol=name == "symbol_cvd")
-                if name.endswith("cvd")
-                else payload.get("data")
+                if isinstance(payload, (CvdSymbolResponse, CvdAggregateResponse))
+                else payload.model_dump(mode="json")
+                if payload is not None
+                else None
             )
         except Exception as error:
             evidence[name] = None
             warnings.append(f"{name} unavailable: {type(error).__name__}")
     try:
-        fastest = api.get("/charts/fastest_movers", {"limit": 10})["data"]
-        history = api.get("/charts/gainers-losers-series", {"limit": 48})["data"]
-        evidence["leadership"] = leadership_context(bot.pair, fastest, history, now)
+        async with timeout(30):
+            fastest = await api.client.get_fastest_movers(limit=10)
+            history = await api.client.get_gainers_losers_series(limit=48)
+        evidence["leadership"] = leadership_context(
+            symbol,
+            fastest.model_dump(mode="json"),
+            [row.model_dump(mode="json") for row in history],
+            now,
+        )
         if evidence["leadership"]["stale"]:
             warnings.append("Market leadership snapshot is stale")
     except Exception as error:
         evidence["leadership"] = None
         warnings.append(f"Market leadership unavailable: {type(error).__name__}")
     try:
-        signals = api.get(
-            "/signals",
-            {
-                "symbol": bot.pair,
-                "limit": 20,
-                "include_payload": "true",
-                "since": (
-                    datetime.fromtimestamp(int(now) // 30 * 30, UTC)
-                    - timedelta(minutes=15)
-                ).isoformat(),
-            },
-        )["data"]
-        if not isinstance(signals, list):
-            raise ValueError("Invalid production signals payload")
+        signals = await to_thread(
+            api.client.get_signals,
+            symbol=symbol,
+            since=datetime.fromtimestamp(int(now) // 30 * 30, UTC)
+            - timedelta(minutes=15),
+            limit=20,
+            include_payload=True,
+        )
     except Exception as error:
         signals = []
         warnings.append(f"Stored positioning unavailable: {type(error).__name__}")
     try:
         evidence["derivatives"] = derivatives_context(
-            market.sources["contract"].data, signals, bot.pair, now
+            market.sources["contract"].data,
+            [row.model_dump(mode="json") for row in signals],
+            symbol,
+            now,
         )
         warnings.extend(evidence["derivatives"]["missing"])
     except KeyError, TypeError, ValueError:
@@ -373,44 +417,17 @@ def build_market_context(
             raise ValueError("Core market source is stale or unavailable")
         contract = market.sources["contract"].data
         multiplier = finite_number(contract["multiplier"])
-        if multiplier <= 0 or contract.get("symbol") != bot.pair:
+        if multiplier <= 0 or contract.get("symbol") != symbol:
             raise ValueError("Invalid contract metadata")
         evidence["contract"] = contract
         price = finite_number(contract["lastTradePrice"])
         if price <= 0:
             raise ValueError("Invalid market price")
-        direction = -1 if bot.position == Position.short else 1
-        position = GetPositionDetailsResp.model_validate(evidence["exchange_position"])
-        if position.current_qty is None or position.current_qty == 0:
-            blockers.append("No live exchange position is open for this bot")
-            raise ValueError("No live exchange position")
-        if (position.current_qty < 0) != (bot.position == Position.short):
-            raise ValueError("Exchange position direction disagrees with the bot")
-        quantity = abs(position.current_qty)
-        notional = quantity * multiplier * price
-        evidence["position_metrics"] = {
-            "contracts": quantity,
-            "bot_contracts": bot.deal.current_position_qty,
-            "notional_usdt": notional,
-            "initial_margin_usdt": bot.fiat_order_size,
-            "directional_profit_pct": (price - bot.deal.opening_price)
-            / bot.deal.opening_price
-            * 100
-            * direction
-            if bot.deal.opening_price > 0
-            else None,
-            "loss_at_stop_usdt": quantity
-            * multiplier
-            * bot.deal.opening_price
-            * bot.stop_loss
-            / 100,
-        }
         evidence["liquidity"] = liquidity_context(
             market.sources["book"].data,
             market.sources["trades"].data,
             multiplier,
-            notional,
-            bot.position,
+            position,
         )
         book_time = evidence["liquidity"]["book"]["exchange_at"]
         tape_time = evidence["liquidity"]["tape"]["newest_at"]
@@ -418,5 +435,52 @@ def build_market_context(
             blockers.append("Order book or trade tape is stale or future-dated")
     except KeyError, TypeError, ValueError:
         blockers.append("Live contract, liquidity and trade-pressure data are required")
+    if bot is not None:
+        evidence["bot"] = bot.model_dump(mode="json", exclude={"logs", "orders"})
+        try:
+            multiplier = finite_number(evidence["contract"]["multiplier"])
+            price = finite_number(evidence["contract"]["lastTradePrice"])
+            direction = -1 if bot.position == Position.short else 1
+            exchange_position = GetPositionDetailsResp.model_validate(
+                evidence["exchange_position"]
+            )
+            if (
+                exchange_position.current_qty is None
+                or exchange_position.current_qty == 0
+            ):
+                blockers.append("No live exchange position is open for this bot")
+                raise ValueError("No live exchange position")
+            if (exchange_position.current_qty < 0) != (bot.position == Position.short):
+                raise ValueError("Exchange position direction disagrees with the bot")
+            quantity = abs(exchange_position.current_qty)
+            notional = quantity * multiplier * price
+            evidence["position_metrics"] = {
+                "contracts": quantity,
+                "bot_contracts": bot.deal.current_position_qty,
+                "notional_usdt": notional,
+                "initial_margin_usdt": bot.fiat_order_size,
+                "directional_profit_pct": (price - bot.deal.opening_price)
+                / bot.deal.opening_price
+                * 100
+                * direction
+                if bot.deal.opening_price > 0
+                else None,
+                "loss_at_stop_usdt": quantity
+                * multiplier
+                * bot.deal.opening_price
+                * bot.stop_loss
+                / 100,
+            }
+            book = evidence["liquidity"]["book"]
+            exit_depth = book["depth"]["25"][
+                "ask_usdt" if bot.position == Position.short else "bid_usdt"
+            ]
+            book["position_vs_exit_depth_25bps"] = (
+                notional / exit_depth if exit_depth else None
+            )
+        except KeyError, TypeError, ValueError:
+            blockers.append(
+                "Live contract, liquidity and trade-pressure data are required"
+            )
     evidence["assembled_at"] = time()
     return evidence
