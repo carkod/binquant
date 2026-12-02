@@ -23,7 +23,6 @@ from agent.production import ProductionApi
 from agent.proposals import (
     APPROVAL_TIMEOUT_SECONDS,
     ExitProposal,
-    ExpiredMessage,
     ProposalStore,
 )
 
@@ -108,11 +107,11 @@ async def send_proposal(
     return delivered
 
 
-async def expire_due_proposals(
+async def cleanup_proposals(
     bot: Bot, store: ProposalStore, api: ProductionApi, now: float
 ) -> None:
     # Expire atomically before touching Telegram so late clicks cannot race cleanup.
-    for message in store.expired_messages(now):
+    for message in store.completed_messages(now):
         try:
             await bot.edit_message_reply_markup(
                 chat_id=message.chat_id,
@@ -120,35 +119,34 @@ async def expire_due_proposals(
                 reply_markup=None,
             )
         except BadRequest as error:
-            if (
+            if not (
                 "message is not modified" in str(error).lower()
                 or "message to edit not found" in str(error).lower()
             ):
-                store.mark_buttons_removed(message.proposal_id)
-                await log_expiry(api, message)
-            else:
                 logger.warning(
-                    "Expired proposal button cleanup rejected: %s", message.proposal_id
+                    "Proposal button cleanup rejected: %s", message.proposal_id
                 )
+                continue
         except TelegramError as error:
             logger.warning(
-                "Expired proposal button cleanup failed: %s (%s)",
+                "Proposal button cleanup failed: %s (%s)",
                 message.proposal_id,
                 type(error).__name__,
             )
-        else:
-            store.mark_buttons_removed(message.proposal_id)
-            await log_expiry(api, message)
-
-
-async def log_expiry(api: ProductionApi, message: ExpiredMessage) -> None:
-    # Buttons are removed once per proposal, so the expiry is logged once.
-    await to_thread(
-        api.log,
-        UUID(message.bot_id),
-        f"Telegram proposal {message.proposal_id} expired without a response; "
-        "nothing was applied",
-    )
+            continue
+        store.mark_buttons_removed(message.proposal_id)
+        if message.status in {"expired", "superseded"}:
+            reason = (
+                "expired without a response"
+                if message.status == "expired"
+                else "was superseded"
+            )
+            await to_thread(
+                api.log,
+                UUID(message.bot_id),
+                f"Telegram proposal {message.proposal_id} {reason}; nothing was applied",
+            )
+    store.prune_completed(now)
 
 
 async def maintain_proposals(
@@ -156,11 +154,9 @@ async def maintain_proposals(
 ) -> None:
     while True:
         try:
-            await expire_due_proposals(bot, store, api, time())
+            await cleanup_proposals(bot, store, api, time())
         except Exception as error:
-            logger.error(
-                "Proposal expiry maintenance failed (%s)", type(error).__name__
-            )
+            logger.error("Proposal cleanup failed (%s)", type(error).__name__)
         await sleep(1)
 
 
@@ -217,6 +213,8 @@ class ApprovalHandler:
             await query.edit_message_reply_markup(reply_markup=None)
         except TelegramError:
             logger.warning("Could not remove proposal buttons: %s", proposal.id)
+        else:
+            self.store.mark_buttons_removed(proposal.id)
         if action == "deny":
             return
         try:

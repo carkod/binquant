@@ -1,5 +1,17 @@
 # Local exit-parameter agent
 
+```mermaid
+flowchart TD
+    Main["main.py — CLI and listener"] -->|loads settings| Config["config.py"]
+    Config --> Environment[".env files and process environment"]
+    Main -->|runs reads and approved updates| Production["production.py"]
+    Production --> Client["pybinbot.BinbotApi"]
+    Client --> API["Binbot production API"]
+    Main -->|coordinates proposal state and context| Proposals["proposals.py"]
+    Proposals --> Database["Local SQLite — temporary proposals and assessment history"]
+    Main <-->|proposals and approvals| Telegram["Telegram"]
+```
+
 The invoking agent (Claude, Codex or any chat agent following the `exit-params`
 skill in `agent/SKILL.md`) assesses active KuCoin USDT futures bots. The local code fetches fresh
 production data and computes indicators (`prepare`); the agent reads that
@@ -16,7 +28,8 @@ does not change production behaviour.
 ## Production prerequisites
 
 - binbot's API must serve authenticated `GET /charts/futures-market`. `prepare`
-  checks the production OpenAPI document and refuses to run without it.
+  calls it through pybinbot and reports a deployment/symbol error on HTTP 404.
+  A failed market read produces an error for that bot, with no evidence prepared.
 - pybinbot 2.1.15 or later, which provides `BinbotApi.get_bot`, `edit_bot`,
   `get_futures_market` and the `FuturesMarketSnapshot` model.
 
@@ -42,7 +55,7 @@ Required:
 - `BINBOT_API_BASE`: production API URL, e.g. `https://api.terminal.binbot.in`.
 - `SERVICE_EMAIL` and `SERVICE_PASSWORD`: the binbot service account. Every
   production call goes through pybinbot's `BinbotApi`, which logs in with it.
-- `TELEGRAM_BOT_KEY`: Telegram bot token.
+- `TELEGRAM_AGENT_BOT_KEY`: dedicated Telegram bot token for agent proposals and approvals.
 - `TELEGRAM_USER_ID`: numeric destination chat ID.
 
 Optional:
@@ -144,8 +157,10 @@ or exchange feed:
 - Derivatives reuse `indicators.derivatives_positioning` from up to 20 recent
   production `/signals` rows for the symbol. The underlying feed observation
   must be no older than 15 minutes. A recent signal does not refresh an old
-  observation. Missing fresh evidence is explicitly unavailable; live contract
-  funding, open interest and basis remain available separately. Sampled Binance
+  observation. Candle-derived `positioning_state` is excluded from the reported
+  observation and its conflict checks. Missing fresh evidence is explicitly
+  unavailable; live contract funding, open interest and basis remain available
+  separately. Sampled Binance
   liquidations cannot establish that no liquidations occurred. Contradictory
   payloads with the same observation timestamp are withheld.
 
@@ -187,8 +202,19 @@ Proposals expire 15 minutes after successful Telegram delivery. An independent
 expiry task cancels unanswered proposals and removes their buttons. Late clicks
 cannot execute. Pending proposals wait for their full response window; a later
 `prepare` and `decide` can generate a fresh proposal from fresh data if an
-update is still warranted. Expired proposals do not trigger a denial cooldown.
-Identical denied proposals are not repeated for one hour.
+update is still warranted. A denial immediately deletes the proposal; the next
+assessment can propose changes again using fresh evidence. The 15-minute window
+is the approval timeout, not an automatic assessment schedule.
+
+Proposal rows are temporary. The listener deletes completed, expired and
+superseded proposals after removing their buttons. Failed button cleanup is
+retried for up to 15 minutes past proposal expiry, then the row is discarded;
+clicks on discarded proposals cannot apply changes. Pending proposals and
+interrupted `applying` updates are retained. Stale sends expire with their
+proposal. Cleanup also runs when
+the local store is opened, so old completed rows are reclaimed after downtime.
+Assessment history supplies the previous recommendation and its reasoning to
+the next analysis, independently of the temporary Telegram proposal rows.
 
 The configured Telegram user, chat and exact message must match. An approved
 proposal applies to any active futures `terminal` bot with a filled entry and

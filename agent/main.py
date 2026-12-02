@@ -141,7 +141,6 @@ def run_worker(config: WorkflowConfig) -> None:
 
 async def run_prepare(config: WorkflowConfig, args: argparse.Namespace) -> None:
     api = ProductionApi(config)
-    await asyncio.to_thread(api.check_market_endpoint)
     results = await prepare_assessments(api, ProposalStore(), symbol=args.symbol)
     print(json.dumps(results, indent=2))
 

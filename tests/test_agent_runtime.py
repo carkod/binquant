@@ -10,6 +10,7 @@ import plistlib
 
 import pytest
 from pybinbot import FuturesMarketSnapshot, MarketObservation
+from requests import HTTPError, Response, Timeout
 
 from agent import market_context, service, worker
 from agent.config import AGENT_DIR, load_config
@@ -22,7 +23,7 @@ from agent.market_context import (
 from agent.production import ProductionApi, ProductionApiError
 from agent.main import WorkflowRuntime
 from agent.proposals import ExitDecision, ExitParameters
-from agent.telegram import expire_due_proposals
+from agent.telegram import cleanup_proposals
 from agent.worker import decision_proposal, prepare_assessments, submit_decision
 from tests.test_agent import (
     bot as bot,
@@ -384,11 +385,72 @@ def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(
         decision_proposal(bot, invalid, now, now)
 
 
-def test_missing_production_endpoint_gives_deployment_instructions(config, monkeypatch):
+def test_market_snapshot_uses_the_pybinbot_client(config, monkeypatch):
     api = ProductionApi(config)
-    monkeypatch.setattr(api, "get", Mock(return_value={"paths": {}}))
-    with pytest.raises(ProductionApiError, match="Deploy"):
-        api.check_market_endpoint()
+    snapshot = market_snapshot(time())
+    request = Mock(return_value=snapshot.model_dump(mode="json"))
+    monkeypatch.setattr(api.client, "request", request)
+
+    assert api.market_snapshot(snapshot.symbol) == snapshot
+    request.assert_called_once_with(
+        url=f"{config.api_base_url}/charts/futures-market",
+        params={"symbol": snapshot.symbol},
+        timeout=(5, 90),
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_market_endpoint_reports_deployment_guidance_during_preparation(
+    config, bot, store, monkeypatch
+):
+    api = ProductionApi(config)
+    response = Response()
+    response.status_code = 404
+    monkeypatch.setattr(api, "active_futures_bots", Mock(return_value=[bot]))
+    request = Mock(side_effect=HTTPError("private request details", response=response))
+    monkeypatch.setattr(api.client, "request", request)
+
+    results = await prepare_assessments(api, store)
+
+    assert results[0]["status"] == "error"
+    assert "HTTP 404" in results[0]["reason"]
+    assert "/charts/futures-market is deployed" in results[0]["reason"]
+    assert "symbol is supported" in results[0]["reason"]
+    assert not worker.evidence_path(bot.id).exists()
+    request.assert_called_once_with(
+        url=f"{config.api_base_url}/charts/futures-market",
+        params={"symbol": bot.pair},
+        timeout=(5, 90),
+    )
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 500, 503])
+def test_market_http_failures_keep_their_sanitized_error_type(
+    config, monkeypatch, status_code
+):
+    api = ProductionApi(config)
+    response = Response()
+    response.status_code = status_code
+    monkeypatch.setattr(
+        api.client,
+        "request",
+        Mock(side_effect=HTTPError("private request details", response=response)),
+    )
+
+    with pytest.raises(ProductionApiError) as caught:
+        api.market_snapshot("XBTUSDTM")
+    assert str(caught.value) == "Production market read failed (HTTPError)"
+
+
+def test_market_timeouts_keep_their_sanitized_error_type(config, monkeypatch):
+    api = ProductionApi(config)
+    monkeypatch.setattr(
+        api.client, "request", Mock(side_effect=Timeout("private request details"))
+    )
+
+    with pytest.raises(ProductionApiError) as caught:
+        api.market_snapshot("XBTUSDTM")
+    assert str(caught.value) == "Production market read failed (Timeout)"
 
 
 def test_background_job_stays_local_and_does_not_persist_credentials(
@@ -403,7 +465,7 @@ def test_background_job_stays_local_and_does_not_persist_credentials(
     monkeypatch.setattr(service, "AGENT_DIR", tmp_path)
     monkeypatch.setattr(service, "LOG", tmp_path / "worker.log")
     monkeypatch.setenv("SERVICE_PASSWORD", "private-service-password")
-    monkeypatch.setenv("TELEGRAM_BOT_KEY", "private-telegram-token")
+    monkeypatch.setenv("TELEGRAM_AGENT_BOT_KEY", "private-telegram-token")
     monkeypatch.setattr(
         service,
         "service_status",
@@ -423,7 +485,7 @@ def test_background_job_stays_local_and_does_not_persist_credentials(
     assert job["WorkingDirectory"] == str(tmp_path.parent)
     assert job["StandardOutPath"] == str(tmp_path / "worker.log")
     assert "SERVICE_PASSWORD" not in job["EnvironmentVariables"]
-    assert "TELEGRAM_BOT_KEY" not in job["EnvironmentVariables"]
+    assert "TELEGRAM_AGENT_BOT_KEY" not in job["EnvironmentVariables"]
     launch.assert_called_once()
 
 
@@ -541,8 +603,8 @@ async def test_unanswered_proposal_is_reassessed_and_resent_after_its_response_w
     prepared, _ = await cycle(config, api, store, transport, decision)
     assert prepared[0]["status"] == "awaiting-approval"
     clock[0] += 1
-    await expire_due_proposals(transport, store, api, clock[0])
-    assert store.recent_status()[0]["status"] == "expired"
+    await cleanup_proposals(transport, store, api, clock[0])
+    assert not store.awaiting_response(bot.id, clock[0])
     clock[0] += 1
     api.market_snapshot.return_value = market_snapshot(clock[0])
     mock_production(api, clock[0], bot)
@@ -570,7 +632,7 @@ def test_production_api_uses_binquant_service_login_not_backend_domain(
             "BACKEND_DOMAIN": "http://localhost:8008",
             "SERVICE_EMAIL": "service@example.test",
             "SERVICE_PASSWORD": "service-password",
-            "TELEGRAM_BOT_KEY": "telegram-token",
+            "TELEGRAM_AGENT_BOT_KEY": "telegram-token",
             "TELEGRAM_USER_ID": "42",
         },
     )

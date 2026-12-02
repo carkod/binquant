@@ -11,7 +11,7 @@ from telegram import Bot
 
 from agent.config import RUNTIME_DIR, WorkflowConfig
 from agent.market_context import build_market_context
-from agent.production import ProductionApi, validate_manual_bot
+from agent.production import ProductionApi, ProductionApiError, validate_manual_bot
 from agent.proposals import (
     APPROVAL_TIMEOUT_SECONDS,
     ExitDecision,
@@ -114,16 +114,18 @@ async def prepare_assessments(
             )
             results.append({**result, "status": "ready", "evidence_file": str(path)})
         except Exception as error:
+            # ProductionApiError messages are sanitized at the API boundary.
+            reason = (
+                str(error)
+                if isinstance(error, ProductionApiError)
+                else type(error).__name__
+            )
             store.supersede_pending(bot.id)
             store.record_assessment(
-                bot.id, evidence, {"action": "HOLD", "reason": type(error).__name__}
+                bot.id, evidence, {"action": "HOLD", "reason": reason}
             )
-            results.append(
-                {**result, "status": "error", "reason": type(error).__name__}
-            )
-            logger.error(
-                "Preparation failed for %s (%s)", bot.pair, type(error).__name__
-            )
+            results.append({**result, "status": "error", "reason": reason})
+            logger.error("Preparation failed for %s (%s)", bot.pair, reason)
     return results
 
 
@@ -165,7 +167,7 @@ async def submit_decision(
         evidence["captured_at"],
         time(),
     )
-    if proposal is None or not store.should_notify(proposal, time()):
+    if proposal is None or store.awaiting_response(proposal.bot_id, time()):
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if telegram_bot is None:
         return {"status": "recorded", "action": "UPDATE", "proposal": "not-notified"}

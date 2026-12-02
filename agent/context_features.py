@@ -77,8 +77,8 @@ def btc_relationship(
             "relationship": "inverse" if beta < 0 else "same_direction",
             "return_observations": window,
             "interval": "1h",
-            "first_close_at": int(prices.index[0]) / 1000,
-            "last_close_at": int(prices.index[-1]) / 1000,
+            "first_close_at": int(prices.index[0]) / 1000 + 3600,
+            "last_close_at": int(prices.index[-1]) / 1000 + 3600,
             "relative_strength": relative if strong else None,
         }
     except (KeyError, TypeError, ValueError) as error:
@@ -149,7 +149,13 @@ def derivatives_context(contract: dict, signals: list, symbol: str, now: float) 
             continue
         stamp = float(features["timestamp"]) / 1000
         if -10 <= now - stamp <= 900:
-            candidates.append((stamp, signal.get("id"), features))
+            # This classification depends on the signal's candle, not the feed observation.
+            observation = {
+                key: value
+                for key, value in features.items()
+                if key != "positioning_state"
+            }
+            candidates.append((stamp, signal.get("id"), observation))
     if candidates:
         stamp, signal_id, features = max(candidates, key=lambda row: row[0])
         if (
@@ -162,7 +168,6 @@ def derivatives_context(contract: dict, signals: list, symbol: str, now: float) 
                 "Conflicting positioning payloads at the same observation timestamp"
             ]
             return result
-        features = dict(features)
         # The Binance feed is sampled; absence does not prove zero liquidations.
         for key in (
             "long_liquidation_notional",

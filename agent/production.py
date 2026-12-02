@@ -17,6 +17,7 @@ from pybinbot import (
     MarketType,
     Status,
 )
+from requests import HTTPError
 
 from agent.config import WorkflowConfig
 from agent.proposals import ExitProposal, exit_parameters
@@ -128,17 +129,18 @@ class ProductionApi:
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
         with production_errors("market read"):
-            snapshot = self.client.get_futures_market(symbol)
+            try:
+                snapshot = self.client.get_futures_market(symbol)
+            except HTTPError as error:
+                if error.response is not None and error.response.status_code == 404:
+                    raise ProductionApiError(
+                        f"Production futures-market request for {symbol} returned HTTP 404. "
+                        "Check that /charts/futures-market is deployed and the symbol is supported."
+                    ) from None
+                raise
         if snapshot.symbol != symbol:
             raise ProductionApiError("Production returned a different market symbol")
         return snapshot
-
-    def check_market_endpoint(self) -> None:
-        schema = self.get("/openapi.json")
-        if "/charts/futures-market" not in schema.get("paths", {}):
-            raise ProductionApiError(
-                "Deploy the /charts/futures-market API endpoint before starting this agent"
-            )
 
     def log(self, bot_id: UUID, message: str) -> None:
         """Record an agent action in the bot's own logs; never block the action on it."""

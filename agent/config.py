@@ -51,7 +51,7 @@ def load_config(*, include_environment: bool = True) -> WorkflowConfig:
         "BINBOT_API_BASE",
         "SERVICE_EMAIL",
         "SERVICE_PASSWORD",
-        "TELEGRAM_BOT_KEY",
+        "TELEGRAM_AGENT_BOT_KEY",
         "TELEGRAM_USER_ID",
     )
     missing = [key for key in required if not values.get(key)]
@@ -77,7 +77,7 @@ def load_config(*, include_environment: bool = True) -> WorkflowConfig:
         service_email=values["SERVICE_EMAIL"],
         service_password=values["SERVICE_PASSWORD"],
         terminal_url=terminal_url.rstrip("/"),
-        telegram_token=values["TELEGRAM_BOT_KEY"],
+        telegram_token=values["TELEGRAM_AGENT_BOT_KEY"],
         chat_id=chat_id,
         approver_id=approver_id,
     )

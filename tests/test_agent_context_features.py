@@ -71,6 +71,23 @@ def test_weak_beta_excludes_btc_from_exit_drivers():
     assert result["relative_strength"] is None
 
 
+def test_btc_evidence_reports_close_times_for_the_aligned_completed_hourly_candles():
+    now, asset, btc = hourly_pair()
+    btc.sources["candles_60"].data = btc.sources["candles_60"].data[-160:]
+    current_hour = int(now) // 3600 * 3600
+    for snapshot in (asset, btc):
+        snapshot.sources["candles_60"].data.append(
+            [current_hour * 1000, 999, 999, 999, 999, 1]
+        )
+
+    result = btc_relationship(asset, btc, now)
+
+    assert result["status"] == "strong"
+    assert result["return_observations"] == 159
+    assert result["first_close_at"] == current_hour - 159 * 3600
+    assert result["last_close_at"] == current_hour
+
+
 @pytest.mark.parametrize(
     "problem", ["gap", "stale", "flat", "short", "missing", "bad_price"]
 )
@@ -134,10 +151,50 @@ def test_old_positioning_is_unavailable_even_when_signal_was_just_saved():
     assert "OI changes" in result["missing"]
 
 
-def test_conflicting_equal_timestamp_positioning_is_not_arbitrarily_selected():
+@pytest.mark.parametrize(
+    "states",
+    [
+        ("NEW_LEVERAGE_LONG", "NEW_LEVERAGE_SHORT"),
+        ("NEW_LEVERAGE_SHORT", "NEW_LEVERAGE_LONG"),
+        ("NEUTRAL", None),
+    ],
+)
+def test_candle_classifications_preserve_the_same_derivatives_observation(states):
+    now = time()
+    signals = [
+        signal(now, **({"positioning_state": state} if state is not None else {}))
+        for state in states
+    ]
+    original_signals = deepcopy(signals)
+
+    result = derivatives_context({}, signals, "ALTUSDTM", now)
+
+    assert result["positioning"] == {"timestamp": now * 1000, "oi_change_15m": 0.02}
+    assert result["positioning_observed_at"] == now
+    assert result["missing"] == []
+    assert signals == original_signals
+
+
+@pytest.mark.parametrize(
+    "field,first,second",
+    [
+        ("oi_change_15m", 0.02, -0.02),
+        ("current_funding_rate", 0.001, -0.001),
+        ("long_liquidation_notional", 10, 20),
+    ],
+)
+def test_conflicting_equal_timestamp_positioning_is_not_arbitrarily_selected(
+    field, first, second
+):
     now = time()
     result = derivatives_context(
-        {}, [signal(now), signal(now, oi_change_15m=-0.02)], "ALTUSDTM", now
+        {},
+        [
+            signal(now, positioning_state="NEW_LEVERAGE_LONG", **{field: first}),
+            signal(now, positioning_state="NEW_LEVERAGE_SHORT", **{field: second}),
+        ],
+        "ALTUSDTM",
+        now,
     )
     assert result["positioning"] is None
     assert "Conflicting" in result["missing"][0]

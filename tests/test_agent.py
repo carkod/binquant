@@ -16,7 +16,7 @@ from agent.proposals import (
     ProposalStore,
     exit_parameters,
 )
-from agent.telegram import ApprovalHandler, send_proposal, expire_due_proposals
+from agent.telegram import ApprovalHandler, send_proposal, cleanup_proposals
 
 
 @pytest.fixture(autouse=True)
@@ -108,7 +108,8 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
     agent_dir = repository / "agent"
     agent_dir.mkdir(parents=True)
     (repository / ".env").write_text(
-        "TELEGRAM_BOT_KEY=test-token\nTELEGRAM_USER_ID=123\n"
+        "TELEGRAM_AGENT_BOT_KEY=test-agent-token\n"
+        "TELEGRAM_BOT_KEY=test-signal-token\nTELEGRAM_USER_ID=123\n"
         "SERVICE_EMAIL=service@production.example\n"
         "BACKEND_DOMAIN=http://localhost:8008\n"
     )
@@ -123,8 +124,34 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
     assert loaded.service_password == "shell-pass"
     assert loaded.terminal_url == "https://production.example"
     assert loaded.approver_id == 123
+    assert loaded.telegram_token == "test-agent-token"
     assert "shell-pass" not in repr(loaded)
-    assert "test-token" not in repr(loaded)
+    assert "test-agent-token" not in repr(loaded)
+
+
+@pytest.mark.parametrize("agent_token", [None, ""])
+def test_configuration_requires_a_dedicated_agent_telegram_token(
+    tmp_path, monkeypatch, agent_token
+):
+    from agent import config as config_module
+
+    monkeypatch.setattr(config_module, "REPOSITORY_DIR", tmp_path)
+    monkeypatch.setattr(config_module, "AGENT_DIR", tmp_path / "agent")
+    values = {
+        "BINBOT_API_BASE": "https://api.production.example",
+        "SERVICE_EMAIL": "service@production.example",
+        "SERVICE_PASSWORD": "service-password",
+        "TELEGRAM_BOT_KEY": "signal-token",
+        "TELEGRAM_USER_ID": "123",
+    }
+    if agent_token is not None:
+        values["TELEGRAM_AGENT_BOT_KEY"] = agent_token
+    monkeypatch.setattr(config_module, "environ", values)
+
+    with pytest.raises(
+        ValueError, match="Missing configuration: TELEGRAM_AGENT_BOT_KEY"
+    ):
+        load_config()
 
 
 def test_dashboard_link_defaults_to_the_api_host_without_its_api_prefix():
@@ -430,14 +457,15 @@ async def test_unanswered_proposal_is_cancelled_and_its_buttons_removed_at_deadl
     store.attach_message(proposal, 42)
     transport = Mock(edit_message_reply_markup=AsyncMock())
     api = Mock()
-    await expire_due_proposals(transport, store, api, proposal.expires_at - 1)
+    await cleanup_proposals(transport, store, api, proposal.expires_at - 1)
     transport.edit_message_reply_markup.assert_not_awaited()
-    await expire_due_proposals(transport, store, api, proposal.expires_at)
+    await cleanup_proposals(transport, store, api, proposal.expires_at)
     transport.edit_message_reply_markup.assert_awaited_once_with(
         chat_id=123, message_id=42, reply_markup=None
     )
-    assert store.recent_status()[0]["status"] == "expired"
-    await expire_due_proposals(transport, store, api, proposal.expires_at + 1)
+    assert not store.awaiting_response(proposal.bot_id, proposal.expires_at)
+    assert store.recent_status() == []
+    await cleanup_proposals(transport, store, api, proposal.expires_at + 1)
     transport.edit_message_reply_markup.assert_awaited_once()
     # The expiry reaches the bot's logs exactly once.
     api.log.assert_called_once()
@@ -459,12 +487,12 @@ async def test_failed_button_cleanup_keeps_expired_update_cancelled_and_retries_
         edit_message_reply_markup=AsyncMock(side_effect=[TimedOut(), None])
     )
     api = Mock()
-    await expire_due_proposals(transport, store, api, proposal.expires_at)
+    await cleanup_proposals(transport, store, api, proposal.expires_at)
     assert store.recent_status()[0]["status"] == "expired"
-    await expire_due_proposals(transport, store, api, proposal.expires_at + 1)
+    await cleanup_proposals(transport, store, api, proposal.expires_at + 1)
     api.log.assert_called_once()
     assert transport.edit_message_reply_markup.await_count == 2
-    assert store.expired_messages(proposal.expires_at + 2) == []
+    assert store.completed_messages(proposal.expires_at + 2) == []
 
 
 def test_pending_response_window_is_not_replaced_by_a_different_proposal(
@@ -480,8 +508,8 @@ def test_pending_response_window_is_not_replaced_by_a_different_proposal(
             ),
         }
     )
-    assert not store.should_notify(new, proposal.expires_at - 1)
-    assert store.should_notify(new, proposal.expires_at)
+    assert store.awaiting_response(new.bot_id, proposal.expires_at - 1)
+    assert not store.awaiting_response(new.bot_id, proposal.expires_at)
 
 
 def test_expiry_cleanup_schema_upgrade_is_replayable_for_existing_local_database(
@@ -501,7 +529,7 @@ def test_expiry_cleanup_schema_upgrade_is_replayable_for_existing_local_database
     store.create(proposal, config.chat_id)
     store.attach_message(proposal, 42)
     replayed = ProposalStore(path)
-    expired = replayed.expired_messages(proposal.expires_at)
+    expired = replayed.completed_messages(proposal.expires_at)
     assert len(expired) == 1
     assert expired[0].message_id == 42
 
@@ -520,7 +548,7 @@ def test_replacement_preserves_button_cleanup_when_it_arrives_before_expiry_swee
     store.attach_message(overdue, 41)
     store.create(proposal, config.chat_id)
     store.attach_message(proposal, 42)
-    assert [message.message_id for message in store.expired_messages(time())] == [41]
+    assert [message.message_id for message in store.completed_messages(time())] == [41]
     assert store.awaiting_response(proposal.bot_id, time())
 
 

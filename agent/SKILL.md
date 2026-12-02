@@ -41,7 +41,7 @@ reasons and missing evidence. Never infer a successful update from a proposal.
 ## Production and approval boundaries
 
 Configuration comes from binquant's `.env`, `.env.local` and `agent/.env`:
-`BINBOT_API_BASE`, `SERVICE_EMAIL`, `SERVICE_PASSWORD`, `TELEGRAM_BOT_KEY` and
+`BINBOT_API_BASE`, `SERVICE_EMAIL`, `SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and
 `TELEGRAM_USER_ID`. Never print credentials or pass them to the model. See
 [configuration and operation](README.md) when needed.
 

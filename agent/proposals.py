@@ -19,11 +19,12 @@ APPROVAL_TIMEOUT_SECONDS = 15 * 60
 
 
 @dataclass(frozen=True)
-class ExpiredMessage:
+class ProposalMessage:
     proposal_id: str
     bot_id: str
     chat_id: int
     message_id: int
+    status: str
 
 
 class ExitParameters(BaseModel):
@@ -122,6 +123,7 @@ class ProposalStore:
                     decision TEXT NOT NULL
                 )
             """)
+        self.prune_completed(time())
 
     def record_assessment(self, bot_id: UUID, evidence: dict, decision: dict) -> None:
         now = time()
@@ -154,27 +156,6 @@ class ProposalStore:
                 (str(bot_id),),
             )
 
-    def should_notify(self, proposal: ExitProposal, now: float) -> bool:
-        with closing(connect(self.path)) as db:
-            rows = db.execute(
-                "SELECT payload, status, expires_at, decided_at FROM proposals WHERE bot_id = ?",
-                (str(proposal.bot_id),),
-            ).fetchall()
-        for payload, status, expiry, decided_at in rows:
-            if status == "applying" or status == "pending" and expiry > now:
-                return (
-                    False  # Wait for a decision/expiry or resolve an uncertain write.
-                )
-            prior = ExitProposal.model_validate_json(payload)
-            same = prior.before == proposal.before and prior.after == proposal.after
-            if same and (
-                status == "denied"
-                and decided_at is not None
-                and now - decided_at < 3600
-            ):
-                return False
-        return True
-
     def awaiting_response(self, bot_id: UUID, now: float) -> bool:
         with closing(connect(self.path)) as db:
             row = db.execute(
@@ -184,23 +165,37 @@ class ProposalStore:
             ).fetchone()
         return row is not None
 
-    def expired_messages(self, now: float) -> list[ExpiredMessage]:
+    def completed_messages(self, now: float) -> list[ProposalMessage]:
         with closing(connect(self.path)) as db, db:
             db.execute(
-                "UPDATE proposals SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?",
+                "UPDATE proposals SET status = 'expired' "
+                "WHERE status IN ('pending', 'sending') AND expires_at <= ?",
                 (now,),
             )
             rows = db.execute(
-                "SELECT id, bot_id, chat_id, message_id FROM proposals "
-                "WHERE status = 'expired' AND buttons_removed = 0 AND message_id IS NOT NULL"
+                "SELECT id, bot_id, chat_id, message_id, status FROM proposals "
+                "WHERE status IN ('applied', 'failed', 'expired', 'superseded') "
+                "AND buttons_removed = 0 AND message_id IS NOT NULL"
             ).fetchall()
-        return [ExpiredMessage(*row) for row in rows]
+        return [ProposalMessage(*row) for row in rows]
 
     def mark_buttons_removed(self, proposal_id: str) -> None:
         with closing(connect(self.path)) as db, db:
             db.execute(
                 "UPDATE proposals SET buttons_removed = 1 WHERE id = ?", (proposal_id,)
             )
+
+    def prune_completed(self, now: float) -> int:
+        """Discard completed handoffs while retaining pending and in-flight updates."""
+        with closing(connect(self.path)) as db, db:
+            result = db.execute(
+                "DELETE FROM proposals WHERE "
+                "(status IN ('applied', 'failed', 'expired', 'superseded') AND "
+                "(message_id IS NULL OR buttons_removed = 1 OR expires_at <= ?)) OR "
+                "status = 'denied'",
+                (now - APPROVAL_TIMEOUT_SECONDS,),
+            )
+        return result.rowcount
 
     def recent_status(self) -> list[dict]:
         with closing(connect(self.path)) as db:
@@ -284,6 +279,8 @@ class ProposalStore:
             payload = db.execute(
                 "SELECT payload FROM proposals WHERE id = ?", (proposal_id,)
             ).fetchone()[0]
+            if not approve:
+                db.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
         return ExitProposal.model_validate_json(payload)
 
     def finish(
