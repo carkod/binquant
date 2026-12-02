@@ -17,6 +17,8 @@ kafka_data
 api/main/config/*.cfg
 db.dump
 tests/
+# Local-only exit-parameter agent: never part of the service image.
+agent/
 *.md
 !.dockerignore
 !.gitignore

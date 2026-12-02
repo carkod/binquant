@@ -5,6 +5,13 @@
 - Use implicit namespace packages, consistent with existing application folders.
 - Do not add `__init__.py` merely to mark a directory as a package or hold a docstring. Add it only when required for package initialization, intentional exports, tooling, or import resolution.
 
+## Local exit-parameter agent
+
+- `agent/` is a local-only tool, run from the repository root with `uv run python -m agent.main <command>`. It reads production through binbot's API (`BinbotApi` service login) and changes bots only after a Telegram approval, through the terminal's Update deal flow.
+- It is not part of the binquant service. Do not import it from `main.py`, producers or consumers, and do not add it to Docker or Compose; `.dockerignore` keeps it out of the image.
+- The `exit-params` skill lives in `agent/SKILL.md`. Whenever the user asks to assess exit parameters (`stop_loss`, `trailing_profit`, `trailing_deviation`) for KuCoin futures bots, runs `/exit-params`, or asks to start, stop or inspect the Telegram approval listener, read `agent/SKILL.md` first and follow it exactly. This applies to every agent (Claude, Codex or others); there is no copy under `.claude/skills` or `.agents/skills`.
+- `agent/README.md` documents configuration and behaviour.
+
 ## Docker Compose
 
 - Change Compose files only when absolutely necessary; every Compose change requires a corresponding update to the separately maintained production `compose.yml`.
