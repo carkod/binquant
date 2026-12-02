@@ -53,3 +53,11 @@ approver can authorize these actions.
 Assessments run when requested. Keep the local computer awake and online for
 the Telegram listener. No prompt editing, database queries, or terminal commands
 are needed to use the skills.
+
+Entry assessments inspect both Rising longs and Falling shorts. Market breadth
+sets priority and risk context; 24h leaderboard membership supports leadership
+instead of excluding a symbol. The local tool confirms volatility-scaled 15m
+swings and a stable three-hour trend. These recommendation rules are separate
+from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling
+membership is available only for locally observed snapshots; candles cannot
+establish an exact historical rank or list-entry time.

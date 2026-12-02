@@ -38,7 +38,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser(
-        "prepare", help="Prepare breadth-selected entry candidates"
+        "prepare", help="Prepare Rising and Falling entries with breadth context"
     )
     prepare.add_argument("--symbol", type=str.upper)
     decide = commands.add_parser(

@@ -67,7 +67,7 @@ async def prepare_entries(
         return [
             {
                 "status": "held",
-                "reason": "No new top-five candidates on the breadth-selected side",
+                "reason": "No top-five candidates in Rising or Falling",
                 "breadth": breadth,
             }
         ]

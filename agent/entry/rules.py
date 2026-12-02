@@ -5,20 +5,16 @@ from math import isfinite
 from statistics import median
 from typing import Any
 
-from pandas import DataFrame
 from pybinbot import (
     FastestMoversSnapshot,
     GainersLosersSnapshot,
     MarketBreadthSeries,
-    Position,
     timestamp_sort_key,
 )
 
 from agent.shared.context import completed_candles
-from shared.fastest_mover_strategy import (
-    FastestMoverStrategy,
-    detect_fastest_mover_pattern,
-)
+from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
+from shared.fastest_mover_strategy import FastestMoverStrategy
 
 
 def entry_eligibility_deadline(evidence: dict) -> float:
@@ -124,61 +120,110 @@ def ranked_candidates(
         or not 0 <= now - stamp <= FastestMoverStrategy.MAX_LEADER_RANKING_AGE_SECONDS
     ):
         raise ValueError("Established leader ranking is stale or future-dated")
-    if breadth["side"] is None:
-        return []
-    short = breadth["position"] == "short"
-    movers = current.losers if short else current.gainers
-    old_movers = previous.losers if short else previous.gainers
-    old_members = {row.symbol for row in old_movers[: FastestMoverStrategy.RANK_LIMIT]}
-    leaders = {
-        row.symbol for row in (ranking.top_losers if short else ranking.top_gainers)
-    }
-    direction = -1 if short else 1
     candidates = []
-    for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
-        reasons = []
-        if mover.symbol in old_members:
-            reasons.append("Already in the previous top five")
-        if mover.symbol in leaders:
-            reasons.append("Already in the established 24h leaderboard")
-        if (
-            not isfinite(mover.price_change_1h_percent)
-            or mover.price_change_1h_percent * direction <= 0
-            or mover.price_change_3h_percent is None
-            or not isfinite(mover.price_change_3h_percent)
-            or mover.price_change_3h_percent * direction
-            <= FastestMoverStrategy.MIN_CHANGE_3H_PCT
-        ):
-            reasons.append(
-                "Aligned 1h move and strictly greater than 3% 3h move required"
+    # Breadth determines assessment order, not an exclusive trade direction.
+    positions = (
+        ("short", "long") if breadth["position"] == "short" else ("long", "short")
+    )
+    for position in positions:
+        short = position == "short"
+        movers = current.losers if short else current.gainers
+        old_movers = previous.losers if short else previous.gainers
+        old_members = {
+            row.symbol for row in old_movers[: FastestMoverStrategy.RANK_LIMIT]
+        }
+        leaders = {
+            row.symbol: rank
+            for rank, row in enumerate(
+                ranking.top_losers if short else ranking.top_gainers, 1
             )
-        candidates.append(
-            {
-                "symbol": mover.symbol,
-                "position": breadth["position"],
-                "strategy": "skyfall" if short else "moonshot",
-                "side": breadth["side"],
-                "rank": rank,
-                "snapshot_recorded_at": current.recorded_at.timestamp(),
-                "comparison_at": current.comparison_at.timestamp()
-                if current.comparison_at
-                else None,
-                "previous_snapshot_recorded_at": previous.recorded_at.timestamp(),
-                "leader_ranking_recorded_at": stamp,
-                "mover": mover.model_dump(mode="json"),
-                "blockers": reasons,
-            }
-        )
+        }
+        direction = -1 if short else 1
+        for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
+            reasons = []
+            if mover.symbol in old_members:
+                reasons.append("Already in the previous top five")
+            if (
+                not isfinite(mover.price_change_1h_percent)
+                or mover.price_change_1h_percent * direction <= 0
+                or mover.price_change_3h_percent is None
+                or not isfinite(mover.price_change_3h_percent)
+                or mover.price_change_3h_percent * direction
+                <= FastestMoverStrategy.MIN_CHANGE_3H_PCT
+            ):
+                reasons.append(
+                    "Aligned 1h move and strictly greater than 3% 3h move required"
+                )
+            candidates.append(
+                {
+                    "symbol": mover.symbol,
+                    "position": position,
+                    "strategy": "skyfall" if short else "moonshot",
+                    "side": "Falling" if short else "Rising",
+                    "breadth_alignment": "neutral"
+                    if breadth["position"] is None
+                    else ("aligned" if position == breadth["position"] else "opposed"),
+                    "rank": rank,
+                    "snapshot_recorded_at": current.recorded_at.timestamp(),
+                    "comparison_at": current.comparison_at.timestamp()
+                    if current.comparison_at
+                    else None,
+                    "previous_snapshot_recorded_at": previous.recorded_at.timestamp(),
+                    "leader_ranking_recorded_at": stamp,
+                    "leader_rank": leaders.get(mover.symbol),
+                    "mover": mover.model_dump(mode="json"),
+                    "blockers": reasons,
+                }
+            )
     return candidates
 
 
 def entry_structure(raw: list, position: str, now: float) -> dict | None:
-    rows = completed_candles(raw, 15, now)
-    frame = DataFrame(
-        rows, columns=["open_time", "open", "high", "low", "close", "volume"]
-    )
-    frame["close_time"] = frame["open_time"] + 900_000 - 1
-    return detect_fastest_mover_pattern(frame, Position(position), now)
+    """Confirm an unbroken directional swing using two closed bars on each side.
+
+    Scale minimum swing separation to recent range instead of requiring a 5%
+    price move between troughs/peaks, which excludes orderly early trends.
+    """
+    rows = completed_candles(raw, 15, now)[-STRUCTURE_BARS:]
+    if (
+        len(rows) < STRUCTURE_BARS
+        or not 0 <= now - (rows[-1][0] / 1000 + 900) <= 1020
+        or any(right[0] - left[0] != 900_000 for left, right in pairwise(rows))
+        or any(
+            min(row[1:5]) <= 0
+            or row[2] < max(row[1], row[3], row[4])
+            or row[3] > min(row[1], row[4])
+            for row in rows
+        )
+    ):
+        return None
+    short = position == "short"
+    direction = -1 if short else 1
+    values = [row[2 if short else 3] for row in rows]
+    swings = fractal_indices(values, highs=short)
+    if len(swings) < 2:
+        return None
+    first, second = swings[-2:]
+    typical_range = median(row[2] - row[3] for row in rows[-13:])
+    separation = (values[second] - values[first]) * direction
+    if (
+        typical_range <= 0
+        or separation <= typical_range * 0.25
+        or any(
+            (value - values[second]) * direction <= 0 for value in values[second + 1 :]
+        )
+        or (rows[-1][4] - values[second]) * direction <= 0
+    ):
+        return None
+    return {
+        "pattern": "lower_high" if short else "higher_low",
+        "first_swing_price": values[first],
+        "second_swing_price": values[second],
+        "first_swing_at": rows[first][0] / 1000,
+        "second_swing_at": rows[second][0] / 1000,
+        "confirmed_at": rows[second + FRACTAL_WING][0] / 1000 + 900,
+        "separation_vs_median_range": separation / typical_range,
+    }
 
 
 def trend_quality(candles: dict, position: str, now: float) -> dict:
@@ -212,7 +257,7 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
     largest_share = max(abs(move) for move in moves) / gross if gross else 0.0
     range_expansion = max(ranges) / typical if typical else None
     expected = "DOWN" if position == "short" else "UP"
-    if primary["regime"]["directional"] != expected or efficiency < 0.35:
+    if primary["regime"]["directional"] not in {expected, "NONE"} or efficiency < 0.35:
         reasons.append("Choppy or unconfirmed directional 15m trend")
     if hourly["regime"]["directional"] not in {expected, "NONE"}:
         reasons.append("Hourly trend opposes the entry")
