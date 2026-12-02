@@ -10,7 +10,7 @@ from pybinbot import BotModel
 from telegram import Bot
 
 from agent.config import RUNTIME_DIR, WorkflowConfig
-from agent.market_context import build_market_context, finite_number
+from agent.market_context import build_market_context
 from agent.production import ProductionApi, validate_manual_bot
 from agent.proposals import (
     APPROVAL_TIMEOUT_SECONDS,
@@ -32,8 +32,6 @@ def decision_proposal(
     decision: ExitDecision,
     captured_at: float,
     now: float,
-    *,
-    current_price: float | None = None,
 ) -> ExitProposal | None:
     validate_manual_bot(bot)
     before = exit_parameters(bot)
@@ -49,17 +47,6 @@ def decision_proposal(
         return None
     if any(round(value, 2) != value for value in after.model_dump().values()):
         raise ValueError("AI parameters must have at most two decimal places")
-    armed = bot.deal.trailing_stop_loss_price != 0
-    price = bot.deal.current_price if current_price is None else current_price
-    losing = (
-        price > bot.deal.opening_price
-        if bot.position == "short"
-        else price < bot.deal.opening_price
-    )
-    if (armed or losing) and after.stop_loss > before.stop_loss:
-        raise ValueError("The proposal widens protection on an armed or losing bot")
-    if armed and after.trailing_deviation > before.trailing_deviation:
-        raise ValueError("The proposal loosens an armed trail")
     return ExitProposal(
         bot_id=bot.id,
         symbol=bot.pair,
@@ -92,10 +79,12 @@ async def prepare_assessments(
         evidence: dict = {"symbol": bot.pair}
         try:
             # Refresh each symbol close to its assessment; never reuse stale data.
-            market = await asyncio.to_thread(api.market_snapshot, bot.pair)
-            markets[bot.pair] = market
+            market = markets.get(bot.pair)
+            if market is None or time() - market.captured_at > 30:
+                market = await asyncio.to_thread(api.market_snapshot, bot.pair)
+                markets[bot.pair] = market
             benchmark = markets.get("XBTUSDTM")
-            if benchmark is None or time() - benchmark.captured_at > 180:
+            if benchmark is None or time() - benchmark.captured_at > 30:
                 try:
                     benchmark = await asyncio.to_thread(api.market_snapshot, "XBTUSDTM")
                     markets["XBTUSDTM"] = benchmark
@@ -175,7 +164,6 @@ async def submit_decision(
         decision,
         evidence["captured_at"],
         time(),
-        current_price=finite_number(evidence["contract"]["lastTradePrice"]),
     )
     if proposal is None or not store.should_notify(proposal, time()):
         return {"status": "recorded", "action": "UPDATE", "proposal": None}

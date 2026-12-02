@@ -1,6 +1,7 @@
 """Production reads and the terminal's Update deal flow through BinbotApi."""
 
 import logging
+from copy import deepcopy
 from collections.abc import Iterator
 from contextlib import contextmanager
 from time import time
@@ -71,8 +72,15 @@ class ProductionApi:
             service_email=config.service_email,
             service_password=config.service_password,
         )
+        self._context_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        # Reuse context briefly across bots. Never cache bot or live position reads.
+        cacheable = path.startswith(("/charts/", "/symbol/")) or path == "/signals"
+        key = (path, tuple(sorted((params or {}).items())))
+        cached = self._context_cache.get(key) if cacheable else None
+        if cached is not None and time() - cached[0] < 30:
+            return deepcopy(cached[1])
         with production_errors("read"):
             payload = self.client.request(
                 url=f"{self.config.api_base_url}{path}",
@@ -81,6 +89,14 @@ class ProductionApi:
             )
         if not isinstance(payload, dict) or payload.get("error"):
             raise ProductionApiError("Production API rejected the request")
+        if cacheable:
+            now = time()
+            self._context_cache = {
+                key: entry
+                for key, entry in self._context_cache.items()
+                if now - entry[0] < 30
+            }
+            self._context_cache[key] = (now, deepcopy(payload))
         return payload
 
     def get_bot(self, bot_id: UUID) -> BotModel:

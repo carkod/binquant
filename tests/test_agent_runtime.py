@@ -127,6 +127,8 @@ def mock_production(api, now, bot):
             return cvd_payload(now, symbol=False)
         if "/position/" in path:
             return {"data": {"current_qty": 2, "symbol": bot.pair}}
+        if path in {"/signals", "/charts/gainers-losers-series"}:
+            return {"data": []}
         return {"data": {"source": "production"}}
 
     api.get = Mock(side_effect=get)
@@ -202,7 +204,8 @@ def test_production_context_includes_live_position_risk_and_all_available_flow(
         "exchange_position",
         "market_cvd",
         "symbol_metadata",
-        "btc",
+        "btc_risk",
+        "derivatives",
         "liquidity",
         "breadth",
     } <= evidence.keys()
@@ -297,16 +300,88 @@ def test_response_schema_matches_the_decision_model():
     assert published == ExitDecision.model_json_schema()
 
 
-def test_armed_protection_cannot_be_loosened_by_ai(bot):
+@pytest.mark.parametrize(
+    "position,current_price,armed_stop",
+    [("long", 90, 0), ("short", 110, 0), ("long", 110, 105), ("short", 90, 95)],
+)
+@pytest.mark.parametrize(
+    "field,new_value",
+    [("stop_loss", 4), ("trailing_profit", 5), ("trailing_deviation", 3)],
+)
+def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
+    bot, position, current_price, armed_stop, field, new_value
+):
+    bot.position = position
+    bot.deal.current_price = current_price
+    bot.deal.trailing_stop_loss_price = armed_stop
+    parameters = {"stop_loss": 3, "trailing_profit": 4, "trailing_deviation": 2}
+    parameters[field] = new_value
     decision = ExitDecision(
         action="UPDATE",
-        parameters=ExitParameters(stop_loss=4, trailing_profit=4, trailing_deviation=2),
+        parameters=ExitParameters(**parameters),
+        methods=["ATR", "confirmed swings", "CVD"],
+        timeframes=["5m", "15m", "1h"],
+        reason="Expanding completed candle ranges and favorable flow support more room around the confirmed swing; increased giveback requires approval.",
+    )
+    proposal = decision_proposal(bot, decision, time(), time())
+    assert proposal is not None
+    assert proposal.changes == {field: new_value}
+    assert proposal.after == decision.parameters
+    assert bot.stop_loss == 3
+    assert bot.trailing_profit == 4
+    assert bot.trailing_deviation == 2
+
+
+@pytest.mark.asyncio
+async def test_widening_only_sends_an_exact_proposal_without_applying_it(
+    config, bot, store
+):
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    api.get_bot.return_value = bot
+    now = time()
+    api.market_snapshot.return_value = market_snapshot(now)
+    mock_production(api, now, bot)
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(stop_loss=4, trailing_profit=6, trailing_deviation=3),
+        methods=["ATR", "confirmed swings", "CVD"],
+        timeframes=["5m", "15m", "1h"],
+        reason="Fresh completed swings and supporting pressure justify more room, with increased risk and armed-trail giveback subject to approval.",
+    )
+    transport = Mock(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=42))
+    )
+    _, submitted = await cycle(config, api, store, transport, decision)
+    assert submitted[0]["proposal"]
+    assert (
+        store.previous_decision(bot.id)["parameters"]
+        == decision.parameters.model_dump()
+    )
+    transport.send_message.assert_awaited_once()
+    api.apply.assert_not_called()
+
+
+def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(bot):
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(stop_loss=4, trailing_profit=6, trailing_deviation=3),
         methods=["ATR"],
         timeframes=["15m"],
-        reason="Test",
+        reason="Wider swings",
     )
-    with pytest.raises(ValueError, match="widens protection"):
-        decision_proposal(bot, decision, time(), time())
+    now = time()
+    with pytest.raises(ValueError, match="too old"):
+        decision_proposal(bot, decision, now - 181, now)
+    invalid = decision.model_copy(
+        update={
+            "parameters": ExitParameters(
+                stop_loss=4, trailing_profit=3, trailing_deviation=3
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="below trailing profit"):
+        decision_proposal(bot, invalid, now, now)
 
 
 def test_missing_production_endpoint_gives_deployment_instructions(config, monkeypatch):
@@ -362,6 +437,38 @@ def test_starting_a_running_job_is_idempotent(monkeypatch):
     launch = Mock()
     monkeypatch.setattr(service.subprocess, "run", launch)
     assert service.start_service()["running"] is True
+    launch.assert_not_called()
+
+
+def test_legacy_job_is_identified_without_claiming_the_new_listener_is_running(
+    monkeypatch,
+):
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(
+        service.subprocess,
+        "run",
+        Mock(
+            return_value=SimpleNamespace(
+                returncode=0,
+                stdout="state = running\n pid = 123\n working directory = /old/binbot\n ai_workflow.main\n",
+            )
+        ),
+    )
+    status = service.service_status()
+    assert status["conflicting_service"] is True
+    assert status["conflicting_pid"] == 123
+    assert status["running"] is False
+
+
+def test_start_refuses_another_checkout_without_stopping_its_job(monkeypatch):
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(
+        service, "service_status", Mock(return_value={"conflicting_service": True})
+    )
+    launch = Mock()
+    monkeypatch.setattr(service.subprocess, "run", launch)
+    with pytest.raises(RuntimeError, match="legacy worker"):
+        service.start_service()
     launch.assert_not_called()
 
 

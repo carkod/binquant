@@ -92,6 +92,10 @@ not stop the listener. The Mac must stay awake, logged in and connected. The
 job reads env files, not the initiating shell's overrides. Put overrides in
 `agent/.env` or use `listen`. Only one local receiver runs at a time
 (`listener.lock`). The listener does not assess bots; nothing runs on a schedule.
+After a move, `status` identifies a launchd label still pointing to the old
+checkout as `conflicting_service`, rather than reporting it as the new listener.
+Starting refuses that conflict. Inspect the old process and explicitly stop it
+before starting the Binquant listener; the dry run never restarts or stops jobs.
 
 To send a manual proposal without an assessment:
 
@@ -124,12 +128,49 @@ Optional missing context is disclosed. The current order book and tape are
 point-in-time samples. Position notional uses actual exchange contracts and the
 contract multiplier; leverage is not applied to PnL or stop-loss risk.
 
+Additional evidence is wired to existing production sources, with no new table
+or exchange feed:
+
+- Confirmed swing wick prices/timestamps and nearby support/resistance are
+  calculated from the same completed candles as the other indicators.
+- BTC risk beta uses published `pybinbot.latest_beta` on aligned hourly closes,
+  with at least 144 contiguous returns (six days) and up to 168 (seven days).
+  The current endpoint supplies 168 closes, yielding 167 returns. Missing,
+  gapped, stale or flat history remains unknown. BTC context and relative-strength
+  returns are included as decision drivers only when absolute beta >= 0.5 and
+  absolute correlation >= 0.6; inverse relationships retain their sign.
+- Market leadership reads `/charts/fastest_movers` and the last 48 stored
+  `/charts/gainers-losers-series` snapshots, retaining original observation times.
+- Derivatives reuse `indicators.derivatives_positioning` from up to 20 recent
+  production `/signals` rows for the symbol. The underlying feed observation
+  must be no older than 15 minutes. A recent signal does not refresh an old
+  observation. Missing fresh evidence is explicitly unavailable; live contract
+  funding, open interest and basis remain available separately. Sampled Binance
+  liquidations cannot establish that no liquidations occurred. Contradictory
+  payloads with the same observation timestamp are withheld.
+
+Moving the local tool into this repository does not give it access to production
+Binquant's in-memory caches. Signal-based derivatives coverage is opportunistic:
+symbols without recent signals will lack those optional features. It does not
+continuously publish new observations. Sources retain independent timestamps and
+are not transactionally synchronized; calculations must account for that timing.
+
+Identical context GETs are reused for at most 30 seconds, and bots sharing a
+symbol share a fresh market snapshot during preparation. BTC is fetched once
+within that freshness window. Cache hits retain source timestamps. Bot and live
+position reads, writes, errors and approval checks are never cached.
+
 `prompt.md` lets the agent choose ATR, Bollinger bands, structure, flow or
 combinations for each asset/regime. Range-derived formulas are only a baseline.
 The previous decision is supplied so the agent can explain meaningful changes.
 A significant change of at least 0.25 points is required. New proposals require
-a snapshot no older than three minutes. A proposal cannot widen the stop on an
-armed or losing bot, or loosen an armed trail. A rejected or missing decision
+a snapshot no older than three minutes. Proposals may tighten or widen any of
+the three exit parameters, including for losing bots or armed trails. Widening
+requires the agent to explain fresh supporting structure, volatility, candle
+swings, flow and liquidity, plus the added loss/giveback and any armed-trail
+reset or delayed activation. A larger percentage alone does not establish an
+appropriate stop. Human approval decides whether to accept the exact proposal;
+numeric validity, freshness and approval checks still apply. A rejected or missing decision
 keeps the existing parameters. The agent never calls a trading endpoint; only an
 authorized Telegram Approve callback can change a bot.
 

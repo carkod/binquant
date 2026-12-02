@@ -337,6 +337,14 @@ def test_rejected_update_deal_is_reported_as_a_failure(config, bot, proposal):
         api.apply(proposal)
 
 
+def test_rejected_edit_does_not_activate_or_claim_success(config, bot, proposal):
+    api = production(config, [bot])
+    api.client.edit_bot.return_value = BotResponse(message="Edit rejected", error=1)
+    with pytest.raises(ProductionApiError, match="rejected the bot edit"):
+        api.apply(proposal)
+    api.client.activate_bot.assert_not_called()
+
+
 def test_changed_bot_parameters_require_a_new_proposal(config, bot, proposal):
     api = production(config, [bot.model_copy(update={"stop_loss": 2})])
     with pytest.raises(ValueError, match="parameters changed"):

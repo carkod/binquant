@@ -57,12 +57,27 @@ placement: above a prior swing high for shorts, below a prior swing low for
 longs, with an asset-appropriate volatility buffer so normal countertrend
 bounces have room. Assess those swings against the broader trend rather than
 automatically tightening to the latest micro swing. The prompt defines price-to-
-percentage conversion, required evidence and existing-protection constraints.
+percentage conversion, required evidence and effects on existing protection.
+Both tightening and widening stop_loss, trailing_profit and trailing_deviation
+are permitted, including for losing bots and already armed trails, when fresh
+structure, volatility, candle swings, buying/selling pressure and liquidity
+support the change. Explain why more room is justified, the added loss/giveback
+and any armed-trail reset or delayed activation. Human approval decides whether
+to accept that tradeoff; widening is never applied automatically.
 After substantial gains (for example a 6-8% favorable price move), consider
 tightening trailing profit and deviation together to preserve profit. Prefer
 more aggressive tightening in high/rising volatility and moderate tightening
-in low volatility, bounded by actual candle swings and existing armed protection.
+in low volatility, guided by actual candle swings and existing armed protection.
+This is a preference, not a blanket ban on evidence-backed widening.
 Missing or stale core data keeps existing parameters.
+
+Check the independent `btc_risk`, `leadership` and `derivatives` evidence blocks
+alongside confirmed swing prices/timestamps in the candles. Use BTC as an exit
+driver only when `btc_risk.consider_btc` is true; account for inverse beta.
+Derivatives reuse existing production signal payloads, with their original feed
+timestamps, and live contract data. Missing fresh signal evidence is unavailable,
+not permission to fetch another local feed or assume zero liquidations. These
+sources have independent observation times; disclose material inconsistencies.
 
 Only an authorized Telegram Approve callback permits an update, for the exact
 persisted proposal. Do not directly apply a recommendation from this chat. Deny,

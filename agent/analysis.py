@@ -192,6 +192,21 @@ def structure(bars: list[list[float]], position: str) -> dict:
         "higher_high": higher_high,
         "fractal_highs": len(high_idx),
         "fractal_lows": len(low_idx),
+        "confirmed_highs": [
+            {"open_time": window[i][0], "price": window[i][2]} for i in high_idx[-8:]
+        ],
+        "confirmed_lows": [
+            {"open_time": window[i][0], "price": window[i][3]} for i in low_idx[-8:]
+        ],
+        "support": max(
+            (window[i][3] for i in low_idx if window[i][3] <= window[-1][4]),
+            default=None,
+        ),
+        "resistance": min(
+            (window[i][2] for i in high_idx if window[i][2] >= window[-1][4]),
+            default=None,
+        ),
+        "confirmation_bars": FRACTAL_WING,
     }
 
 

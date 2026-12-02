@@ -24,10 +24,19 @@ def service_status() -> dict:
         timeout=10,
     )
     pid = re.search(r"\bpid = (\d+)", result.stdout)
+    directory = re.search(r"^\s*working directory = (.+)$", result.stdout, re.MULTILINE)
+    current_checkout = (
+        directory is not None
+        and directory.group(1).strip() == str(AGENT_DIR.parent)
+        and re.search(r"^\s*agent\.main\s*$", result.stdout, re.MULTILINE) is not None
+    )
+    conflict = result.returncode == 0 and not current_checkout
     return {
         "installed": result.returncode == 0,
-        "running": "state = running" in result.stdout,
-        "pid": int(pid.group(1)) if pid else None,
+        "running": "state = running" in result.stdout and current_checkout,
+        "pid": int(pid.group(1)) if pid and current_checkout else None,
+        "conflicting_service": conflict,
+        "conflicting_pid": int(pid.group(1)) if pid and conflict else None,
         "log": str(LOG),
     }
 
@@ -36,6 +45,11 @@ def start_service() -> dict:
     if sys.platform != "darwin":
         raise RuntimeError("Use 'listen' in the foreground on this platform")
     status = service_status()
+    if status.get("conflicting_service"):
+        raise RuntimeError(
+            "The exit-params launchd label belongs to another checkout or the legacy worker. "
+            "Inspect it and explicitly stop it before starting the Binquant listener."
+        )
     if status["running"]:
         return status
     if status["installed"]:

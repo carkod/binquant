@@ -1,5 +1,6 @@
 """Compact, timestamped evidence calculated exclusively from production reads."""
 
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite, log
 from statistics import median
@@ -15,6 +16,11 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_
 )
 
 from agent.analysis import recommend, structure
+from agent.context_features import (
+    btc_relationship,
+    derivatives_context,
+    leadership_context,
+)
 from agent.production import ProductionApi
 from pybinbot import FuturesMarketSnapshot
 
@@ -272,6 +278,8 @@ def build_market_context(
     for minutes in (5, 15, 60, 1440):
         try:
             source = market.sources[f"candles_{minutes}"]
+            if source.error or not -10 <= now - source.observed_at <= 180:
+                raise ValueError("Candle source is stale or unavailable")
             candles[str(minutes)] = candle_context(
                 source.data, minutes, now, bot.position
             )
@@ -288,7 +296,11 @@ def build_market_context(
         blockers.append("Recent, sufficiently complete 15m candles are required")
     else:
         evidence["baseline_parameters"] = recommend(primary["range_median_6h_pct"])
-    if benchmark is not None:
+    relationship = btc_relationship(market, benchmark, now)
+    evidence["btc_risk"] = relationship
+    if relationship["status"] == "unavailable":
+        warnings.append(f"BTC risk unavailable: {relationship.get('reason')}")
+    if benchmark is not None and relationship["consider_btc"]:
         try:
             evidence["btc"] = candle_context(
                 benchmark.sources["candles_15"].data, 15, now, bot.position
@@ -312,12 +324,53 @@ def build_market_context(
         except Exception as error:
             evidence[name] = None
             warnings.append(f"{name} unavailable: {type(error).__name__}")
+    try:
+        fastest = api.get("/charts/fastest_movers", {"limit": 10})["data"]
+        history = api.get("/charts/gainers-losers-series", {"limit": 48})["data"]
+        evidence["leadership"] = leadership_context(bot.pair, fastest, history, now)
+        if evidence["leadership"]["stale"]:
+            warnings.append("Market leadership snapshot is stale")
+    except Exception as error:
+        evidence["leadership"] = None
+        warnings.append(f"Market leadership unavailable: {type(error).__name__}")
+    try:
+        signals = api.get(
+            "/signals",
+            {
+                "symbol": bot.pair,
+                "limit": 20,
+                "include_payload": "true",
+                "since": (
+                    datetime.fromtimestamp(int(now) // 30 * 30, UTC)
+                    - timedelta(minutes=15)
+                ).isoformat(),
+            },
+        )["data"]
+        if not isinstance(signals, list):
+            raise ValueError("Invalid production signals payload")
+    except Exception as error:
+        signals = []
+        warnings.append(f"Stored positioning unavailable: {type(error).__name__}")
+    try:
+        evidence["derivatives"] = derivatives_context(
+            market.sources["contract"].data, signals, bot.pair, now
+        )
+        warnings.extend(evidence["derivatives"]["missing"])
+    except KeyError, TypeError, ValueError:
+        evidence["derivatives"] = None
+        warnings.append("Derivatives context unavailable")
     flow = evidence.get("symbol_cvd")
     if not flow or flow["stale"] or flow["windows"]["60"]["coverage"] < 0.8:
         blockers.append(
             "Fresh symbol CVD with at least 80% one-hour coverage is required"
         )
     try:
+        if not all(
+            not market.sources[name].error
+            and -10 <= now - market.sources[name].observed_at <= 180
+            for name in ("contract", "book", "trades")
+        ):
+            raise ValueError("Core market source is stale or unavailable")
         contract = market.sources["contract"].data
         multiplier = finite_number(contract["multiplier"])
         if multiplier <= 0 or contract.get("symbol") != bot.pair:
@@ -329,6 +382,7 @@ def build_market_context(
         direction = -1 if bot.position == Position.short else 1
         position = GetPositionDetailsResp.model_validate(evidence["exchange_position"])
         if position.current_qty is None or position.current_qty == 0:
+            blockers.append("No live exchange position is open for this bot")
             raise ValueError("No live exchange position")
         if (position.current_qty < 0) != (bot.position == Position.short):
             raise ValueError("Exchange position direction disagrees with the bot")
