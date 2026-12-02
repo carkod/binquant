@@ -77,6 +77,7 @@ class KlinesProvider:
         self.market_breadth_data: MarketBreadthSeries | None = None
         self.gainers_losers_series: list[GainersLosersSnapshot] = []
         self.fastest_movers: FastestMoversSnapshot | None = None
+        self.previous_fastest_movers: FastestMoversSnapshot | None = None
         self.liquidation_store = liquidation_store or LiquidationStateStore()
         self.kucoin_futures_api = KucoinFutures(
             key=self.config.kucoin_key,
@@ -142,6 +143,7 @@ class KlinesProvider:
         )
         self._last_calibration_bucket: int | None = None
         self._last_market_tape_bucket: int | None = None
+        self._last_fastest_movers_bucket: int | None = None
         self._completed_hourly_history_cache: dict[
             tuple[MarketType, str], tuple[int, list[list]]
         ] = {}
@@ -377,8 +379,31 @@ class KlinesProvider:
                 "Gainers/losers series refresh failed; retaining the previous series."
             )
 
+    async def _refresh_fastest_movers_for_bucket(self, current_time: datetime) -> None:
+        """Share one five-minute ranking refresh across all symbol evaluations."""
+        bucket = int(current_time.timestamp() // (5 * 60))
+        if bucket == self._last_fastest_movers_bucket:
+            return
+        self._last_fastest_movers_bucket = bucket
         try:
-            self.fastest_movers = await self.binbot_api.get_fastest_movers(limit=10)
+            snapshot = await self.binbot_api.get_fastest_movers(limit=10)
+            if (
+                snapshot is None
+                or snapshot.recorded_at is None
+                or snapshot.comparison_at is None
+                or snapshot.source != "kucoin_futures"
+                or snapshot.recorded_at.timestamp() > current_time.timestamp()
+                or not 50 * 60
+                <= (snapshot.recorded_at - snapshot.comparison_at).total_seconds()
+                <= 70 * 60
+            ):
+                return
+            previous = self.fastest_movers
+            if previous is not None and previous.recorded_at is not None:
+                if snapshot.recorded_at <= previous.recorded_at:
+                    return
+                self.previous_fastest_movers = previous
+            self.fastest_movers = snapshot
         except Exception:
             logging.exception(
                 "Fastest movers refresh failed; retaining the previous snapshot."
@@ -388,6 +413,7 @@ class KlinesProvider:
         """Load initial BTC benchmark candles and market data."""
         # Load market-level data
         await self._refresh_market_tape()
+        await self._refresh_fastest_movers_for_bucket(datetime.now())
         self._last_market_tape_bucket = int(
             datetime.now().timestamp() * 1000 // self.candlestick_interval.get_ms()
         )
@@ -407,6 +433,7 @@ class KlinesProvider:
         """
         current_time = datetime.now()
         await self._refresh_market_tape_for_bucket(current_time)
+        await self._refresh_fastest_movers_for_bucket(current_time)
 
         # Recalibrate per-symbol futures_leverage on each 15m boundary, but
         # only once per bucket so multiple kline payloads in the same minute
@@ -454,6 +481,7 @@ class KlinesProvider:
             market_breadth_data=self.market_breadth_data,
             gainers_losers_series=self.gainers_losers_series,
             fastest_movers=self.fastest_movers,
+            previous_fastest_movers=self.previous_fastest_movers,
             ac_api=self.ac_api,
             exchange=self.exchange,
             candlestick_interval=self.candlestick_interval,

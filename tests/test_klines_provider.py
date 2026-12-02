@@ -301,6 +301,8 @@ def make_market_tape_refresh_provider() -> Any:
     provider.market_breadth_data = make_market_breadth_series(0.1, 0.09)
     provider.gainers_losers_series = []
     provider.fastest_movers = None
+    provider.previous_fastest_movers = None
+    provider._last_fastest_movers_bucket = None
     provider._last_market_tape_bucket = None
     provider.candlestick_interval = KucoinKlineIntervals.FIFTEEN_MINUTES
     return provider
@@ -343,15 +345,6 @@ async def test_refresh_market_tape_once_per_15m_bucket():
     provider.binbot_api.get_market_breadth.return_value = refreshed
     snapshots = [make_gainers_losers_snapshot("BTRUSDTM", 181.88)]
     provider.binbot_api.get_gainers_losers_series.return_value = snapshots
-    falling = FastestMoversSnapshot(
-        source="kucoin_futures",
-        recorded_at=datetime(2026, 7, 4, 12, 0, tzinfo=UTC),
-        comparison_at=datetime(2026, 7, 4, 11, 0, tzinfo=UTC),
-        gainers=[],
-        losers=[],
-    )
-    provider.binbot_api.get_fastest_movers.return_value = falling
-
     await provider._refresh_market_tape_for_bucket(datetime(2026, 7, 4, 12, 15, 1))
     await provider._refresh_market_tape_for_bucket(datetime(2026, 7, 4, 12, 29, 59))
 
@@ -359,8 +352,6 @@ async def test_refresh_market_tape_once_per_15m_bucket():
     provider.binbot_api.get_gainers_losers_series.assert_awaited_once()
     assert provider.market_breadth_data == refreshed
     assert provider.gainers_losers_series == snapshots
-    provider.binbot_api.get_fastest_movers.assert_awaited_once_with(limit=10)
-    assert provider.fastest_movers is falling
 
 
 @pytest.mark.asyncio
@@ -378,8 +369,72 @@ async def test_refresh_market_tape_again_on_next_15m_bucket():
 
     assert provider.binbot_api.get_market_breadth.await_count == 2
     assert provider.binbot_api.get_gainers_losers_series.await_count == 2
-    assert provider.binbot_api.get_fastest_movers.await_count == 2
     assert provider.market_breadth_data == second_refresh
+
+
+def make_fastest_snapshot(at: datetime) -> FastestMoversSnapshot:
+    from datetime import timedelta
+
+    return FastestMoversSnapshot(
+        source="kucoin_futures",
+        recorded_at=at,
+        comparison_at=at - timedelta(hours=1),
+        gainers=[],
+        losers=[],
+    )
+
+
+@pytest.mark.asyncio
+async def test_fastest_rankings_refresh_once_per_five_minutes_across_symbols():
+    provider = make_market_tape_refresh_provider()
+    first = make_fastest_snapshot(datetime(2026, 11, 30, 12, tzinfo=UTC))
+    provider.binbot_api.get_fastest_movers.return_value = first
+
+    await provider._refresh_fastest_movers_for_bucket(
+        datetime(2026, 11, 30, 12, 0, 1, tzinfo=UTC)
+    )
+    await provider._refresh_fastest_movers_for_bucket(
+        datetime(2026, 11, 30, 12, 4, 59, tzinfo=UTC)
+    )
+    provider.binbot_api.get_fastest_movers.assert_awaited_once_with(limit=10)
+    assert provider.fastest_movers is first
+    assert provider.previous_fastest_movers is None
+
+    await provider._refresh_fastest_movers_for_bucket(
+        datetime(2026, 11, 30, 12, 5, tzinfo=UTC)
+    )
+    assert provider.binbot_api.get_fastest_movers.await_count == 2
+    assert provider.previous_fastest_movers is None
+
+
+@pytest.mark.asyncio
+async def test_previous_ranking_is_preserved_until_a_newer_snapshot_arrives():
+    provider = make_market_tape_refresh_provider()
+    first = make_fastest_snapshot(datetime(2026, 11, 30, 12, tzinfo=UTC))
+    second = make_fastest_snapshot(datetime(2026, 11, 30, 12, 15, tzinfo=UTC))
+    provider.binbot_api.get_fastest_movers.side_effect = [first, second, second, first]
+    for minute in (0, 15, 20, 25):
+        await provider._refresh_fastest_movers_for_bucket(
+            datetime(2026, 11, 30, 12, minute, tzinfo=UTC)
+        )
+    assert provider.fastest_movers is second
+    assert provider.previous_fastest_movers is first
+
+
+@pytest.mark.asyncio
+async def test_future_or_incomplete_rankings_do_not_replace_valid_membership():
+    provider = make_market_tape_refresh_provider()
+    first = make_fastest_snapshot(datetime(2026, 11, 30, 12, tzinfo=UTC))
+    future = make_fastest_snapshot(datetime(2026, 11, 30, 13, tzinfo=UTC))
+    incomplete = make_fastest_snapshot(datetime(2026, 11, 30, 12, 15, tzinfo=UTC))
+    incomplete.comparison_at = None
+    provider.binbot_api.get_fastest_movers.side_effect = [first, future, incomplete]
+    for minute in (0, 15, 20):
+        await provider._refresh_fastest_movers_for_bucket(
+            datetime(2026, 11, 30, 12, minute, tzinfo=UTC)
+        )
+    assert provider.fastest_movers is first
+    assert provider.previous_fastest_movers is None
 
 
 @pytest.mark.asyncio
@@ -420,6 +475,10 @@ async def test_falling_ranking_refresh_failure_retains_previous_snapshot_and_oth
     provider.binbot_api.get_gainers_losers_series.return_value = updated
 
     await provider._refresh_market_tape_for_bucket(datetime(2026, 7, 4, 12, 15))
+
+    await provider._refresh_fastest_movers_for_bucket(
+        datetime(2026, 7, 4, 12, 15, tzinfo=UTC)
+    )
 
     assert provider.fastest_movers is previous
     assert provider.gainers_losers_series == updated
