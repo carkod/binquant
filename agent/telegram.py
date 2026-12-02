@@ -1,0 +1,247 @@
+"""Telegram parameter proposals, with approval tied to a persisted message."""
+
+from asyncio import sleep, to_thread
+from html import escape
+import logging
+import re
+from time import time
+from uuid import UUID
+
+from telegram import (
+    Bot,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Update,
+)
+from telegram.constants import ParseMode
+from telegram.error import BadRequest, TelegramError
+from telegram.ext import ContextTypes
+
+from agent.config import WorkflowConfig
+from agent.production import ProductionApi
+from agent.proposals import (
+    APPROVAL_TIMEOUT_SECONDS,
+    ExitProposal,
+    ProposalStore,
+)
+
+
+CALLBACK_PATTERN = r"^exit:([a-f0-9]{32}):(approve|deny)$"
+logger = logging.getLogger(__name__)
+
+
+async def log_telegram_error(
+    _update: object, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    # Exception messages from HTTP clients can contain the bot token in a URL.
+    logger.error("Telegram approval handler failed (%s)", type(context.error).__name__)
+
+
+async def send_proposal(
+    bot: Bot,
+    config: WorkflowConfig,
+    store: ProposalStore,
+    api: ProductionApi,
+    proposal: ExitProposal,
+) -> ExitProposal:
+    if proposal.expires_at <= time():
+        raise ValueError("The proposal has expired")
+    if store.awaiting_response(proposal.bot_id, time()):
+        raise ValueError("This bot already has an update awaiting a response")
+    link = f"{config.terminal_url}/bots/futures/new/{proposal.symbol}"
+    lines = [
+        f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
+        "",
+    ]
+    lines.extend(
+        f"<b>{key}</b>: {str(getattr(proposal.before, key)).removesuffix('.0')} → "
+        f"<b>{str(value).removesuffix('.0')}</b>"
+        for key, value in proposal.changes.items()
+    )
+    buttons = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Approve",
+                    callback_data=f"exit:{proposal.id}:approve",
+                    style="success",
+                ),
+                InlineKeyboardButton(
+                    "❌ Deny", callback_data=f"exit:{proposal.id}:deny", style="danger"
+                ),
+            ]
+        ]
+    )
+    store.create(proposal, config.chat_id)
+    try:
+        message = await bot.send_message(
+            chat_id=config.chat_id,
+            text="\n".join(lines),
+            parse_mode=ParseMode.HTML,
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+            reply_markup=buttons,
+        )
+    except TelegramError as error:
+        store.finish(proposal.id, applied=False, error=type(error).__name__)
+        await to_thread(
+            api.log,
+            proposal.bot_id,
+            f"Telegram proposal {proposal.id} could not be delivered "
+            f"({type(error).__name__}); nothing will be applied",
+        )
+        raise RuntimeError(
+            f"Telegram delivery failed ({type(error).__name__})"
+        ) from None
+    delivered = proposal.model_copy(
+        update={"expires_at": time() + APPROVAL_TIMEOUT_SECONDS}
+    )
+    store.attach_message(delivered, message.message_id)
+    await to_thread(
+        api.log,
+        proposal.bot_id,
+        f"Telegram proposal {proposal.id} sent for approval: {proposal.changes}, "
+        f"from {proposal.before.model_dump()}; expires in "
+        f"{APPROVAL_TIMEOUT_SECONDS // 60} minutes",
+    )
+    return delivered
+
+
+async def cleanup_proposals(
+    bot: Bot, store: ProposalStore, api: ProductionApi, now: float
+) -> None:
+    # Expire atomically before touching Telegram so late clicks cannot race cleanup.
+    for message in store.completed_messages(now):
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=message.chat_id,
+                message_id=message.message_id,
+                reply_markup=None,
+            )
+        except BadRequest as error:
+            if not (
+                "message is not modified" in str(error).lower()
+                or "message to edit not found" in str(error).lower()
+            ):
+                logger.warning(
+                    "Proposal button cleanup rejected: %s", message.proposal_id
+                )
+                continue
+        except TelegramError as error:
+            logger.warning(
+                "Proposal button cleanup failed: %s (%s)",
+                message.proposal_id,
+                type(error).__name__,
+            )
+            continue
+        store.mark_buttons_removed(message.proposal_id)
+        if message.status in {"expired", "superseded"}:
+            reason = (
+                "expired without a response"
+                if message.status == "expired"
+                else "was superseded"
+            )
+            await to_thread(
+                api.log,
+                UUID(message.bot_id),
+                f"Telegram proposal {message.proposal_id} {reason}; nothing was applied",
+            )
+    store.prune_completed(now)
+
+
+async def maintain_proposals(
+    bot: Bot, store: ProposalStore, api: ProductionApi
+) -> None:
+    while True:
+        try:
+            await cleanup_proposals(bot, store, api, time())
+        except Exception as error:
+            logger.error("Proposal cleanup failed (%s)", type(error).__name__)
+        await sleep(1)
+
+
+class ApprovalHandler:
+    def __init__(
+        self, config: WorkflowConfig, store: ProposalStore, api: ProductionApi
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.api = api
+
+    async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if query is None:
+            return
+        if query.from_user.id != self.config.approver_id:
+            await query.answer(
+                "Only the configured approver can decide.", show_alert=True
+            )
+            return
+        message = query.message
+        if message is None or message.chat.id != self.config.chat_id:
+            await query.answer(
+                "This proposal does not belong to this chat.", show_alert=True
+            )
+            return
+        match = re.fullmatch(CALLBACK_PATTERN, query.data or "")
+        if match is None:
+            await query.answer("Unknown proposal.")
+            return
+        proposal_id, action = match.groups()
+        proposal = self.store.decide(
+            proposal_id,
+            approve=action == "approve",
+            chat_id=message.chat.id,
+            message_id=message.message_id,
+            user_id=query.from_user.id,
+            now=time(),
+        )
+        if proposal is None:
+            await query.answer(
+                "This proposal has expired or was already handled.", show_alert=True
+            )
+            return
+        await query.answer("Updating bot…" if action == "approve" else "Denied.")
+        await to_thread(
+            self.api.log,
+            proposal.bot_id,
+            f"Telegram proposal {proposal.id} "
+            f"{'approved' if action == 'approve' else 'denied'} by user "
+            f"{query.from_user.id}",
+        )
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            logger.warning("Could not remove proposal buttons: %s", proposal.id)
+        else:
+            self.store.mark_buttons_removed(proposal.id)
+        if action == "deny":
+            return
+        try:
+            await to_thread(self.api.apply, proposal)
+        except Exception as error:
+            # A timed-out write may have succeeded. Never retry approval writes.
+            self.store.finish(proposal.id, applied=False, error=type(error).__name__)
+            await to_thread(
+                self.api.log,
+                proposal.bot_id,
+                f"Update deal for proposal {proposal.id} failed or is unconfirmed "
+                f"({type(error).__name__}); inspect the bot before retrying",
+            )
+            logger.error(
+                "Proposal %s needs inspection (%s)", proposal.id, type(error).__name__
+            )
+            result = "Update could not be confirmed. Check the bot before trying again."
+        else:
+            self.store.finish(proposal.id, applied=True)
+            await to_thread(
+                self.api.log,
+                proposal.bot_id,
+                f"Update deal applied for proposal {proposal.id}: {proposal.changes}",
+            )
+            result = "Parameters updated."
+        await context.bot.send_message(
+            chat_id=self.config.chat_id,
+            text=result,
+            reply_to_message_id=message.message_id,
+        )
