@@ -1,0 +1,643 @@
+import json
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from pybinbot import FastestMoversSnapshot, GainersLosersSnapshot, MarketBreadthSeries
+from pydantic import ValidationError
+from telegram.error import TimedOut
+
+from agent.entry import worker
+from agent.entry.decisions import EntryDecision
+from agent.entry.rules import (
+    entry_breadth,
+    entry_eligibility_deadline,
+    entry_structure,
+    ranked_candidates,
+    trend_quality,
+)
+from agent.shared.context import build_market_context
+from agent.shared.store import WorkflowStore
+from agent.tests.test_agent import config as config
+from agent.tests.test_agent_runtime import market_snapshot, mock_production
+from tests.test_lower_high_pattern import make_lower_high_df
+
+NOW = datetime(2026, 12, 2, 12, tzinfo=UTC)
+STAMP = NOW.timestamp()
+SYMBOL = "SOLUSDTM"
+
+
+def snapshot(at=NOW, rising=(), falling=()):
+    def movers(symbols, direction):
+        return [
+            {
+                "symbol": symbol,
+                "price_change_1h_percent": direction * 4,
+                "price_change_3h_percent": direction * 5,
+                "price_change_percent": direction * 6,
+                "last_price": 100,
+                "turnover_24h": 100000,
+            }
+            for symbol in symbols
+        ]
+
+    return FastestMoversSnapshot.model_validate(
+        {
+            "source": "kucoin_futures",
+            "recorded_at": at,
+            "comparison_at": at - timedelta(hours=1),
+            "gainers": movers(rising, 1),
+            "losers": movers(falling, -1),
+        }
+    )
+
+
+def leader(at=NOW, gainers=(), losers=()):
+    return {
+        "source": "kucoin_futures",
+        "recorded_at": at.isoformat(),
+        "top_gainers": [{"symbol": s, "price_change_percent": 10} for s in gainers],
+        "top_losers": [{"symbol": s, "price_change_percent": -10} for s in losers],
+    }
+
+
+def breadth(up=20, down=30, at=NOW):
+    return {
+        "timestamp": [at.isoformat()],
+        "advancers": [up],
+        "decliners": [down],
+        "market_breadth": [(up - down) / (up + down) if up + down else 0],
+        "market_breadth_ma": [0],
+        "avg_gain": [1],
+        "avg_loss": [1],
+        "total_volume": [100],
+        "strength_index": [0],
+    }
+
+
+def trends(position="long"):
+    direction = 1 if position == "long" else -1
+    rows = [
+        [
+            i * 900000,
+            100 + i * direction,
+            101 + i * direction,
+            99 + i * direction,
+            100 + i * direction,
+            10,
+        ]
+        for i in range(13)
+    ]
+    context = {
+        "bars": 120,
+        "recent_coverage": 1,
+        "last_closed_at": STAMP,
+        "regime": {
+            "directional": "UP" if direction > 0 else "DOWN",
+            "oscillation_intensity": 0.1,
+        },
+        "recent_candles": rows,
+    }
+    return {"15": deepcopy(context), "60": deepcopy(context)}
+
+
+@pytest.mark.parametrize(
+    "up,down,side,position",
+    [(20, 30, "Falling", "short"), (30, 20, "Rising", "long"), (25, 25, None, None)],
+)
+def test_market_counts_select_falling_rising_or_hold(up, down, side, position):
+    result = entry_breadth(breadth(up, down), STAMP)
+    assert (result["side"], result["position"]) == (side, position)
+
+
+@pytest.mark.parametrize(
+    "invalid", ["stale", "future", "empty", "unaligned", "negative", "invalid_time"]
+)
+def test_breadth_requires_fresh_aligned_nonnegative_counts(invalid):
+    payload = breadth()
+    if invalid == "stale":
+        payload = breadth(at=NOW - timedelta(minutes=21))
+    elif invalid == "future":
+        payload = breadth(at=NOW + timedelta(seconds=1))
+    elif invalid == "empty":
+        payload = breadth(up=0, down=0)
+    elif invalid == "unaligned":
+        payload["decliners"] = []
+    elif invalid == "negative":
+        payload["advancers"] = [-1]
+    else:
+        payload["timestamp"] = ["invalid"]
+    with pytest.raises(ValueError):
+        entry_breadth(payload, STAMP)
+
+
+def test_newest_breadth_observation_controls_side_regardless_of_array_order():
+    payload = breadth(up=30, down=20, at=NOW - timedelta(minutes=15))
+    latest = breadth()
+    for key in payload:
+        payload[key] += latest[key]
+    assert entry_breadth(payload, STAMP)["side"] == "Falling"
+
+
+@pytest.mark.parametrize("position,side", [("long", "rising"), ("short", "falling")])
+def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
+    current = snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
+    previous = snapshot(NOW - timedelta(minutes=15), **{side: ("OTHERUSDTM",)})
+    counts = entry_breadth(breadth(30, 20) if position == "long" else breadth(), STAMP)
+    rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
+    assert rows[0]["blockers"] == ["Already in the previous top five"]
+    assert rows[1]["blockers"] == []
+    assert rows[1]["rank"] == 2
+    assert rows[1]["position"] == position
+    assert rows[1]["strategy"] == ("moonshot" if position == "long" else "skyfall")
+
+
+def test_down_market_uses_falling_even_with_more_rising_list_entries():
+    rows = ranked_candidates(
+        snapshot(rising=("A", "B", "C"), falling=(SYMBOL,)),
+        snapshot(NOW - timedelta(minutes=15)),
+        [leader()],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )
+    assert [row["symbol"] for row in rows] == [SYMBOL]
+    assert rows[0]["strategy"] == "skyfall"
+
+
+@pytest.mark.parametrize(
+    "change,eligible",
+    [
+        (None, False),
+        (2.99, False),
+        (3, False),
+        (3.01, True),
+        (-5, False),
+        (float("nan"), False),
+    ],
+)
+def test_three_hour_directional_change_must_strictly_exceed_three_percent(
+    change, eligible
+):
+    current = snapshot(falling=(SYMBOL,))
+    current.losers[0].price_change_3h_percent = -change if change is not None else None
+    rows = ranked_candidates(
+        current,
+        snapshot(NOW - timedelta(minutes=15)),
+        [leader()],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )
+    assert (not rows[0]["blockers"]) is eligible
+
+
+def test_latest_matching_leaderboard_excludes_established_symbols():
+    rows = ranked_candidates(
+        snapshot(falling=(SYMBOL,)),
+        snapshot(NOW - timedelta(minutes=15)),
+        [leader(losers=(SYMBOL,)), leader(NOW - timedelta(minutes=30))],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )
+    assert rows[0]["blockers"] == ["Already in the established 24h leaderboard"]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "warmup",
+        "gap",
+        "same",
+        "stale_current",
+        "missing_comparison",
+        "stale_leader",
+        "future_leader",
+        "source",
+    ],
+)
+def test_entry_requires_fresh_continuous_production_rankings(invalid):
+    current = snapshot(falling=(SYMBOL,))
+    previous = snapshot(NOW - timedelta(minutes=15))
+    history = [leader()]
+    if invalid == "warmup":
+        previous = None
+    elif invalid == "gap":
+        previous = snapshot(NOW - timedelta(minutes=46))
+    elif invalid == "same":
+        previous = current
+    elif invalid == "stale_current":
+        current = snapshot(NOW - timedelta(minutes=15), falling=(SYMBOL,))
+    elif invalid == "missing_comparison":
+        previous.comparison_at = None
+    elif invalid == "stale_leader":
+        history = [leader(NOW - timedelta(minutes=76))]
+    elif invalid == "future_leader":
+        history = [leader(NOW + timedelta(seconds=1))]
+    else:
+        current.source = "binance"
+    with pytest.raises(ValueError):
+        ranked_candidates(
+            current, previous, history, entry_breadth(breadth(), STAMP), STAMP
+        )
+
+
+def test_observed_rankings_preserve_previous_across_repeats_and_processes(tmp_path):
+    path = tmp_path / "entries.sqlite3"
+    old = snapshot(NOW - timedelta(minutes=15))
+    current = snapshot(falling=(SYMBOL,))
+    assert WorkflowStore(path).observe(old) is None
+    assert WorkflowStore(path).observe(current) == old
+    assert WorkflowStore(path).observe(current) == old
+    with pytest.raises(ValueError, match="backwards"):
+        WorkflowStore(path).observe(old)
+    with pytest.raises(ValueError, match="Conflicting"):
+        WorkflowStore(path).observe(snapshot(rising=(SYMBOL,)))
+
+
+@pytest.mark.parametrize("position", ["long", "short"])
+def test_orderly_directional_trend_is_preferred(position):
+    quality = trend_quality(trends(position), position, STAMP)
+    assert quality["blockers"] == []
+    assert quality["directional_efficiency_3h"] == 1
+    assert quality["largest_move_share_3h"] == pytest.approx(1 / 12)
+
+
+@pytest.mark.parametrize("position", ["long", "short"])
+def test_three_hour_trend_requires_consecutive_candles_even_with_good_overall_coverage(
+    position,
+):
+    candles = trends(position)
+    direction = 1 if position == "long" else -1
+    rows = [
+        [
+            i * 900_000,
+            100 + i * direction,
+            101 + i * direction,
+            99 + i * direction,
+            100 + i * direction,
+            10,
+        ]
+        for i in range(14)
+    ]
+    del rows[5]
+    candles["15"]["recent_candles"] = rows
+    candles["15"]["recent_coverage"] = 0.99
+    quality = trend_quality(candles, position, STAMP)
+    assert quality["blockers"] == [
+        "13 consecutive completed 15m candles are required for the three-hour trend"
+    ]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["chop", "vertical", "wide_wick", "opposing_hour", "stale_hour", "missing_hour"],
+)
+def test_entry_rejects_chop_vertical_moves_and_opposing_or_missing_macro_trend(invalid):
+    candles = trends()
+    if invalid == "chop":
+        for i, row in enumerate(candles["15"]["recent_candles"]):
+            row[4] = 100 + i % 2
+    elif invalid == "vertical":
+        candles["15"]["recent_candles"][-1][4] = 150
+    elif invalid == "wide_wick":
+        candles["15"]["recent_candles"][-1][2] = 150
+    elif invalid == "opposing_hour":
+        candles["60"]["regime"]["directional"] = "DOWN"
+    elif invalid == "stale_hour":
+        candles["60"]["last_closed_at"] -= 3721
+    else:
+        del candles["60"]
+    assert trend_quality(candles, "long", STAMP)["blockers"]
+
+
+@pytest.mark.parametrize("position", ["long", "short"])
+def test_entry_structure_reuses_confirmed_completed_moonshot_skyfall_patterns(
+    position, monkeypatch
+):
+    monkeypatch.setattr("shared.lower_high_pattern.time", lambda: STAMP)
+    frame = make_lower_high_df()
+    if position == "long":
+        frame["high"], frame["low"] = 200 - frame["low"], 200 - frame["high"]
+        frame["close"] = 200 - frame["close"]
+    raw: list[list] = [
+        [
+            (STAMP - (len(frame) - i) * 900) * 1000,
+            row.close,
+            row.high,
+            row.low,
+            row.close,
+            10,
+        ]
+        for i, row in enumerate(frame.itertuples())
+    ]
+    pattern = entry_structure(raw, position, STAMP)
+    assert pattern is not None
+    assert pattern["trend_slope_per_hour"] * (1 if position == "long" else -1) > 0
+    assert (
+        entry_structure([[row[0] + 86400000, *row[1:]] for row in raw], position, STAMP)
+        is None
+    )
+
+
+@pytest.fixture
+def prepared(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    evidence = {
+        "symbol": SYMBOL,
+        "captured_at": STAMP,
+        "source_times": dict.fromkeys(("contract", "book", "trades"), STAMP),
+        "symbol_cvd": {"updated_at": (NOW - timedelta(seconds=20)).isoformat()},
+        "liquidity": {"book": {"exchange_at": STAMP}, "tape": {"newest_at": STAMP}},
+        "candles": {"15": {"last_closed_at": STAMP}, "60": {"last_closed_at": STAMP}},
+        "blockers": [],
+        "entry_breadth": {"observed_at": STAMP},
+        "candidate": {
+            "symbol": SYMBOL,
+            "position": "long",
+            "strategy": "moonshot",
+            "side": "Rising",
+            "rank": 1,
+            "snapshot_recorded_at": STAMP,
+        },
+    }
+    evidence["eligible_until"] = entry_eligibility_deadline(evidence)
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    api = Mock()
+    api.active_futures_bots.return_value = []
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    return api, store, evidence
+
+
+def decision(action="ENTER", entry=100, invalidation=95):
+    return EntryDecision(
+        action=action,
+        entry_price=entry,
+        invalidation_price=invalidation,
+        methods=["structure", "CVD"],
+        timeframes=["15m", "1h"],
+        reason="Orderly higher low and sustained buying pressure.",
+    )
+
+
+@pytest.mark.asyncio
+async def test_entry_decision_records_prices_and_returns_manual_dashboard_link(
+    config, prepared
+):
+    api, store, _ = prepared
+    result = await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+    assert result["dashboard_url"] == f"{config.terminal_url}/bots/futures/new/{SYMBOL}"
+    assert result["action"] == "ENTER"
+    assert store.previous_decision(SYMBOL)["entry_price"] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source", ["cvd", "contract", "book", "trades", "book_exchange", "trade_execution"]
+)
+async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_fresh(
+    config, prepared, monkeypatch, source
+):
+    api, store, evidence = prepared
+    if source == "cvd":
+        evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=80)).isoformat()
+    elif source == "book_exchange":
+        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
+    elif source == "trade_execution":
+        evidence["liquidity"]["tape"]["newest_at"] = STAMP - 170
+    else:
+        evidence["source_times"][source] = STAMP - 170
+    evidence["eligible_until"] = entry_eligibility_deadline(evidence)
+    assert evidence["eligible_until"] == STAMP + 10
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    monkeypatch.setattr(worker, "time", lambda: STAMP + 11)
+    with pytest.raises(ValueError, match="blocked or stale"):
+        await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+    assert store.previous_decision(SYMBOL) is None
+
+
+@pytest.mark.asyncio
+async def test_entry_sources_must_remain_fresh_through_the_live_exposure_check(
+    config, prepared, monkeypatch
+):
+    api, store, _ = prepared
+    clock = [STAMP]
+    monkeypatch.setattr(worker, "time", lambda: clock[0])
+
+    def read_bots():
+        clock[0] = STAMP + 71
+        return []
+
+    api.active_futures_bots.side_effect = read_bots
+    with pytest.raises(ValueError, match="blocked or stale"):
+        await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+    assert store.previous_decision(SYMBOL) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "snapshot",
+        "ranking",
+        "breadth",
+        "blocker",
+        "existing_bot",
+        "invalidation",
+        "missing_deadline",
+    ],
+)
+async def test_decide_checks_freshness_exposure_and_direction_before_recommending(
+    config, prepared, invalid
+):
+    api, store, evidence = prepared
+    choice = decision()
+    if invalid == "snapshot":
+        evidence["captured_at"] -= 181
+    elif invalid == "ranking":
+        evidence["candidate"]["snapshot_recorded_at"] -= 900
+    elif invalid == "breadth":
+        evidence["entry_breadth"]["observed_at"] -= 1201
+    elif invalid == "blocker":
+        evidence["blockers"] = ["Uncertain trend"]
+    elif invalid == "existing_bot":
+        api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]
+    elif invalid == "missing_deadline":
+        del evidence["eligible_until"]
+    else:
+        choice = decision(invalidation=101)
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    with pytest.raises(ValueError):
+        await worker.submit_entry(config, api, store, None, SYMBOL, choice)
+    assert store.previous_decision(SYMBOL) is None
+
+
+@pytest.mark.asyncio
+async def test_hold_records_reason_with_null_prices(config, prepared):
+    api, store, _ = prepared
+    result = await worker.submit_entry(
+        config, api, store, None, SYMBOL, decision("HOLD", None, None)
+    )
+    assert result["action"] == "HOLD"
+    assert store.previous_decision(SYMBOL)["invalidation_price"] is None
+
+
+@pytest.mark.asyncio
+async def test_optional_telegram_recommendation_uses_dashboard_button(config, prepared):
+    api, store, _ = prepared
+    telegram = Mock(send_message=AsyncMock())
+    result = await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+    assert result["notified"] is True
+    message = telegram.send_message.await_args.kwargs
+    assert "LONG entry recommendation" in message["text"]
+    assert message["reply_markup"].inline_keyboard[0][0].url == result["dashboard_url"]
+
+
+@pytest.mark.asyncio
+async def test_uncertain_delivery_keeps_record_and_requires_inspection_before_another_send(
+    config, prepared
+):
+    api, store, _ = prepared
+    telegram = Mock(send_message=AsyncMock(side_effect=TimedOut()))
+    with pytest.raises(RuntimeError, match="uncertain"):
+        await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+    assert store.previous_decision(SYMBOL)["action"] == "ENTER"
+    with pytest.raises(ValueError, match="prepare first"):
+        await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+    assert telegram.send_message.await_count == 1
+
+
+def test_decision_prices_must_be_finite_and_match_action():
+    for choice in [
+        ("ENTER", None, None),
+        ("HOLD", 100, 95),
+        ("ENTER", float("nan"), 95),
+    ]:
+        with pytest.raises(ValidationError):
+            decision(*choice)
+
+
+def test_published_entry_schema_matches_validation_contract():
+    from agent.shared.config import AGENT_DIR
+
+    assert (
+        json.loads((AGENT_DIR / "entry/response.schema.json").read_text())
+        == EntryDecision.model_json_schema()
+    )
+
+
+@pytest.mark.asyncio
+async def test_shared_context_supports_a_flat_entry_without_inventing_position_risk():
+    api = Mock()
+    mock_production(api, STAMP, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_position.return_value.current_qty = 0
+    snapshot = market_snapshot(STAMP)
+    from unittest.mock import patch
+
+    with patch("agent.shared.context.time", return_value=STAMP):
+        evidence = await build_market_context(
+            api, "XBTUSDTM", "long", snapshot, snapshot
+        )
+    assert evidence["blockers"] == []
+    assert evidence["liquidity"]["book"]["position_vs_exit_depth_25bps"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position", ["long", "short"])
+async def test_prepare_entry_combines_production_context_with_directional_gates(
+    tmp_path, monkeypatch, position, config
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
+    # Pattern calculation is covered above; here isolate pipeline eligibility.
+    monkeypatch.setattr(worker, "entry_structure", lambda *_args: {"confirmed": True})
+    side = "rising" if position == "long" else "falling"
+    current = snapshot(**{side: (SYMBOL,)})
+    counts = breadth(30, 20) if position == "long" else breadth()
+    store = WorkflowStore(tmp_path / "entries.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15)))
+    market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
+    market.sources["contract"].data["symbol"] = SYMBOL
+    if position == "short":
+        for name, source in market.sources.items():
+            if name.startswith("candles_"):
+                source.data = [
+                    [
+                        row[0],
+                        220 - row[1],
+                        220 - row[3],
+                        220 - row[2],
+                        220 - row[4],
+                        row[5],
+                    ]
+                    for row in source.data
+                ]
+    api = Mock()
+    api.active_futures_bots.return_value = []
+    api.market_snapshot.side_effect = lambda pair: (
+        market if pair == SYMBOL else market_snapshot(STAMP)
+    )
+
+    mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
+    api.client.get_futures_position.return_value.current_qty = 0
+    api.client.get_fastest_movers.return_value = current
+    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
+        counts
+    )
+    api.client.get_gainers_losers_series.return_value = [
+        GainersLosersSnapshot.model_validate(leader())
+    ]
+    result = await worker.prepare_entries(api, store)
+    assert result[0]["status"] == "ready"
+    assert result[0]["position"] == position
+    evidence = json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
+    assert evidence["candidate"]["strategy"] == (
+        "moonshot" if position == "long" else "skyfall"
+    )
+    assert evidence["blockers"] == []
+    assert evidence["trend_quality"]["directional_efficiency_3h"] == 1
+    assert evidence["symbol_cvd"]["windows"]["60"]["coverage"] == 1
+    assert evidence["entry_breadth"]["position"] == position
+    assert evidence["eligible_until"] == STAMP + 90
+    submitted = await worker.submit_entry(
+        config,
+        api,
+        store,
+        None,
+        SYMBOL,
+        decision(invalidation=95 if position == "long" else 105),
+    )
+    assert submitted["action"] == "ENTER"
+
+    # Exposure emerging between assessments invalidates the previous evidence.
+    api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]
+    held = await worker.prepare_entries(api, store)
+    assert held[0]["status"] == "held"
+    assert "active futures bot" in held[0]["reason"][0]
+    previous = store.previous_decision(SYMBOL)
+    assert previous is not None
+    assert previous["action"] == "HOLD"
+
+
+@pytest.mark.asyncio
+async def test_prepare_warmup_persists_snapshot_and_holds_for_next_observation(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    current = snapshot(falling=(SYMBOL,))
+    api = Mock()
+    api.client.get_fastest_movers = AsyncMock(return_value=current)
+    api.client.get_market_breadth = AsyncMock(
+        return_value=MarketBreadthSeries.model_validate(breadth())
+    )
+    api.client.get_gainers_losers_series = AsyncMock(
+        return_value=[GainersLosersSnapshot.model_validate(leader())]
+    )
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    result = await worker.prepare_entries(api, store)
+    assert result[0]["status"] == "held"
+    assert "warm-up" in result[0]["reason"]
+    assert store.observe(snapshot(NOW + timedelta(minutes=15))) == current

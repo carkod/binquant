@@ -10,9 +10,10 @@
 .runtime/
 .codex-live-grid-analysis/
 
-# Local exit-parameter agent state
+# Local entry and exit agent state
 /agent/.env
 /agent/state.sqlite3*
+/agent/entry.sqlite3*
 /agent/listener.lock
 /agent/worker.plist
 /agent/worker.log

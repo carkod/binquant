@@ -1,47 +1,58 @@
 """Exit-parameter evidence, agent decisions and Telegram approval of production updates.
 
-Run locally from the binquant root: uv run python -m agent.main <command>
+Run locally from the binquant root: uv run python -m agent.exit.main <command>
 """
 
 import argparse
 import asyncio
-from contextlib import contextmanager
-from fcntl import LOCK_EX, LOCK_NB, flock
-import logging
 import json
 import signal
+from collections.abc import Generator
+from contextlib import contextmanager
+from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from time import time
-from collections.abc import Iterator
 from uuid import UUID
 
 from telegram import Bot
 from telegram.error import TelegramError
-from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    MessageHandler,
+    filters,
+)
 
-from agent.config import AGENT_DIR, WorkflowConfig, load_config
-from agent.production import ProductionApi, validate_manual_bot
-from agent.proposals import (
-    APPROVAL_TIMEOUT_SECONDS,
+from agent.exit.approvals import (
+    CALLBACK_PATTERN,
+    ApprovalHandler,
+    maintain_proposals,
+    send_proposal,
+)
+from agent.exit.commands import PANIC_COMMAND_PATTERN, PanicCloseHandler
+from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
     ExitProposal,
-    ProposalStore,
     exit_parameters,
 )
-from agent.telegram import (
-    CALLBACK_PATTERN,
-    ApprovalHandler,
-    log_telegram_error,
-    send_proposal,
-    maintain_proposals,
+from agent.exit.service import service_status, start_service, stop_service
+from agent.exit.worker import prepare_assessments, submit_decision
+from agent.shared.config import (
+    AGENT_DIR,
+    APPROVAL_TIMEOUT_SECONDS,
+    configure_logging,
+    load_config,
 )
-from agent.service import service_status, start_service, stop_service
-from agent.worker import prepare_assessments, submit_decision
+from agent.shared.models import WorkflowConfig
+from agent.shared.production import ProductionApi, validate_manual_bot
+from agent.shared.store import WorkflowStore
+from agent.shared.telegram_notifications import log_telegram_error
 
 
 @contextmanager
-def listener_lock() -> Iterator[None]:
+def listener_lock() -> Generator[None]:
     with (AGENT_DIR / "listener.lock").open("w") as lock:
         try:
             flock(lock, LOCK_EX | LOCK_NB)
@@ -78,13 +89,13 @@ async def propose(config: WorkflowConfig, args: argparse.Namespace) -> None:
         expires_at=now + APPROVAL_TIMEOUT_SECONDS,
     )
     async with Bot(config.telegram_token) as telegram_bot:
-        await send_proposal(telegram_bot, config, ProposalStore(), api, proposal)
+        await send_proposal(telegram_bot, config, WorkflowStore(), api, proposal)
     print(f"Proposal sent: {proposal.id}")
 
 
 class WorkflowRuntime:
     def __init__(
-        self, config: WorkflowConfig, api: ProductionApi, store: ProposalStore
+        self, config: WorkflowConfig, api: ProductionApi, store: WorkflowStore
     ) -> None:
         self.config = config
         self.api = api
@@ -114,8 +125,9 @@ def run_worker(config: WorkflowConfig) -> None:
     api = ProductionApi(config)
     with listener_lock(), asyncio.Runner() as runner:
         runner.run(check_telegram(config))
-        store = ProposalStore()
+        store = WorkflowStore()
         handler = ApprovalHandler(config, store, api)
+        commands = PanicCloseHandler(config, store, api)
         runtime = WorkflowRuntime(config, api, store)
         builder = (
             ApplicationBuilder()
@@ -127,13 +139,21 @@ def run_worker(config: WorkflowConfig) -> None:
         application.add_handler(
             CallbackQueryHandler(handler.handle, pattern=CALLBACK_PATTERN)
         )
+        application.add_handler(
+            MessageHandler(
+                filters.UpdateType.MESSAGE
+                & filters.TEXT
+                & filters.Regex(PANIC_COMMAND_PATTERN),
+                commands.handle,
+            )
+        )
         application.add_error_handler(log_telegram_error)
         for stop_signal in (signal.SIGINT, signal.SIGTERM, signal.SIGABRT):
             runner.get_loop().add_signal_handler(
                 stop_signal, runtime.request_stop, application
             )
         application.run_polling(
-            allowed_updates=["callback_query"],
+            allowed_updates=["callback_query", "message"],
             close_loop=False,
             stop_signals=None,
         )
@@ -141,14 +161,14 @@ def run_worker(config: WorkflowConfig) -> None:
 
 async def run_prepare(config: WorkflowConfig, args: argparse.Namespace) -> None:
     api = ProductionApi(config)
-    results = await prepare_assessments(api, ProposalStore(), symbol=args.symbol)
+    results = await prepare_assessments(api, WorkflowStore(), symbol=args.symbol)
     print(json.dumps(results, indent=2))
 
 
 async def run_decide(config: WorkflowConfig, args: argparse.Namespace) -> None:
     decision = ExitDecision.model_validate_json(args.decision_file.read_text())
     api = ProductionApi(config)
-    store = ProposalStore()
+    store = WorkflowStore()
     if args.notify:
         async with Bot(config.telegram_token) as bot:
             result = await submit_decision(
@@ -193,19 +213,16 @@ def main() -> None:
         print("Worker stopped.")
         return
     if args.command == "status":
-        from agent.config import DATABASE_PATH
+        from agent.shared.config import DATABASE_PATH
 
         status = service_status()
-        status["proposals"] = (
-            ProposalStore().recent_status() if DATABASE_PATH.exists() else []
-        )
+        store = WorkflowStore() if DATABASE_PATH.exists() else None
+        status["proposals"] = store.recent_status() if store else []
+        status["panic_commands"] = store.recent_panic_commands() if store else []
         print(json.dumps(status, indent=2))
         return
     config = load_config()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    # HTTP client info logs can contain the Telegram token as part of the URL.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    configure_logging()
     if args.command == "propose":
         asyncio.run(propose(config, args))
         return

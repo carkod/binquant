@@ -1,27 +1,27 @@
 """Local agent configuration; credentials never belong in model input."""
 
-from dataclasses import dataclass, field
+import logging
 from os import environ
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import dotenv_values
+from agent.shared.models import WorkflowConfig
 
-AGENT_DIR = Path(__file__).resolve().parent
+AGENT_DIR = Path(__file__).resolve().parents[1]
 REPOSITORY_DIR = AGENT_DIR.parent
 DATABASE_PATH = AGENT_DIR / "state.sqlite3"
 RUNTIME_DIR = AGENT_DIR / "runtime"
+ENTRY_DATABASE_PATH = AGENT_DIR / "entry.sqlite3"
+ENTRY_RUNTIME_DIR = RUNTIME_DIR / "entry"
+APPROVAL_TIMEOUT_SECONDS = 15 * 60
 
 
-@dataclass(frozen=True)
-class WorkflowConfig:
-    api_base_url: str
-    service_email: str = field(repr=False)
-    service_password: str = field(repr=False)
-    terminal_url: str
-    telegram_token: str = field(repr=False)
-    chat_id: int
-    approver_id: int
+def configure_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    # Telegram HTTP URLs contain the bot token; keep them out of info logs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def dashboard_url(api_url: str) -> str:

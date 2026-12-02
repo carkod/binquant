@@ -8,15 +8,20 @@ import pytest
 from pybinbot import BinbotApi, BotModel, BotResponse, DealType, MarketType, OrderStatus
 from telegram.error import TimedOut
 
-from agent.config import WorkflowConfig, load_config
-from agent.production import ProductionApi, ProductionApiError, validate_manual_bot
-from agent.proposals import (
+from agent.exit.approvals import ApprovalHandler, cleanup_proposals, send_proposal
+from agent.exit.proposals import (
     ExitParameters,
     ExitProposal,
-    ProposalStore,
     exit_parameters,
 )
-from agent.telegram import ApprovalHandler, send_proposal, cleanup_proposals
+from agent.shared.config import load_config
+from agent.shared.models import WorkflowConfig
+from agent.shared.production import (
+    ProductionApi,
+    ProductionApiError,
+    validate_manual_bot,
+)
+from agent.shared.store import WorkflowStore
 
 
 @pytest.fixture(autouse=True)
@@ -83,7 +88,7 @@ def proposal(bot):
 
 @pytest.fixture
 def store(tmp_path):
-    return ProposalStore(tmp_path / "state.sqlite3")
+    return WorkflowStore(tmp_path / "state.sqlite3")
 
 
 def callback(proposal, *, action="approve", user_id=123, chat_id=123, message_id=42):
@@ -102,7 +107,7 @@ def callback(proposal, *, action="approve", user_id=123, chat_id=123, message_id
 def test_configuration_loads_production_service_login_with_shell_precedence(
     tmp_path, monkeypatch
 ):
-    from agent import config as config_module
+    from agent.shared import config as config_module
 
     repository = tmp_path / "binquant"
     agent_dir = repository / "agent"
@@ -133,7 +138,7 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
 def test_configuration_requires_a_dedicated_agent_telegram_token(
     tmp_path, monkeypatch, agent_token
 ):
-    from agent import config as config_module
+    from agent.shared import config as config_module
 
     monkeypatch.setattr(config_module, "REPOSITORY_DIR", tmp_path)
     monkeypatch.setattr(config_module, "AGENT_DIR", tmp_path / "agent")
@@ -155,7 +160,7 @@ def test_configuration_requires_a_dedicated_agent_telegram_token(
 
 
 def test_dashboard_link_defaults_to_the_api_host_without_its_api_prefix():
-    from agent.config import dashboard_url
+    from agent.shared.config import dashboard_url
 
     assert (
         dashboard_url("https://api.terminal.binbot.in") == "https://terminal.binbot.in"
@@ -189,13 +194,13 @@ async def test_telegram_proposal_contains_only_changes_link_and_approval_buttons
 
 @pytest.mark.asyncio
 async def test_only_the_configured_user_can_approve(config, proposal, store):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     api = Mock()
     handler = ApprovalHandler(config, store, api)
     update = callback(proposal, user_id=999)
     await handler.handle(update, Mock(bot=Mock()))
-    api.apply.assert_not_called()
+    api.update_deal.assert_not_called()
     update.callback_query.answer.assert_awaited_once_with(
         "Only the configured approver can decide.", show_alert=True
     )
@@ -204,15 +209,21 @@ async def test_only_the_configured_user_can_approve(config, proposal, store):
         authorized_update,
         Mock(bot=Mock(send_message=AsyncMock())),
     )
-    api.apply.assert_called_once_with(proposal)
+    api.update_deal.assert_called_once_with(
+        bot_id=proposal.bot_id,
+        symbol=proposal.symbol,
+        before=proposal.before.model_dump(),
+        after=proposal.after.model_dump(),
+        expires_at=proposal.expires_at,
+    )
 
 
 @pytest.mark.parametrize("chat_id,message_id", [(999, 42), (123, 99)])
 def test_approval_is_bound_to_its_original_telegram_message(
     config, proposal, store, chat_id, message_id
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     assert (
         store.decide(
             proposal.id,
@@ -230,39 +241,45 @@ def test_approval_is_bound_to_its_original_telegram_message(
 async def test_duplicate_approvals_apply_the_exact_proposal_once(
     config, proposal, store
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     # A listener restart reloads the original proposal from SQLite.
-    reloaded_store = ProposalStore(store.path)
+    reloaded_store = WorkflowStore(store.path)
     api = Mock()
     handler = ApprovalHandler(config, reloaded_store, api)
     context = Mock(bot=Mock(send_message=AsyncMock()))
     await handler.handle(callback(proposal), context)
     await handler.handle(callback(proposal), context)
-    api.apply.assert_called_once_with(proposal)
+    api.update_deal.assert_called_once_with(
+        bot_id=proposal.bot_id,
+        symbol=proposal.symbol,
+        before=proposal.before.model_dump(),
+        after=proposal.after.model_dump(),
+        expires_at=proposal.expires_at,
+    )
     context.bot.send_message.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_denial_is_final_and_does_not_apply_an_update(config, proposal, store):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     api = Mock()
     handler = ApprovalHandler(config, store, api)
     context = Mock(bot=Mock(send_message=AsyncMock()))
     await handler.handle(callback(proposal, action="deny"), context)
     await handler.handle(callback(proposal), context)
-    api.apply.assert_not_called()
+    api.update_deal.assert_not_called()
 
 
 def test_new_proposal_supersedes_old_buttons_and_expired_proposals_cannot_apply(
     config, proposal, store
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     replacement = proposal.model_copy(update={"id": uuid4().hex})
-    store.create(replacement, config.chat_id)
-    store.attach_message(replacement, 43)
+    store.create(replacement.model_dump(mode="json"), config.chat_id)
+    store.attach_message(replacement.model_dump(mode="json"), 43)
     for target, message_id, now in (
         (proposal, 42, time()),
         (replacement, 43, replacement.expires_at + 1),
@@ -284,15 +301,15 @@ def test_new_proposal_supersedes_old_buttons_and_expired_proposals_cannot_apply(
 async def test_failed_production_write_is_not_retried_by_repeated_approval(
     config, proposal, store
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     api = Mock()
-    api.apply.side_effect = TimeoutError("write outcome unknown")
+    api.update_deal.side_effect = TimeoutError("write outcome unknown")
     handler = ApprovalHandler(config, store, api)
     context = Mock(bot=Mock(send_message=AsyncMock()))
     await handler.handle(callback(proposal), context)
     await handler.handle(callback(proposal), context)
-    api.apply.assert_called_once()
+    api.update_deal.assert_called_once()
     assert (
         "could not be confirmed" in context.bot.send_message.await_args.kwargs["text"]
     )
@@ -335,7 +352,13 @@ def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
     original = deepcopy(bot)
     saved = bot.model_copy(update=proposal.after.model_dump())
     api = production(config, [bot, saved, saved])
-    api.apply(proposal)
+    api.update_deal(
+        bot_id=proposal.bot_id,
+        symbol=proposal.symbol,
+        before=proposal.before.model_dump(),
+        after=proposal.after.model_dump(),
+        expires_at=proposal.expires_at,
+    )
     writes = [
         call[0]
         for call in api.client.mock_calls
@@ -361,21 +384,39 @@ def test_rejected_update_deal_is_reported_as_a_failure(config, bot, proposal):
         message="Conditional entry closed", error=1
     )
     with pytest.raises(ProductionApiError, match="rejected the Update deal"):
-        api.apply(proposal)
+        api.update_deal(
+            bot_id=proposal.bot_id,
+            symbol=proposal.symbol,
+            before=proposal.before.model_dump(),
+            after=proposal.after.model_dump(),
+            expires_at=proposal.expires_at,
+        )
 
 
 def test_rejected_edit_does_not_activate_or_claim_success(config, bot, proposal):
     api = production(config, [bot])
     api.client.edit_bot.return_value = BotResponse(message="Edit rejected", error=1)
     with pytest.raises(ProductionApiError, match="rejected the bot edit"):
-        api.apply(proposal)
+        api.update_deal(
+            bot_id=proposal.bot_id,
+            symbol=proposal.symbol,
+            before=proposal.before.model_dump(),
+            after=proposal.after.model_dump(),
+            expires_at=proposal.expires_at,
+        )
     api.client.activate_bot.assert_not_called()
 
 
 def test_changed_bot_parameters_require_a_new_proposal(config, bot, proposal):
     api = production(config, [bot.model_copy(update={"stop_loss": 2})])
     with pytest.raises(ValueError, match="parameters changed"):
-        api.apply(proposal)
+        api.update_deal(
+            bot_id=proposal.bot_id,
+            symbol=proposal.symbol,
+            before=proposal.before.model_dump(),
+            after=proposal.after.model_dump(),
+            expires_at=proposal.expires_at,
+        )
     api.client.edit_bot.assert_not_called()
     api.client.activate_bot.assert_not_called()
 
@@ -386,7 +427,13 @@ def test_bot_that_closes_between_save_and_activation_is_not_reactivated(
     closed = bot.model_copy(update={"status": "completed"})
     api = production(config, [bot, closed])
     with pytest.raises(ValueError, match="active futures"):
-        api.apply(proposal)
+        api.update_deal(
+            bot_id=proposal.bot_id,
+            symbol=proposal.symbol,
+            before=proposal.before.model_dump(),
+            after=proposal.after.model_dump(),
+            expires_at=proposal.expires_at,
+        )
     api.client.edit_bot.assert_called_once()
     api.client.activate_bot.assert_not_called()
 
@@ -438,7 +485,7 @@ async def test_proposal_gets_fifteen_minutes_from_successful_message_delivery(
     config, proposal, store, monkeypatch
 ):
     sent_at = time() + 45
-    monkeypatch.setattr("agent.telegram.time", lambda: sent_at)
+    monkeypatch.setattr("agent.exit.approvals.time", lambda: sent_at)
     transport = Mock(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=42))
     )
@@ -453,8 +500,8 @@ async def test_proposal_gets_fifteen_minutes_from_successful_message_delivery(
 async def test_unanswered_proposal_is_cancelled_and_its_buttons_removed_at_deadline(
     config, proposal, store
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     transport = Mock(edit_message_reply_markup=AsyncMock())
     api = Mock()
     await cleanup_proposals(transport, store, api, proposal.expires_at - 1)
@@ -474,15 +521,15 @@ async def test_unanswered_proposal_is_cancelled_and_its_buttons_removed_at_deadl
     api = Mock()
     handler = ApprovalHandler(config, store, api)
     await handler.handle(callback(proposal), Mock())
-    api.apply.assert_not_called()
+    api.update_deal.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_failed_button_cleanup_keeps_expired_update_cancelled_and_retries_cleanup(
     config, proposal, store
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     transport = Mock(
         edit_message_reply_markup=AsyncMock(side_effect=[TimedOut(), None])
     )
@@ -498,8 +545,8 @@ async def test_failed_button_cleanup_keeps_expired_update_cancelled_and_retries_
 def test_pending_response_window_is_not_replaced_by_a_different_proposal(
     config, proposal, store
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     new = proposal.model_copy(
         update={
             "id": uuid4().hex,
@@ -515,8 +562,8 @@ def test_pending_response_window_is_not_replaced_by_a_different_proposal(
 def test_expiry_cleanup_schema_upgrade_is_replayable_for_existing_local_database(
     tmp_path, config, proposal
 ):
-    from sqlite3 import connect
     from contextlib import closing
+    from sqlite3 import connect
 
     path = tmp_path / "state.sqlite3"
     with closing(connect(path)) as db, db:
@@ -525,10 +572,10 @@ def test_expiry_cleanup_schema_upgrade_is_replayable_for_existing_local_database
             status TEXT NOT NULL, expires_at REAL NOT NULL, chat_id INTEGER NOT NULL,
             message_id INTEGER, decided_by INTEGER, decided_at REAL, error TEXT
         )""")
-    store = ProposalStore(path)
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
-    replayed = ProposalStore(path)
+    store = WorkflowStore(path)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
+    replayed = WorkflowStore(path)
     expired = replayed.completed_messages(proposal.expires_at)
     assert len(expired) == 1
     assert expired[0].message_id == 42
@@ -544,10 +591,10 @@ def test_replacement_preserves_button_cleanup_when_it_arrives_before_expiry_swee
             "expires_at": time() - 1,
         }
     )
-    store.create(overdue, config.chat_id)
-    store.attach_message(overdue, 41)
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(overdue.model_dump(mode="json"), config.chat_id)
+    store.attach_message(overdue.model_dump(mode="json"), 41)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     assert [message.message_id for message in store.completed_messages(time())] == [41]
     assert store.awaiting_response(proposal.bot_id, time())
 
@@ -568,10 +615,10 @@ def test_replacement_preserves_button_cleanup_when_it_arrives_before_expiry_swee
 async def test_every_telegram_decision_is_written_to_the_bot_logs(
     config, proposal, store, action, failure, expected
 ):
-    store.create(proposal, config.chat_id)
-    store.attach_message(proposal, 42)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
+    store.attach_message(proposal.model_dump(mode="json"), 42)
     api = Mock()
-    api.apply.side_effect = failure
+    api.update_deal.side_effect = failure
     handler = ApprovalHandler(config, store, api)
     await handler.handle(
         callback(proposal, action=action), Mock(bot=Mock(send_message=AsyncMock()))

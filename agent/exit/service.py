@@ -6,8 +6,7 @@ import re
 import subprocess
 import sys
 
-from agent.config import AGENT_DIR
-
+from agent.shared.config import AGENT_DIR
 
 LABEL = "in.binbot.exit-params"
 PLIST = AGENT_DIR / "worker.plist"
@@ -28,7 +27,8 @@ def service_status() -> dict:
     current_checkout = (
         directory is not None
         and directory.group(1).strip() == str(AGENT_DIR.parent)
-        and re.search(r"^\s*agent\.main\s*$", result.stdout, re.MULTILINE) is not None
+        and re.search(r"^\s*agent\.exit\.main\s*$", result.stdout, re.MULTILINE)
+        is not None
     )
     conflict = result.returncode == 0 and not current_checkout
     return {
@@ -57,7 +57,7 @@ def start_service() -> dict:
     environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     payload = {
         "Label": LABEL,
-        "ProgramArguments": [sys.executable, "-m", "agent.main", "listen"],
+        "ProgramArguments": [sys.executable, "-m", "agent.exit.main", "listen"],
         "WorkingDirectory": str(AGENT_DIR.parent),
         "EnvironmentVariables": environment,
         "StandardOutPath": str(LOG),

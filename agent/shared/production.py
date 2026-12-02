@@ -1,11 +1,9 @@
-"""Production reads and the terminal's Update deal flow through BinbotApi."""
+"""Production API reads, bot logs and approved Update deal writes for local skills."""
 
 import logging
-from copy import deepcopy
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from time import time
-from typing import Any
 from uuid import UUID
 
 from pybinbot import (
@@ -19,13 +17,9 @@ from pybinbot import (
 )
 from requests import HTTPError
 
-from agent.config import WorkflowConfig
-from agent.proposals import ExitProposal, exit_parameters
+from agent.shared.models import WorkflowConfig
 
 logger = logging.getLogger(__name__)
-
-# Every production read gets a bounded wait; BinbotApi.request has no default.
-READ_TIMEOUT = (5, 30)
 
 
 class ProductionApiError(RuntimeError):
@@ -33,7 +27,7 @@ class ProductionApiError(RuntimeError):
 
 
 @contextmanager
-def production_errors(action: str) -> Iterator[None]:
+def production_errors(action: str) -> Generator[None]:
     # HTTP client messages can contain URLs and tokens, so keep only the type.
     try:
         yield
@@ -67,38 +61,11 @@ def checked_write(response: BotResponse, action: str) -> None:
 
 class ProductionApi:
     def __init__(self, config: WorkflowConfig) -> None:
-        self.config = config
         self.client = BinbotApi(
             base_url=config.api_base_url,
             service_email=config.service_email,
             service_password=config.service_password,
         )
-        self._context_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
-
-    def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        # Reuse context briefly across bots. Never cache bot or live position reads.
-        cacheable = path.startswith(("/charts/", "/symbol/")) or path == "/signals"
-        key = (path, tuple(sorted((params or {}).items())))
-        cached = self._context_cache.get(key) if cacheable else None
-        if cached is not None and time() - cached[0] < 30:
-            return deepcopy(cached[1])
-        with production_errors("read"):
-            payload = self.client.request(
-                url=f"{self.config.api_base_url}{path}",
-                params=params or {},
-                timeout=READ_TIMEOUT,
-            )
-        if not isinstance(payload, dict) or payload.get("error"):
-            raise ProductionApiError("Production API rejected the request")
-        if cacheable:
-            now = time()
-            self._context_cache = {
-                key: entry
-                for key, entry in self._context_cache.items()
-                if now - entry[0] < 30
-            }
-            self._context_cache[key] = (now, deepcopy(payload))
-        return payload
 
     def get_bot(self, bot_id: UUID) -> BotModel:
         with production_errors("bot read"):
@@ -108,24 +75,15 @@ class ProductionApi:
         return bot
 
     def active_futures_bots(self) -> list[BotModel]:
-        bots: dict[UUID, BotModel] = {}
-        offset = 0
-        while True:
-            payload = self.get(
-                "/bot", {"status": "active", "limit": 200, "offset": offset}
-            )
-            rows = payload["data"]
-            for row in rows:
-                bot = BotModel.model_validate(row)
-                if (
-                    bot.status == Status.active
-                    and bot.market_type == MarketType.FUTURES
-                    and bot.pair.endswith("USDTM")
-                ):
-                    bots[bot.id] = bot
-            if len(rows) < 200:
-                return list(bots.values())
-            offset += len(rows)
+        with production_errors("bot list read"):
+            bots = self.client.get_bots(status=Status.active)
+        return [
+            bot
+            for bot in bots
+            if bot.status == Status.active
+            and bot.market_type == MarketType.FUTURES
+            and bot.pair.endswith("USDTM")
+        ]
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
         with production_errors("market read"):
@@ -151,32 +109,74 @@ class ProductionApi:
                 "Could not write bot log for %s (%s)", bot_id, type(error).__name__
             )
 
-    def apply(self, proposal: ExitProposal) -> None:
-        bot = self.get_bot(proposal.bot_id)
+    def panic_close(self, bot_id: UUID, symbol: str) -> BotModel:
+        """Deactivate this exact terminal bot once after a human Telegram command."""
+        bot = self.get_bot(bot_id)
+        if (
+            bot.pair != symbol
+            or bot.status != Status.active
+            or bot.market_type != MarketType.FUTURES
+            or bot.name != "terminal"
+        ):
+            raise ValueError(
+                "The selected bot is no longer an active terminal futures bot"
+            )
+        with production_errors("panic close"):
+            response = self.client.deactivate_bot(str(bot_id), algorithmic_close=False)
+        checked_write(response, "panic close")
+        closed = self.get_bot(bot_id)
+        if (
+            closed.pair != symbol
+            or closed.status not in {Status.completed, Status.closed, Status.inactive}
+            or closed.deal.current_position_qty != 0
+        ):
+            raise ProductionApiError("Panic close could not be confirmed")
+        return closed
+
+    def update_deal(
+        self,
+        *,
+        bot_id: UUID,
+        symbol: str,
+        before: dict[str, float],
+        after: dict[str, float],
+        expires_at: float,
+    ) -> None:
+        """Save approved exit parameters and run the terminal's Update deal flow.
+
+        The caller owns Telegram approval. Expected values and expiry guard
+        this non-atomic save/activate operation against superseded proposals.
+        """
+        fields = {"stop_loss", "trailing_profit", "trailing_deviation"}
+        if before.keys() != fields or after.keys() != fields:
+            raise ValueError("Update deal requires exactly the three exit parameters")
+        changes = {key: value for key, value in after.items() if value != before[key]}
+        bot = self.get_bot(bot_id)
         validate_manual_bot(bot)
-        if proposal.expires_at <= time():
+        if expires_at <= time():
             raise ValueError("The proposal has expired")
-        if bot.pair != proposal.symbol or exit_parameters(bot) != proposal.before:
+        if bot.pair != symbol or any(
+            getattr(bot, key) != value for key, value in before.items()
+        ):
             raise ValueError("Bot parameters changed after this proposal was created")
         payload = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
-        payload.update(proposal.changes)
+        payload.update(changes)
         with production_errors("bot edit"):
             response = self.client.edit_bot(str(bot.id), payload)
         checked_write(response, "bot edit")
-        self.log(bot.id, f"Saved approved parameters {proposal.changes}")
+        self.log(bot.id, f"Saved approved parameters {changes}")
 
-        # Match terminal's save-then-activate flow. Recheck between its two writes;
-        # they are separate HTTP operations and are not an atomic transaction.
+        # Terminal save and activation are separate HTTP operations.
         saved_bot = self.get_bot(bot.id)
         validate_manual_bot(saved_bot)
-        if exit_parameters(saved_bot) != proposal.after:
+        if any(getattr(saved_bot, key) != value for key, value in after.items()):
             raise ValueError("Bot parameters changed while saving this update")
         with production_errors("Update deal"):
             response = self.client.activate_bot(str(bot.id))
         checked_write(response, "Update deal")
         updated_bot = self.get_bot(bot.id)
         validate_manual_bot(updated_bot)
-        if exit_parameters(updated_bot) != proposal.after:
+        if any(getattr(updated_bot, key) != value for key, value in after.items()):
             raise ProductionApiError(
                 "The updated bot parameters could not be confirmed"
             )

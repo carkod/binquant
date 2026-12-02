@@ -1,0 +1,124 @@
+"""Direct emergency close commands from the configured Telegram approver."""
+
+import re
+from asyncio import to_thread
+from time import time
+
+from pybinbot import MarketType, Status
+from telegram import Update
+from telegram.ext import ContextTypes
+
+from agent.shared.models import WorkflowConfig
+from agent.shared.production import ProductionApi
+from agent.shared.store import WorkflowStore
+
+# Telegram command entities do not include hyphens, so also accept plain text.
+PANIC_COMMAND_PATTERN = re.compile(r"^/panic[-_]close(?:@\w+)?(?:\s|$)", re.IGNORECASE)
+COMMAND_MAX_AGE_SECONDS = 5 * 60
+
+
+class PanicCloseHandler:
+    def __init__(
+        self, config: WorkflowConfig, store: WorkflowStore, api: ProductionApi
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.api = api
+
+    async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        user = update.effective_user
+        if message is None or user is None or message.chat.id != self.config.chat_id:
+            return
+        if message.forward_origin is not None:
+            return
+        parts = (message.text or "").split()
+        if not parts or PANIC_COMMAND_PATTERN.match(parts[0]) is None:
+            return
+        command, _, recipient = parts[0].partition("@")
+        if recipient and recipient.casefold() != context.bot.username.casefold():
+            return
+        if user.id != self.config.approver_id:
+            await message.reply_text(
+                "Only the configured approver can panic-close bots."
+            )
+            return
+        if (
+            len(parts) != 2
+            or re.fullmatch(r"[A-Za-z0-9]+USDTM", parts[1], re.IGNORECASE) is None
+        ):
+            await message.reply_text(
+                "Usage: /panic-close FOLKSUSDTM (or /panic_close FOLKSUSDTM)"
+            )
+            return
+        age = time() - message.date.timestamp()
+        if age > COMMAND_MAX_AGE_SECONDS or age < -30:
+            await message.reply_text(
+                "This command is stale. Send a fresh panic-close command."
+            )
+            return
+        symbol = parts[1].upper()
+        chat_id, message_id = message.chat.id, message.message_id
+        if not self.store.claim_panic_command(chat_id, message_id, user.id, symbol):
+            await message.reply_text(
+                "This command was already handled; it will not run again."
+            )
+            return
+        try:
+            bots = await to_thread(self.api.active_futures_bots)
+            candidates = [
+                bot
+                for bot in bots
+                if bot.pair == symbol
+                and bot.name == "terminal"
+                and bot.status == Status.active
+                and bot.market_type == MarketType.FUTURES
+            ]
+            if not candidates:
+                self.store.finish_panic_command(chat_id, message_id, status="finished")
+                await message.reply_text(
+                    f"No active terminal futures bot found for {symbol}."
+                )
+                return
+            bot = max(
+                candidates,
+                key=lambda candidate: (candidate.created_at, str(candidate.id)),
+            )
+            if not self.store.begin_panic_close(chat_id, message_id, bot.id):
+                self.store.finish_panic_command(chat_id, message_id, status="finished")
+                await message.reply_text(
+                    f"{symbol} bot {bot.id} has an in-flight or unconfirmed operation. "
+                    "Inspect it before sending another close."
+                )
+                return
+        except Exception as error:
+            self.store.finish_panic_command(
+                chat_id, message_id, status="failed", error=type(error).__name__
+            )
+            await message.reply_text("Could not select a bot. No panic close was sent.")
+            return
+        await to_thread(
+            self.api.log,
+            bot.id,
+            f"Telegram {command} {symbol} from user {user.id}, message {message_id}: panic close requested",
+        )
+        try:
+            await to_thread(self.api.panic_close, bot.id, symbol)
+        except Exception as error:
+            # The API may have accepted a write even when its response was lost.
+            self.store.finish_panic_command(
+                chat_id, message_id, status="uncertain", error=type(error).__name__
+            )
+            await to_thread(
+                self.api.log,
+                bot.id,
+                "Panic close failed or is unconfirmed; inspect the bot before retrying",
+            )
+            result = f"Panic close for {symbol} bot {bot.id} could not be confirmed. Inspect the bot before retrying."
+        else:
+            self.store.finish_panic_command(chat_id, message_id, status="completed")
+            await to_thread(
+                self.api.log, bot.id, "Panic close confirmed; bot deactivated"
+            )
+            result = f"Panic close confirmed: {symbol} bot {bot.id} is deactivated with no remaining position."
+        await message.reply_text(result)

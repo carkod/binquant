@@ -1,12 +1,17 @@
 ---
 name: exit-params
-description: Assess active KuCoin futures bots yourself from fresh production evidence, or start, inspect or stop the local Telegram approval listener. It fetches fresh production context and sends proposed stop_loss, trailing_profit and trailing_deviation changes to Telegram for human approval.
+description: Assess active KuCoin futures bot exits, propose parameter changes for Telegram approval, and operate the local listener for approvals and authorized panic-close commands.
 ---
 
 # Exit parameter workflow
 
 Run from the binquant repository root. All runtime code, prompts, schema, SQLite,
-logs and background-job files live in `agent/`. It runs only on this machine and
+logs and background-job files live in `agent/`. Exit-specific code and policy
+live in `agent/exit/`; shared reads, calculations and configuration live at
+`agent/shared/` level. Shared persistence uses `WorkflowStore`;
+Telegram delivery uses `shared/telegram_notifications.py`, while approval
+callbacks remain in `exit/approvals.py`. Entry assessments use the separate
+[entry-strategies skill](../entry/SKILL.md). It runs only on this machine and
 reads production through binbot's API; it is not part of the binquant service.
 There is no model CLI or scheduler: you, the invoking agent, make the decision.
 
@@ -15,14 +20,41 @@ There is no model CLI or scheduler: you, the invoking agent, make the decision.
 - Assess bots (`/exit-params`, optionally with a bot id or symbol): follow
   "Assess a bot" below. Resolve a bot id to its symbol through `prepare` output,
   which lists `bot_id` and `symbol` for each active bot.
-- Start the approval listener: `uv run python -m agent.main start`
+- Start the approval listener: `uv run python -m agent.exit.main start`
   (idempotent; on other platforms run `listen` in a supervised foreground process).
-- Inspect the listener and proposals: `uv run python -m agent.main status`
-- An explicit stop request: `uv run python -m agent.main stop`
+- Inspect the listener and proposals: `uv run python -m agent.exit.main status`
+- An explicit stop request: `uv run python -m agent.exit.main stop`
+- Panic close from Telegram: follow "Telegram panic close" below.
+
+## Telegram panic close
+
+The configured approver can send `/panic-close FOLKSUSDTM` or
+`/panic_close FOLKSUSDTM` in the configured chat while the exit listener is running.
+This command directly authorizes deactivation; it does not need a parameter
+proposal or a second Approve callback. It chooses the newest active futures
+`terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
+it before calling binbot's existing `/bot/deactivate/{uuid}` panic-close flow.
+It does not fall back to an older bot if that selected bot closes meanwhile.
+Other strategies remain outside this command's scope.
+
+Use `/panic_close@YourBotUsername FOLKSUSDTM` in groups where Telegram's privacy
+mode requires a recognized bot command; the hyphen form is accepted as text when
+Telegram delivers it. Symbols are case-insensitive. Forwarded and edited messages,
+and commands older than five minutes, cannot execute. The sender and chat must
+match the same configured approval identity as parameter updates.
+
+Each command message is recorded before the close, so redelivery or a listener
+restart cannot repeat it. Pending exit proposals for that bot are superseded.
+An in-flight or uncertain close blocks further closes and parameter writes for
+that UUID until inspected. `status` includes recent `panic_commands`; retain
+those records when investigating uncertain outcomes. Never retry an uncertain
+write automatically. The reply and bot logs identify the exact UUID and whether
+deactivation and zero remaining position were confirmed. An example command in
+this skill or chat is not authorization to close a live bot.
 
 ## Assess a bot
 
-1. `uv run python -m agent.main prepare --symbol SYMBOL` (omit `--symbol` for
+1. `uv run python -m agent.exit.main prepare --symbol SYMBOL` (omit `--symbol` for
    all active bots). For each `ready` bot, read its `evidence_file`. `held`,
    `awaiting-approval` and `error` bots need no decision; report their reason.
 2. Read [prompt.md](prompt.md), the policy for the decision.
@@ -30,7 +62,7 @@ There is no model CLI or scheduler: you, the invoking agent, make the decision.
 3. Write a decision JSON matching
    [response.schema.json](response.schema.json) to your
    scratchpad. A HOLD must repeat the current parameters exactly.
-4. `uv run python -m agent.main decide --bot-id UUID --decision-file PATH`.
+4. `uv run python -m agent.exit.main decide --bot-id UUID --decision-file PATH`.
    Add `--notify` only when the user wants a Telegram proposal; it must be
    within three minutes of `prepare`, else run `prepare` again.
 
@@ -43,7 +75,7 @@ reasons and missing evidence. Never infer a successful update from a proposal.
 Configuration comes from binquant's `.env`, `.env.local` and `agent/.env`:
 `BINBOT_API_BASE`, `SERVICE_EMAIL`, `SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and
 `TELEGRAM_USER_ID`. Never print credentials or pass them to the model. See
-[configuration and operation](README.md) when needed.
+[human usage guide](../README.md) when needed.
 
 The production API must include `GET /charts/futures-market`. If `prepare`
 reports that endpoint is missing, explain that the API changes need deployment.
@@ -79,7 +111,7 @@ timestamps, and live contract data. Missing fresh signal evidence is unavailable
 not permission to fetch another local feed or assume zero liquidations. These
 sources have independent observation times; disclose material inconsistencies.
 
-Only an authorized Telegram Approve callback permits an update, for the exact
+Only an authorized Telegram Approve callback permits a parameter update, for the exact
 persisted proposal. Do not directly apply a recommendation from this chat. Deny,
 expiry and superseded messages cannot apply. An approved proposal applies to any
 active futures `terminal` bot with an open position, whatever its trailing or
@@ -90,4 +122,5 @@ Approval uses the terminal's existing Update deal flow (`edit_bot`, then
 `activate_bot`), including its armed-trail reset. Every Telegram action is
 written to the bot's own logs with an `[exit-params]` prefix. Streaming continues
 managing exchange orders and protective exits. Report failed or uncertain writes
-for inspection; do not retry them automatically.
+for inspection; do not retry them automatically. A direct authorized panic-close
+command uses the separate deactivation flow described above.

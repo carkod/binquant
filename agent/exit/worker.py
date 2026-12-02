@@ -3,26 +3,28 @@
 import asyncio
 import json
 import logging
-from uuid import UUID
 from time import time
+from uuid import UUID
 
-from pybinbot import BotModel
+from pybinbot import BotModel, FuturesMarketSnapshot
 from telegram import Bot
 
-from agent.config import RUNTIME_DIR, WorkflowConfig
-from agent.market_context import build_market_context
-from agent.production import ProductionApi, ProductionApiError, validate_manual_bot
-from agent.proposals import (
-    APPROVAL_TIMEOUT_SECONDS,
+from agent.exit.approvals import send_proposal
+from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
     ExitProposal,
-    ProposalStore,
     exit_parameters,
 )
-from agent.telegram import send_proposal
-from pybinbot import FuturesMarketSnapshot
-
+from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, RUNTIME_DIR
+from agent.shared.models import WorkflowConfig
+from agent.shared.context import build_market_context
+from agent.shared.production import (
+    ProductionApi,
+    ProductionApiError,
+    validate_manual_bot,
+)
+from agent.shared.store import WorkflowStore
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +64,7 @@ def evidence_path(bot_id: UUID):
 
 
 async def prepare_assessments(
-    api: ProductionApi, store: ProposalStore, *, symbol: str | None = None
+    api: ProductionApi, store: WorkflowStore, *, symbol: str | None = None
 ) -> list[dict]:
     """Fetch fresh evidence for the active bots and save it for the deciding agent."""
     bots = await asyncio.to_thread(api.active_futures_bots)
@@ -90,8 +92,13 @@ async def prepare_assessments(
                     markets["XBTUSDTM"] = benchmark
                 except Exception:
                     benchmark = None
-            evidence = await asyncio.to_thread(
-                build_market_context, api, bot, market, benchmark
+            evidence = await build_market_context(
+                api,
+                bot.pair,
+                bot.position,
+                market,
+                benchmark,
+                bot=bot,
             )
             if evidence["blockers"]:
                 store.supersede_pending(bot.id)
@@ -132,7 +139,7 @@ async def prepare_assessments(
 async def submit_decision(
     config: WorkflowConfig,
     api: ProductionApi,
-    store: ProposalStore,
+    store: WorkflowStore,
     telegram_bot: Bot | None,
     bot_id: UUID,
     decision: ExitDecision,

@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "methods": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "title": "Methods",
+      "type": "array"
+    },
+    "timeframes": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 4,
+      "minItems": 1,
+      "title": "Timeframes",
+      "type": "array"
+    },
+    "reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "HOLD",
+        "ENTER"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "entry_price": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Entry Price"
+    },
+    "invalidation_price": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Invalidation Price"
+    }
+  },
+  "required": [
+    "methods",
+    "timeframes",
+    "reason",
+    "action",
+    "entry_price",
+    "invalidation_price"
+  ],
+  "title": "EntryDecision",
+  "type": "object"
+}

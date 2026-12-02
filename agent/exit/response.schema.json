@@ -33,17 +33,6 @@
   },
   "additionalProperties": false,
   "properties": {
-    "action": {
-      "enum": [
-        "HOLD",
-        "UPDATE"
-      ],
-      "title": "Action",
-      "type": "string"
-    },
-    "parameters": {
-      "$ref": "#/$defs/ExitParameters"
-    },
     "methods": {
       "items": {
         "type": "string"
@@ -67,14 +56,25 @@
       "minLength": 1,
       "title": "Reason",
       "type": "string"
+    },
+    "action": {
+      "enum": [
+        "HOLD",
+        "UPDATE"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "parameters": {
+      "$ref": "#/$defs/ExitParameters"
     }
   },
   "required": [
-    "action",
-    "parameters",
     "methods",
     "timeframes",
-    "reason"
+    "reason",
+    "action",
+    "parameters"
   ],
   "title": "ExitDecision",
   "type": "object"

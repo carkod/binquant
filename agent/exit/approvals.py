@@ -1,9 +1,9 @@
 """Telegram parameter proposals, with approval tied to a persisted message."""
 
-from asyncio import sleep, to_thread
-from html import escape
 import logging
 import re
+from asyncio import sleep, to_thread
+from html import escape
 from time import time
 from uuid import UUID
 
@@ -11,37 +11,28 @@ from telegram import (
     Bot,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    LinkPreviewOptions,
     Update,
 )
-from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
-from agent.config import WorkflowConfig
-from agent.production import ProductionApi
-from agent.proposals import (
-    APPROVAL_TIMEOUT_SECONDS,
+from agent.exit.proposals import (
     ExitProposal,
-    ProposalStore,
 )
-
+from agent.shared.config import APPROVAL_TIMEOUT_SECONDS
+from agent.shared.models import WorkflowConfig
+from agent.shared.production import ProductionApi
+from agent.shared.store import WorkflowStore
+from agent.shared.telegram_notifications import send_html_message
 
 CALLBACK_PATTERN = r"^exit:([a-f0-9]{32}):(approve|deny)$"
 logger = logging.getLogger(__name__)
 
 
-async def log_telegram_error(
-    _update: object, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    # Exception messages from HTTP clients can contain the bot token in a URL.
-    logger.error("Telegram approval handler failed (%s)", type(context.error).__name__)
-
-
 async def send_proposal(
     bot: Bot,
     config: WorkflowConfig,
-    store: ProposalStore,
+    store: WorkflowStore,
     api: ProductionApi,
     proposal: ExitProposal,
 ) -> ExitProposal:
@@ -73,13 +64,12 @@ async def send_proposal(
             ]
         ]
     )
-    store.create(proposal, config.chat_id)
+    store.create(proposal.model_dump(mode="json"), config.chat_id)
     try:
-        message = await bot.send_message(
+        message = await send_html_message(
+            bot,
             chat_id=config.chat_id,
             text="\n".join(lines),
-            parse_mode=ParseMode.HTML,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
             reply_markup=buttons,
         )
     except TelegramError as error:
@@ -96,7 +86,7 @@ async def send_proposal(
     delivered = proposal.model_copy(
         update={"expires_at": time() + APPROVAL_TIMEOUT_SECONDS}
     )
-    store.attach_message(delivered, message.message_id)
+    store.attach_message(delivered.model_dump(mode="json"), message.message_id)
     await to_thread(
         api.log,
         proposal.bot_id,
@@ -108,7 +98,7 @@ async def send_proposal(
 
 
 async def cleanup_proposals(
-    bot: Bot, store: ProposalStore, api: ProductionApi, now: float
+    bot: Bot, store: WorkflowStore, api: ProductionApi, now: float
 ) -> None:
     # Expire atomically before touching Telegram so late clicks cannot race cleanup.
     for message in store.completed_messages(now):
@@ -150,7 +140,7 @@ async def cleanup_proposals(
 
 
 async def maintain_proposals(
-    bot: Bot, store: ProposalStore, api: ProductionApi
+    bot: Bot, store: WorkflowStore, api: ProductionApi
 ) -> None:
     while True:
         try:
@@ -162,7 +152,7 @@ async def maintain_proposals(
 
 class ApprovalHandler:
     def __init__(
-        self, config: WorkflowConfig, store: ProposalStore, api: ProductionApi
+        self, config: WorkflowConfig, store: WorkflowStore, api: ProductionApi
     ) -> None:
         self.config = config
         self.store = store
@@ -188,7 +178,7 @@ class ApprovalHandler:
             await query.answer("Unknown proposal.")
             return
         proposal_id, action = match.groups()
-        proposal = self.store.decide(
+        payload = self.store.decide(
             proposal_id,
             approve=action == "approve",
             chat_id=message.chat.id,
@@ -196,11 +186,12 @@ class ApprovalHandler:
             user_id=query.from_user.id,
             now=time(),
         )
-        if proposal is None:
+        if payload is None:
             await query.answer(
                 "This proposal has expired or was already handled.", show_alert=True
             )
             return
+        proposal = ExitProposal.model_validate(payload)
         await query.answer("Updating bot…" if action == "approve" else "Denied.")
         await to_thread(
             self.api.log,
@@ -218,7 +209,14 @@ class ApprovalHandler:
         if action == "deny":
             return
         try:
-            await to_thread(self.api.apply, proposal)
+            await to_thread(
+                self.api.update_deal,
+                bot_id=proposal.bot_id,
+                symbol=proposal.symbol,
+                before=proposal.before.model_dump(),
+                after=proposal.after.model_dump(),
+                expires_at=proposal.expires_at,
+            )
         except Exception as error:
             # A timed-out write may have succeeded. Never retry approval writes.
             self.store.finish(proposal.id, applied=False, error=type(error).__name__)

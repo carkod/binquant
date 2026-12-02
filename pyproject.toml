@@ -12,7 +12,7 @@ dependencies = [
     "numpy==2.5.4",
     "pandas==3.1.1",
     "passlib",
-    "pybinbot>=2.1.15",
+    "pybinbot>=2.1.19",
     "pydantic-settings>=2.14.1",
     "python-jose",
     "requests-cache>=1.2.0",
@@ -54,6 +54,9 @@ packages = []
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
 
 [tool.mypy]
 implicit_optional = true
