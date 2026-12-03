@@ -24,8 +24,9 @@ swings and orderly pullbacks. Use 15m and 1h trend direction and oscillation,
 5m timing, daily structure, ATR/range expansion, Bollinger extension, EMAs,
 wick structure and candle volume. The mechanical trend gate requires no opposing
 15m regime and at least 0.35 signed path efficiency over 3h, no opposing hourly
-regime, no single close-to-close move contributing over 50% of gross movement,
-and no candle range over three times the recent median. A neutral 96-bar regime
+regime and no candle range over three times the recent median. The share of
+gross movement from the largest close-to-close move is reported for you to
+weigh, not gated. A neutral 96-bar regime
 does not veto an emerging three-hour trend. Confirmed 15m swing separation is
 scaled to recent candle range, rather than a fixed 5% price separation. These are conservative
 eligibility heuristics, not calibrated return forecasts. A smooth but extended

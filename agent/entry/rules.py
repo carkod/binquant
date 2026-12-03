@@ -227,7 +227,7 @@ def entry_structure(raw: list, position: str, now: float) -> dict | None:
 
 
 def trend_quality(candles: dict, position: str, now: float) -> dict:
-    """Reject chop and one-candle vertical moves; keep metrics for the agent."""
+    """Reject chop and unstable candle ranges; keep metrics for the agent."""
     primary = candles.get("15")
     hourly = candles.get("60")
     reasons = []
@@ -261,10 +261,8 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
         reasons.append("Choppy or unconfirmed directional 15m trend")
     if hourly["regime"]["directional"] not in {expected, "NONE"}:
         reasons.append("Hourly trend opposes the entry")
-    if largest_share > 0.5 or range_expansion is None or range_expansion > 3:
-        reasons.append(
-            "Vertical or unstable move: one candle dominates recent movement"
-        )
+    if range_expansion is None or range_expansion > 3:
+        reasons.append("Unstable move: a candle range exceeds three times the median")
     return {
         "directional_efficiency_3h": efficiency,
         "largest_move_share_3h": largest_share,

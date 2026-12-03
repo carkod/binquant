@@ -324,7 +324,6 @@ def test_three_hour_trend_requires_consecutive_candles_even_with_good_overall_co
     "invalid",
     [
         "chop",
-        "vertical",
         "wide_wick",
         "opposing_15m",
         "opposing_hour",
@@ -332,13 +331,11 @@ def test_three_hour_trend_requires_consecutive_candles_even_with_good_overall_co
         "missing_hour",
     ],
 )
-def test_entry_rejects_chop_vertical_moves_and_opposing_or_missing_macro_trend(invalid):
+def test_entry_rejects_chop_wide_ranges_and_opposing_or_missing_macro_trend(invalid):
     candles = trends()
     if invalid == "chop":
         for i, row in enumerate(candles["15"]["recent_candles"]):
             row[4] = 100 + i % 2
-    elif invalid == "vertical":
-        candles["15"]["recent_candles"][-1][4] = 150
     elif invalid == "wide_wick":
         candles["15"]["recent_candles"][-1][2] = 150
     elif invalid == "opposing_hour":
