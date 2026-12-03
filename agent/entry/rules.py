@@ -17,6 +17,11 @@ from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from shared.fastest_mover_strategy import FastestMoverStrategy
 
 
+# Wicks above this share of total 15m candle range over three hours mean the
+# market is rejecting prices rather than trending.
+MAX_WICK_SHARE_3H = 0.55
+
+
 def entry_eligibility_deadline(evidence: dict) -> float:
     cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
     if cvd_at is None:
@@ -227,7 +232,7 @@ def entry_structure(raw: list, position: str, now: float) -> dict | None:
 
 
 def trend_quality(candles: dict, position: str, now: float) -> dict:
-    """Reject chop and unstable candle ranges; keep metrics for the agent."""
+    """Reject chop, large wicks and unstable candle ranges; keep metrics for the agent."""
     primary = candles.get("15")
     hourly = candles.get("60")
     reasons = []
@@ -256,6 +261,12 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
     typical = median(ranges)
     largest_share = max(abs(move) for move in moves) / gross if gross else 0.0
     range_expansion = max(ranges) / typical if typical else None
+    total_range = sum(ranges)
+    wick_share = (
+        1 - sum(abs(row[4] - row[1]) for row in rows) / total_range
+        if total_range
+        else 1.0
+    )
     expected = "DOWN" if position == "short" else "UP"
     if primary["regime"]["directional"] not in {expected, "NONE"} or efficiency < 0.35:
         reasons.append("Choppy or unconfirmed directional 15m trend")
@@ -263,10 +274,15 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
         reasons.append("Hourly trend opposes the entry")
     if range_expansion is None or range_expansion > 3:
         reasons.append("Unstable move: a candle range exceeds three times the median")
+    if wick_share > MAX_WICK_SHARE_3H:
+        reasons.append(
+            f"Choppy large-wick candles: wicks exceed {MAX_WICK_SHARE_3H:.0%} of 3h candle range"
+        )
     return {
         "directional_efficiency_3h": efficiency,
         "largest_move_share_3h": largest_share,
         "max_range_vs_median_3h": range_expansion,
+        "wick_share_3h": wick_share,
         "microregime_directional": primary["regime"]["directional"],
         "microregime_oscillation_intensity": primary["regime"]["oscillation_intensity"],
         "macroregime_directional": hourly["regime"]["directional"],

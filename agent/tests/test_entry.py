@@ -82,9 +82,9 @@ def trends(position="long"):
     rows = [
         [
             i * 900000,
-            100 + i * direction,
-            101 + i * direction,
-            99 + i * direction,
+            100 + i * direction - 1.2 * direction,
+            max(100 + i * direction, 100 + i * direction - 1.2 * direction) + 0.3,
+            min(100 + i * direction, 100 + i * direction - 1.2 * direction) - 0.3,
             100 + i * direction,
             10,
         ]
@@ -325,6 +325,7 @@ def test_three_hour_trend_requires_consecutive_candles_even_with_good_overall_co
     [
         "chop",
         "wide_wick",
+        "large_wicks",
         "opposing_15m",
         "opposing_hour",
         "stale_hour",
@@ -336,6 +337,10 @@ def test_entry_rejects_chop_wide_ranges_and_opposing_or_missing_macro_trend(inva
     if invalid == "chop":
         for i, row in enumerate(candles["15"]["recent_candles"]):
             row[4] = 100 + i % 2
+    elif invalid == "large_wicks":
+        for row in candles["15"]["recent_candles"]:
+            row[2] += 2
+            row[3] -= 2
     elif invalid == "wide_wick":
         candles["15"]["recent_candles"][-1][2] = 150
     elif invalid == "opposing_hour":
@@ -646,6 +651,20 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     store.observe(snapshot(NOW - timedelta(minutes=15)))
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
     market.sources["contract"].data["symbol"] = SYMBOL
+    # Short wicks keep the shared fixture below the large-wick gate.
+    for name, source in market.sources.items():
+        if name.startswith("candles_"):
+            source.data = [
+                [
+                    row[0],
+                    row[1],
+                    max(row[1], row[4]) + 0.2,
+                    min(row[1], row[4]) - 0.2,
+                    row[4],
+                    row[5],
+                ]
+                for row in source.data
+            ]
     if position == "short":
         for name, source in market.sources.items():
             if name.startswith("candles_"):
