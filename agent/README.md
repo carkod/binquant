@@ -36,13 +36,10 @@ Ask your coding agent to run either skill:
 | `/entry-strategies` | Finds potential long or short entries from fresh market evidence and provides dashboard links for manual bot creation. |
 | `/exit-params` | Assesses active futures bots and sends proposed exit-parameter changes to Telegram for your approval. |
 
-You can narrow an assessment to a symbol or bot, for example:
-
-```text
-/entry-strategies SOLUSDTM
-/exit-params FOLKSUSDTM
-/exit-params <bot UUID>
-```
+`/entry-strategies` can be narrowed to a symbol, for example
+`/entry-strategies SOLUSDTM`. `/exit-params` always assesses all active bots; a
+symbol or bot UUID in the request does not narrow it. To restrict it, say so
+explicitly, for example "only FOLKSUSDTM".
 
 Ask the agent to start, stop, or check the exit Telegram listener. While it is
 running, approve or deny parameter proposals in Telegram, or send
@@ -51,8 +48,8 @@ deactivate the newest active terminal bot for that symbol. Only the configured
 approver can authorize these actions.
 
 Invoking either skill starts its own background schedule: assess immediately,
-then every 15 minutes until you ask to stop that skill. Symbol and bot filters
-are retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
+then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
+filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
 skills" to stop the corresponding schedules. The Telegram approval listener
 remains separate so existing proposals can still be approved or denied.
 
@@ -68,7 +65,8 @@ delivery remains opt-in; local results include the decisions and reasons.
 | Stop assessments | `uv run python -m agent.entry.main stop` | `uv run python -m agent.exit.main unwatch` |
 | Inspect schedule and latest result | `uv run python -m agent.entry.main status` | `uv run python -m agent.exit.main watch-status` |
 
-Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`.
+Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`,
+to restrict the scope; exit `watch` assesses all active bots without them.
 Use `--notify` for Telegram delivery; exit proposals still need approval through
 the listener (`agent.exit.main start`). Logs, launchd files and latest results
 live in `agent/runtime/schedules/`. Explicit single assessments still use
