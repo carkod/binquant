@@ -9,6 +9,7 @@ from pybinbot import (
     FastestMoversSnapshot,
     GainersLosersSnapshot,
     MarketBreadthSeries,
+    Position,
     timestamp_sort_key,
 )
 
@@ -66,7 +67,11 @@ def entry_breadth(payload: dict, now: float) -> dict[str, Any]:
         "gainers": up,
         "losers": down,
         "side": "Falling" if down > up else "Rising" if up > down else None,
-        "position": "short" if down > up else "long" if up > down else None,
+        "position": Position.short
+        if down > up
+        else Position.long
+        if up > down
+        else None,
     }
 
 
@@ -128,10 +133,12 @@ def ranked_candidates(
     candidates = []
     # Breadth determines assessment order, not an exclusive trade direction.
     positions = (
-        ("short", "long") if breadth["position"] == "short" else ("long", "short")
+        (Position.short, Position.long)
+        if breadth["position"] == Position.short
+        else (Position.long, Position.short)
     )
     for position in positions:
-        short = position == "short"
+        short = position == Position.short
         movers = current.losers if short else current.gainers
         old_movers = previous.losers if short else previous.gainers
         old_members = {
@@ -183,7 +190,7 @@ def ranked_candidates(
     return candidates
 
 
-def entry_structure(raw: list, position: str, now: float) -> dict | None:
+def entry_structure(raw: list, position: Position, now: float) -> dict | None:
     """Confirm an unbroken directional swing using two closed bars on each side.
 
     Scale minimum swing separation to recent range instead of requiring a 5%
@@ -202,7 +209,7 @@ def entry_structure(raw: list, position: str, now: float) -> dict | None:
         )
     ):
         return None
-    short = position == "short"
+    short = position == Position.short
     direction = -1 if short else 1
     values = [row[2 if short else 3] for row in rows]
     swings = fractal_indices(values, highs=short)
@@ -231,7 +238,7 @@ def entry_structure(raw: list, position: str, now: float) -> dict | None:
     }
 
 
-def trend_quality(candles: dict, position: str, now: float) -> dict:
+def trend_quality(candles: dict, position: Position, now: float) -> dict:
     """Reject chop, large wicks and unstable candle ranges; keep metrics for the agent."""
     primary = candles.get("15")
     hourly = candles.get("60")
@@ -255,19 +262,21 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
         reasons.append("Fresh, sufficiently complete hourly trend required")
     moves = [right[4] - left[4] for left, right in pairwise(rows)]
     gross = sum(abs(move) for move in moves)
-    direction = -1 if position == "short" else 1
+    direction = -1 if position == Position.short else 1
     efficiency = sum(moves) * direction / gross if gross else 0.0
-    ranges = [row[2] - row[3] for row in rows]
+    # The first close anchors the 12 returns; its candle precedes the 3h window.
+    range_rows = rows[1:]
+    ranges = [row[2] - row[3] for row in range_rows]
     typical = median(ranges)
     largest_share = max(abs(move) for move in moves) / gross if gross else 0.0
     range_expansion = max(ranges) / typical if typical else None
     total_range = sum(ranges)
     wick_share = (
-        1 - sum(abs(row[4] - row[1]) for row in rows) / total_range
+        1 - sum(abs(row[4] - row[1]) for row in range_rows) / total_range
         if total_range
         else 1.0
     )
-    expected = "DOWN" if position == "short" else "UP"
+    expected = "DOWN" if position == Position.short else "UP"
     if primary["regime"]["directional"] not in {expected, "NONE"} or efficiency < 0.35:
         reasons.append("Choppy or unconfirmed directional 15m trend")
     if hourly["regime"]["directional"] not in {expected, "NONE"}:
@@ -291,8 +300,8 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
     }
 
 
-def momentum_matches_any_timeframe(candles: dict, position: str) -> bool:
-    expected = "UP" if position == "long" else "DOWN"
+def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
+    expected = "UP" if position == Position.long else "DOWN"
     return any(
         candles.get(str(minutes), {}).get("regime", {}).get("directional") == expected
         for minutes in (3, 5, 15, 60)

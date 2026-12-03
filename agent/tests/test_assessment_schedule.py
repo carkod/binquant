@@ -13,9 +13,11 @@ from uuid import uuid4
 import pytest
 
 from agent.entry.decisions import EntryDecision
+from agent.entry import worker as entry_worker
 from agent.exit.proposals import ExitDecision
 from agent.exit.worker import prepare_assessments
 from agent.shared import decision_runner, schedule
+from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import bot as bot, config as config, store as store
 
 
@@ -354,6 +356,100 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
     assert calls[1] == (
         {"symbol": "SOLUSDTM"} if workflow == "entry" else {"bot_id": identifier}
     )
+
+
+@pytest.mark.asyncio
+async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reject_expired_entries(
+    tmp_path, monkeypatch, config
+):
+    clock = [time()]
+    monkeypatch.setattr(decision_runner, "time", lambda: clock[0])
+    monkeypatch.setattr(entry_worker, "time", lambda: clock[0])
+    monkeypatch.setattr(entry_worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(decision_runner, "load_config", lambda: config)
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    api = Mock()
+    api.active_futures_bots.return_value = []
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
+    telegram = AsyncMock()
+    telegram.__aenter__.return_value = telegram
+    monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
+    choices = [
+        ("LOWUSDTM", 40, "ENTER"),
+        ("EXPIREDUSDTM", 99, "ENTER"),
+        ("TIEAUSDTM", 80, "ENTER"),
+        ("HELDUSDTM", 100, "HOLD"),
+        ("HIGHUSDTM", 95, "ENTER"),
+        ("TIEBUSDTM", 80, "ENTER"),
+    ]
+    rows = []
+    decisions = {}
+    for symbol, score, action in choices:
+        path = entry_worker.evidence_path(symbol)
+        path.write_text(
+            json.dumps(
+                {
+                    "evidence": {
+                        "symbol": symbol,
+                        "captured_at": clock[0],
+                        "eligible_until": clock[0]
+                        + (5 if symbol == "EXPIREDUSDTM" else 90),
+                        "candidate": {
+                            "symbol": symbol,
+                            "position": "long",
+                            "strategy": "moonshot",
+                            "side": "Rising",
+                            "rank": 1,
+                            "snapshot_recorded_at": clock[0],
+                        },
+                        "entry_breadth": {"observed_at": clock[0]},
+                        "blockers": [],
+                        "score": 100,
+                    }
+                }
+            )
+        )
+        rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
+        decisions[symbol] = EntryDecision(
+            action=action,
+            score=score,
+            entry_price=100 if action == "ENTER" else None,
+            invalidation_price=95 if action == "ENTER" else None,
+            methods=["Structure"],
+            timeframes=["15m"],
+            reason="Assessed setup",
+        )
+    monkeypatch.setattr(
+        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
+    )
+
+    async def decide(_workflow, path):
+        assert telegram.send_message.await_count == 0
+        evidence = json.loads(path.read_text())["evidence"]
+        assert clock[0] < evidence["eligible_until"]
+        clock[0] += 2
+        return decisions[evidence["symbol"]]
+
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    results = await decision_runner.assess_once("entry", notify=True)
+    messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
+    assert [message.split(" — ")[0].removeprefix("<b>") for message in messages] == [
+        "HIGHUSDTM",
+        "TIEAUSDTM",
+        "TIEBUSDTM",
+        "LOWUSDTM",
+    ]
+    assert [
+        int(message.split("Setup score: ")[1].split("/")[0]) for message in messages
+    ] == [95, 80, 80, 40]
+    expired = next(row for row in results if row["symbol"] == "EXPIREDUSDTM")
+    assert expired["status"] == "error"
+    assert store.previous_decision("EXPIREDUSDTM") is None
+    held = store.previous_decision("HELDUSDTM")
+    assert held is not None
+    assert held["action"] == "HOLD"
+    assert all(not Path(row["evidence_file"]).exists() for row in rows)
 
 
 @pytest.mark.asyncio

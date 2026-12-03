@@ -6,7 +6,7 @@ import logging
 from time import time
 from uuid import UUID
 
-from pybinbot import BotModel, FuturesMarketSnapshot
+from pybinbot import BotModel, FuturesMarketSnapshot, MarketObservation
 from telegram import Bot
 
 from agent.exit.approvals import send_proposal
@@ -18,7 +18,7 @@ from agent.exit.proposals import (
 )
 from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, RUNTIME_DIR
 from agent.shared.models import WorkflowConfig
-from agent.shared.context import build_market_context
+from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import (
     ProductionApi,
     ProductionApiError,
@@ -91,6 +91,39 @@ async def prepare_assessments(
             if market is None or time() - market.captured_at > 30:
                 market = await asyncio.to_thread(api.market_snapshot, bot.pair)
                 markets[bot.pair] = market
+            fallback_intervals = {
+                minutes
+                for minutes in (3, 5)
+                if not has_recent_candles(market, minutes, time())
+            }
+            candle_fallbacks = {}
+            if fallback_intervals and isinstance(api, ProductionApi):
+                try:
+                    fetched = await asyncio.to_thread(
+                        api.market_candle_fallbacks, bot.pair, fallback_intervals
+                    )
+                except Exception as error:
+                    fetched = {
+                        minutes: {"error": type(error).__name__}
+                        for minutes in fallback_intervals
+                    }
+                for minutes, candle_data in fetched.items():
+                    if "data" not in candle_data:
+                        candle_fallbacks[str(minutes)] = {
+                            "source": "kucoin_futures_uta",
+                            "error": candle_data.get("error", "Unavailable"),
+                        }
+                        continue
+                    market.sources[f"candles_{minutes}"] = MarketObservation(
+                        observed_at=candle_data["observed_at"],
+                        data=candle_data["data"],
+                    )
+                    candle_fallbacks[str(minutes)] = {
+                        "source": "kucoin_futures_uta",
+                        "interval": candle_data["source_interval"],
+                        "observed_at": candle_data["observed_at"],
+                        "bars": len(candle_data["data"]),
+                    }
             benchmark = markets.get("XBTUSDTM")
             if benchmark is None or time() - benchmark.captured_at > 30:
                 try:
@@ -106,6 +139,8 @@ async def prepare_assessments(
                 benchmark,
                 bot=bot,
             )
+            if candle_fallbacks:
+                evidence["candle_fallbacks"] = candle_fallbacks
             if evidence["blockers"]:
                 store.supersede_pending(bot.id)
                 reason = evidence["blockers"]

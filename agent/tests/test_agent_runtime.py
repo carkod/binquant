@@ -22,10 +22,14 @@ from agent.shared.context import (
     build_market_context,
     candle_context,
     cvd_context,
+    has_recent_candles,
     liquidity_context,
     regime_measures,
 )
-from agent.shared.production import ProductionApi, ProductionApiError
+from agent.shared.production import (
+    ProductionApi,
+    ProductionApiError,
+)
 from agent.tests.test_agent import (
     bot as bot,
 )
@@ -170,6 +174,16 @@ def test_candle_context_calculates_multiple_indicators_from_completed_bars(minut
     assert evidence["recent_candles"][-1] == rows[-2]
     assert evidence["recent_coverage"] == 1
     assert len(evidence["recent_candles"]) == 40
+
+
+def test_recent_candle_check_requires_complete_fresh_history():
+    now = time()
+    market = market_snapshot(now)
+
+    assert has_recent_candles(market, 15, now)
+
+    market.sources["candles_15"].data = market.sources["candles_15"].data[:-30]
+    assert not has_recent_candles(market, 15, now)
 
 
 @pytest.mark.parametrize(
@@ -484,6 +498,38 @@ def test_market_snapshot_uses_the_pybinbot_client(config, monkeypatch):
         url=f"{config.api_base_url}/charts/futures-market",
         params={"symbol": snapshot.symbol},
         timeout=(5, 90),
+    )
+
+
+def test_kucoin_candle_fallback_uses_native_uta_futures_intervals(config, monkeypatch):
+    api = ProductionApi(config)
+    rows = [
+        [120, "100", "102", "99", "101", "5", "505"],
+        [60, "99", "101", "98", "100", "4", "400"],
+    ]
+    response = Mock(data={"list": rows})
+    request = Mock(return_value=response)
+    monkeypatch.setattr(api.kucoin_uta_market, "get_klines", request)
+
+    result = api.market_candle_fallbacks("ZECUSDTM", {3, 5, 15, 60, 1440})
+
+    assert result[3]["source_interval"] == "3min"
+    assert result[3]["data"] == [
+        [60_000, 99, 101, 98, 100, 4],
+        [120_000, 100, 102, 99, 101, 5],
+    ]
+    assert [call.kwargs["interval"] for call in request.call_args_list] == [
+        "3min",
+        "5min",
+        "15min",
+        "1hour",
+        "1day",
+    ]
+    assert all(
+        call.kwargs["tradeType"] == "FUTURES"
+        and call.kwargs["klineType"] == "TRADE"
+        and call.kwargs["symbol"] == "ZECUSDTM"
+        for call in request.call_args_list
     )
 
 

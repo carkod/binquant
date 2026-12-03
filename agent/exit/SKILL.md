@@ -115,14 +115,16 @@ Configuration comes from binquant's `.env`, `.env.local` and `agent/.env`:
 `TELEGRAM_USER_ID`. Never print credentials or pass them to the model. See
 [human usage guide](../README.md) when needed.
 
-The production API must include `GET /charts/futures-market`. If `prepare`
-reports that endpoint is missing, explain that the API changes need deployment.
-Do not silently fetch substitute local data or decide from data you fetched
-another way.
-Its snapshot must include `candles_3`, `candles_5` and `candles_15`. Missing,
-stale or insufficiently complete data on any of these timeframes keeps the
-current parameters. Missing 3m data on an older API deployment requires deploying
-the updated binbot API before the expanded assessment can run.
+The primary market snapshot comes from Binbot's
+GET /charts/futures-market through pybinbot. If its 3m or 5m candles are
+missing, stale or incomplete, the local exit worker fills those timeframes from
+KuCoin's public UTA futures Kline endpoint through the installed SDK transport
+exposed by pybinbot's KuCoin client. Query its native 3m and 5m intervals
+directly; never aggregate or reconstruct bars from a smaller interval. The
+evidence records the source interval and fetch time. Apply the same freshness,
+bar-count and coverage checks to fallback bars. Missing or insufficient 3m,
+5m or 15m candles still keeps current parameters. The 15m source remains the
+Binbot snapshot.
 
 The model can choose ATR, Bollinger bands, structure, CVD or combinations. Its
 policy is [prompt.md](prompt.md); fixed range multiples are

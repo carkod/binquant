@@ -69,6 +69,26 @@ def completed_candles(raw: list, minutes: int, now: float) -> list:
     return candles
 
 
+def has_recent_candles(market: FuturesMarketSnapshot, minutes: int, now: float) -> bool:
+    """Check that a candle source has fresh, sufficiently complete history."""
+    source = market.sources.get(f"candles_{minutes}")
+    if source is None or source.error or source.observed_at > now + 10:
+        return False
+    try:
+        rows = completed_candles(source.data, minutes, now)
+    except TypeError, ValueError:
+        return False
+    if not rows or len(rows) < 100:
+        return False
+    interval_ms = minutes * 60_000
+    latest_closed_at = rows[-1][0] / 1000 + minutes * 60
+    if now - latest_closed_at > minutes * 60 + 60:
+        return False
+    recent = rows[-96:]
+    coverage = len(recent) / ((recent[-1][0] - recent[0][0]) / interval_ms + 1)
+    return coverage >= 0.9
+
+
 def candle_context(
     raw: list, minutes: int, now: float, position: str
 ) -> dict[str, Any]:

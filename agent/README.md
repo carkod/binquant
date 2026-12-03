@@ -82,7 +82,10 @@ establish an exact historical rank or list-entry time.
 
 Exit assessments compare completed 3m, 5m and 15m snapshots for pullbacks,
 momentum and volatility before choosing whether to change parameters, with 1h
-and daily context for the broader trend. All three short timeframes must be
-fresh and sufficiently complete. The binbot API deployment must supply
-`candles_3` through `/charts/futures-market`; older deployments keep assessments
-on HOLD until updated.
+and daily context for the broader trend. Entry assessments use 5m, 15m, 1h and
+daily candles. Binbot snapshots are primary; when required candles are missing,
+stale or incomplete, the workers query KuCoin's public UTA futures Kline
+endpoint for native intervals. Candles are never aggregated or reconstructed.
+Each fallback records its source and observation time and must pass freshness,
+bar-count and coverage checks. Missing non-candle context and still-insufficient
+candle history remain visible as blockers or unknown evidence.
