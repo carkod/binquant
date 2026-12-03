@@ -147,8 +147,8 @@ def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
     previous = snapshot(NOW - timedelta(minutes=15), **{side: ("OTHERUSDTM",)})
     counts = entry_breadth(breadth(30, 20) if position == "long" else breadth(), STAMP)
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
-    assert rows[0]["blockers"] == ["Already in the previous top five"]
-    assert rows[1]["blockers"] == []
+    assert rows[0]["soft_gates"] == ["Already in the previous top five"]
+    assert rows[1]["soft_gates"] == []
     assert rows[1]["rank"] == 2
     assert rows[1]["position"] == position
     assert rows[1]["strategy"] == ("moonshot" if position == "long" else "skyfall")
@@ -204,7 +204,10 @@ def test_three_hour_directional_change_must_strictly_exceed_three_percent(
         entry_breadth(breadth(), STAMP),
         STAMP,
     )
-    assert (not rows[0]["blockers"]) is eligible
+    assert (
+        "Aligned 1h move and strictly greater than 3% 3h move required"
+        in rows[0]["soft_gates"]
+    ) is (not eligible)
 
 
 @pytest.mark.parametrize("position", ["long", "short"])
@@ -220,7 +223,7 @@ def test_new_fastest_mover_can_also_be_a_24h_leader_against_breadth(position):
         entry_breadth(counts, STAMP),
         STAMP,
     )
-    assert rows[0]["blockers"] == []
+    assert rows[0]["soft_gates"] == []
     assert rows[0]["position"] == position
     assert rows[0]["leader_rank"] == 1
     assert rows[0]["breadth_alignment"] == "opposed"
@@ -461,6 +464,7 @@ def prepared(tmp_path, monkeypatch):
 def decision(action="ENTER", entry=100, invalidation=95):
     return EntryDecision(
         action=action,
+        score=80,
         entry_price=entry,
         invalidation_price=invalidation,
         methods=["structure", "CVD"],

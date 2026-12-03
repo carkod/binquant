@@ -179,7 +179,11 @@ def hold(workflow):
     }
     if workflow == "entry":
         return EntryDecision(
-            action="HOLD", entry_price=None, invalidation_price=None, **rationale
+            action="HOLD",
+            score=80,
+            entry_price=None,
+            invalidation_price=None,
+            **rationale,
         )
     return ExitDecision(
         action="HOLD",

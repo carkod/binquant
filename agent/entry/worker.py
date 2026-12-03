@@ -131,7 +131,9 @@ async def prepare_entries(
                     if not momentum_matches_any_timeframe(
                         evidence["candles"], candidate["position"]
                     ):
-                        soft_gates.append("No available timeframe aligns with entry momentum")
+                        soft_gates.append(
+                            "No available timeframe aligns with entry momentum"
+                        )
                         score -= 15
                     score = max(0, score)
                     if not blockers:

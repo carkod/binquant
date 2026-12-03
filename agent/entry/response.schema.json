@@ -34,7 +34,6 @@
       "type": "string"
     },
     "score": {
-      "default": 0,
       "maximum": 100,
       "minimum": 0,
       "title": "Score",
@@ -70,6 +69,7 @@
     "timeframes",
     "reason",
     "action",
+    "score",
     "entry_price",
     "invalidation_price"
   ],
