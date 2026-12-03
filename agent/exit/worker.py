@@ -64,12 +64,18 @@ def evidence_path(bot_id: UUID):
 
 
 async def prepare_assessments(
-    api: ProductionApi, store: WorkflowStore, *, symbol: str | None = None
+    api: ProductionApi,
+    store: WorkflowStore,
+    *,
+    symbol: str | None = None,
+    bot_id: UUID | None = None,
 ) -> list[dict]:
     """Fetch fresh evidence for the active bots and save it for the deciding agent."""
     bots = await asyncio.to_thread(api.active_futures_bots)
     if symbol:
         bots = [bot for bot in bots if bot.pair == symbol.upper()]
+    if bot_id is not None:
+        bots = [bot for bot in bots if bot.id == bot_id]
     RUNTIME_DIR.mkdir(exist_ok=True)
     markets: dict[str, FuturesMarketSnapshot] = {}
     results = []

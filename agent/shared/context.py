@@ -136,7 +136,7 @@ def candle_context(
         else None,
         "regime": regime_measures([row[4] for row in candles]),
         "structure": structure(candles, position),
-        "recent_candles": candles[-(40 if minutes == 15 else 12) :],
+        "recent_candles": candles[-(40 if minutes <= 15 else 12) :],
         "volume_ratio_last_vs_20": candles[-1][5] / frame["volume"].tail(20).mean()
         if frame["volume"].tail(20).mean() > 0
         else None,
@@ -305,7 +305,7 @@ async def build_market_context(
     if not -10 <= now - market.captured_at <= 180:
         blockers.append("Market snapshot is stale or future-dated")
     candles = {}
-    for minutes in (5, 15, 60, 1440):
+    for minutes in (3, 5, 15, 60, 1440) if bot is not None else (5, 15, 60, 1440):
         try:
             source = market.sources[f"candles_{minutes}"]
             if source.error or source.observed_at > now + 10:
@@ -321,16 +321,19 @@ async def build_market_context(
         except KeyError, TypeError, ValueError:
             warnings.append(f"{minutes}m candles unavailable")
     evidence["candles"] = candles
-    primary = candles.get("15")
-    if (
-        not primary
-        or primary["bars"] < 100
-        or primary["recent_coverage"] < 0.9
-        or now - primary["last_closed_at"] > 1020
-    ):
-        blockers.append("Recent, sufficiently complete 15m candles are required")
-    else:
-        evidence["baseline_parameters"] = recommend(primary["range_median_6h_pct"])
+    for minutes in (3, 5, 15) if bot is not None else (15,):
+        context = candles.get(str(minutes))
+        if (
+            not context
+            or context["bars"] < 100
+            or context["recent_coverage"] < 0.9
+            or now - context["last_closed_at"] > minutes * 60 + 60
+        ):
+            blockers.append(
+                f"Recent, sufficiently complete {minutes}m candles are required"
+            )
+        elif minutes == 15:
+            evidence["baseline_parameters"] = recommend(context["range_median_6h_pct"])
     relationship = btc_relationship(market, benchmark, now)
     evidence["btc_risk"] = relationship
     if relationship["status"] == "unavailable":

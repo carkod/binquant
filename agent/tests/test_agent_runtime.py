@@ -120,7 +120,7 @@ def market_snapshot(now):
             data=[{"price": 110, "size": 10, "side": "buy", "ts": int(now * 1e9)}],
         ),
     }
-    for minutes in (5, 15, 60, 1440):
+    for minutes in (3, 5, 15, 60, 1440):
         sources[f"candles_{minutes}"] = MarketObservation(
             observed_at=now, data=candle_rows(now, minutes)
         )
@@ -158,16 +158,18 @@ def mock_production(api, now, bot):
     api.client.get_signals.return_value = []
 
 
-def test_candle_context_calculates_multiple_indicators_from_completed_bars():
+@pytest.mark.parametrize("minutes", [3, 5, 15])
+def test_candle_context_calculates_multiple_indicators_from_completed_bars(minutes):
     now = time()
-    rows = candle_rows(now)
+    rows = candle_rows(now, minutes)
     rows.append([int(now * 1000), 999, 1000, 998, 999, 1])
-    evidence = candle_context(rows, 15, now, "long")
+    evidence = candle_context(rows, minutes, now, "long")
     assert evidence["bars"] == 120
     assert evidence["indicators"]["14_ATR"] == pytest.approx(2)
     assert evidence["indicators"]["bb_lower"] < evidence["indicators"]["bb_upper"]
     assert evidence["recent_candles"][-1] == rows[-2]
     assert evidence["recent_coverage"] == 1
+    assert len(evidence["recent_candles"]) == 40
 
 
 @pytest.mark.parametrize(
@@ -246,7 +248,7 @@ async def test_production_context_includes_live_position_risk_and_all_available_
     assert evidence["position_metrics"]["loss_at_stop_usdt"] == pytest.approx(
         2 * 0.01 * 100 * 0.03
     )
-    assert set(evidence["candles"]) == {"5", "15", "60", "1440"}
+    assert set(evidence["candles"]) == {"3", "5", "15", "60", "1440"}
     assert {
         "exchange_position",
         "market_cvd",
@@ -256,6 +258,44 @@ async def test_production_context_includes_live_position_risk_and_all_available_
         "liquidity",
         "breadth",
     } <= evidence.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minutes", [3, 5, 15])
+@pytest.mark.parametrize(
+    "invalid", ["missing", "failed", "future", "stale", "short_history", "gapped"]
+)
+async def test_exit_assessment_holds_when_a_required_short_timeframe_is_unavailable(
+    bot, store, minutes, invalid
+):
+    now = time()
+    api = Mock()
+    mock_production(api, now, bot)
+    snapshot = market_snapshot(now)
+    name = f"candles_{minutes}"
+    if invalid == "missing":
+        del snapshot.sources[name]
+    elif invalid == "failed":
+        snapshot.sources[name].error = "Timeout"
+    elif invalid == "future":
+        snapshot.sources[name].observed_at = now + 60
+    elif invalid == "stale":
+        for row in snapshot.sources[name].data:
+            row[0] -= (minutes * 60 + 61) * 1000
+    elif invalid == "short_history":
+        snapshot.sources[name].data = candle_rows(now, minutes, count=90)
+    else:
+        del snapshot.sources[name].data[-80:-60]
+    api.active_futures_bots.return_value = [bot]
+    api.market_snapshot.return_value = snapshot
+    result = await prepare_assessments(api, store)
+    assert result[0]["status"] == "held"
+    assert (
+        f"Recent, sufficiently complete {minutes}m candles are required"
+        in result[0]["reason"]
+    )
+    assert store.previous_decision(bot.id)["action"] == "HOLD"
+    assert not worker.evidence_path(bot.id).exists()
 
 
 @pytest.mark.asyncio
@@ -292,7 +332,7 @@ async def test_full_assessment_proposes_exact_agent_values_and_suppresses_duplic
             stop_loss=2.5, trailing_profit=4, trailing_deviation=1
         ),
         methods=["ATR", "symbol CVD"],
-        timeframes=["15m"],
+        timeframes=["3m", "5m", "15m", "1h", "1d"],
         reason="Volatility and adverse flow support tighter protection.",
     )
     transport = Mock(

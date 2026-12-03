@@ -50,9 +50,29 @@ running, approve or deny parameter proposals in Telegram, or send
 deactivate the newest active terminal bot for that symbol. Only the configured
 approver can authorize these actions.
 
-Assessments run when requested. Keep the local computer awake and online for
-the Telegram listener. No prompt editing, database queries, or terminal commands
-are needed to use the skills.
+Invoking either skill starts its own background schedule: assess immediately,
+then every 15 minutes until you ask to stop that skill. Symbol and bot filters
+are retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
+skills" to stop the corresponding schedules. The Telegram approval listener
+remains separate so existing proposals can still be approved or denied.
+
+Scheduled assessments require macOS, the installed Codex CLI logged in with
+`codex login`, and this computer awake and online. They use the existing prompt,
+schema, production client and decision validation. Overlapping runs are skipped;
+expired evidence and failures wait for the next fresh assessment. Telegram
+delivery remains opt-in; local results include the decisions and reasons.
+
+| Operation | Entry | Exit |
+| --- | --- | --- |
+| Start now and every 15 minutes | `uv run python -m agent.entry.main watch` | `uv run python -m agent.exit.main watch` |
+| Stop assessments | `uv run python -m agent.entry.main stop` | `uv run python -m agent.exit.main unwatch` |
+| Inspect schedule and latest result | `uv run python -m agent.entry.main status` | `uv run python -m agent.exit.main watch-status` |
+
+Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`.
+Use `--notify` for Telegram delivery; exit proposals still need approval through
+the listener (`agent.exit.main start`). Logs, launchd files and latest results
+live in `agent/runtime/schedules/`. Explicit single assessments still use
+`prepare` and `decide` without installing a schedule.
 
 Entry assessments inspect both Rising longs and Falling shorts. Market breadth
 sets priority and risk context; 24h leaderboard membership supports leadership
@@ -61,3 +81,10 @@ swings and a stable three-hour trend. These recommendation rules are separate
 from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling
 membership is available only for locally observed snapshots; candles cannot
 establish an exact historical rank or list-entry time.
+
+Exit assessments compare completed 3m, 5m and 15m snapshots for pullbacks,
+momentum and volatility before choosing whether to change parameters, with 1h
+and daily context for the broader trend. All three short timeframes must be
+fresh and sufficiently complete. The binbot API deployment must supply
+`candles_3` through `/charts/futures-market`; older deployments keep assessments
+on HOLD until updated.

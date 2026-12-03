@@ -10,6 +10,33 @@ the entry decision from fresh production evidence. This skill is separate from
 `exit-params` in [../exit/SKILL.md](../exit/SKILL.md), which manages existing
 bots. Entry recommendations never create or activate bots.
 
+## Start, inspect and stop recurring assessments
+
+A normal invocation starts an immediate background assessment and repeats every
+15 minutes until explicitly stopped. Run `uv run python -m agent.entry.main watch`,
+preserving an optional `--symbol SYMBOL`. Add `--notify` only when Telegram
+delivery is requested; otherwise decisions and dashboard links are saved locally.
+Use `uv run python -m agent.entry.main status` to inspect scheduling and the
+latest result. Wait for the first result and summarize its actual outcome;
+starting a schedule alone is not a completed assessment. Starting again with
+the same options is idempotent. A different scope requires stopping first.
+
+For "stop entry-strategies" or "stop running this skill", run
+`uv run python -m agent.entry.main stop`. This leaves exit assessments and the
+approval listener alone. A request to stop both skills stops both schedules.
+
+The local macOS launchd job uses the installed, logged-in Codex CLI to decide
+from fresh prepared evidence. It skips overlapping runs and expired evidence,
+records failures and tries a fresh cycle at the next interval. It requires the
+computer awake and online. It does not replay missed intervals after sleep.
+Keep runtime artifacts under `agent/runtime/schedules/`. Do not start another
+manual preparation while this workflow's background assessment is in progress.
+
+## Explicit single assessment
+
+If the user explicitly requests a single run without scheduling, follow these
+steps; the background worker uses the same preparation and decision functions.
+
 1. Run `uv run python -m agent.entry.main prepare`, optionally with
    `--symbol SYMBOL`. Assess both Rising/long and Falling/short top-five lists.
    Market breadth sets assessment order and supplies risk context, not a veto
@@ -33,7 +60,8 @@ The first `prepare` saves the current fastest-mover observation and reports
 warm-up. Production has no historical fastest-mover endpoint. Run again after
 the next distinct production snapshot (normally 15 minutes); never fabricate a
 previous ranking. The observations must be at most 45 minutes apart. Repeating
-the same snapshot keeps the same previous observation. No scheduler is started.
+the same snapshot keeps the same previous observation. Recurring runs preserve
+these observations; after a long interruption the history gate warms up again.
 
 The local entry rules require new top-five membership, aligned 1h momentum,
 strictly greater than 3% directional 3h movement, and an unbroken completed-15m

@@ -46,7 +46,7 @@
       "items": {
         "type": "string"
       },
-      "maxItems": 4,
+      "maxItems": 5,
       "minItems": 1,
       "title": "Timeframes",
       "type": "array"

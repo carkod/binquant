@@ -21,6 +21,7 @@ class ExitParameters(BaseModel):
 class ExitDecision(DecisionRationale):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    timeframes: list[str] = Field(min_length=1, max_length=5)
     action: Literal["HOLD", "UPDATE"]
     parameters: ExitParameters
 

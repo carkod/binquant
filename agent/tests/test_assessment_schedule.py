@@ -1,0 +1,364 @@
+import argparse
+import json
+import plistlib
+import sys
+from fcntl import LOCK_EX, LOCK_NB, flock
+from pathlib import Path
+from time import time
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+import pytest
+
+from agent.entry.decisions import EntryDecision
+from agent.exit.proposals import ExitDecision
+from agent.exit.worker import prepare_assessments
+from agent.shared import decision_runner, schedule
+from agent.tests.test_agent import bot as bot, config as config, store as store
+
+
+@pytest.fixture
+def scheduled(tmp_path, monkeypatch, config):
+    monkeypatch.setattr(schedule, "SCHEDULE_DIR", tmp_path)
+    monkeypatch.setattr(
+        schedule, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+    )
+    monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
+    monkeypatch.setattr(schedule, "load_config", lambda **_: config)
+    return tmp_path
+
+
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
+def test_watch_runs_immediately_every_15_minutes_and_retains_scope(
+    scheduled, monkeypatch, workflow
+):
+    scope = {"symbol": "SOLUSDTM"} if workflow == "entry" else {"bot_id": uuid4()}
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        Mock(side_effect=[{"scheduled": False}, {"scheduled": True}]),
+    )
+    launch = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(schedule.subprocess, "run", launch)
+    monkeypatch.setenv("SERVICE_PASSWORD", "secret")
+    assert schedule.start_schedule(workflow, notify=True, **scope)["scheduled"]
+    with (scheduled / f"{workflow}.plist").open("rb") as stream:
+        job = plistlib.load(stream)
+    assert job["RunAtLoad"] is True
+    assert job["StartInterval"] == 900
+    assert job["ProgramArguments"][:4] == [
+        sys.executable,
+        "-m",
+        "agent.shared.schedule",
+        workflow,
+    ]
+    option = "--symbol" if workflow == "entry" else "--bot-id"
+    assert job["ProgramArguments"][4:] == [
+        option,
+        str(next(iter(scope.values()))),
+        "--notify",
+    ]
+    assert set(job["EnvironmentVariables"]) == {"PATH"}
+    launch.assert_called_once()
+
+
+@pytest.mark.usefixtures("scheduled")
+def test_repeated_watch_does_not_start_another_job_and_changed_scope_requires_stop(
+    monkeypatch,
+):
+    arguments = [
+        sys.executable,
+        "-m",
+        "agent.shared.schedule",
+        "entry",
+        "--symbol",
+        "SOLUSDTM",
+    ]
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        lambda _: {"scheduled": True, "arguments": arguments},
+    )
+    launch = Mock()
+    monkeypatch.setattr(schedule.subprocess, "run", launch)
+    assert schedule.start_schedule("entry", symbol="SOLUSDTM")["scheduled"]
+    with pytest.raises(RuntimeError, match="different options"):
+        schedule.start_schedule("entry", symbol="XBTUSDTM")
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
+@pytest.mark.usefixtures("scheduled")
+def test_stop_only_removes_the_requested_skill_schedule(monkeypatch, workflow):
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        Mock(side_effect=[{"scheduled": True}, {"scheduled": False}]),
+    )
+    launch = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(schedule.subprocess, "run", launch)
+    assert not schedule.stop_schedule(workflow)["scheduled"]
+    assert launch.call_args.args[0] == [
+        "launchctl",
+        "bootout",
+        f"gui/{schedule.os.getuid()}/in.binquant.{workflow}-assessments",
+    ]
+
+
+@pytest.mark.usefixtures("scheduled")
+def test_foreign_checkout_schedule_is_not_stopped(monkeypatch):
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        lambda _: {"scheduled": False, "conflicting_service": True},
+    )
+    with pytest.raises(RuntimeError, match="another checkout"):
+        schedule.stop_schedule("exit")
+
+
+@pytest.mark.usefixtures("scheduled")
+def test_status_distinguishes_an_idle_schedule_from_an_active_assessment(monkeypatch):
+    response = SimpleNamespace(
+        returncode=0,
+        stdout=f"state = waiting\n working directory = {schedule.REPOSITORY_DIR}\n agent.shared.schedule\n",
+    )
+    monkeypatch.setattr(schedule.subprocess, "run", Mock(return_value=response))
+    status = schedule.schedule_status("entry")
+    assert status["scheduled"] is True
+    assert status["assessing"] is False
+
+
+def test_overlapping_assessment_is_skipped(scheduled, monkeypatch):
+    run = AsyncMock()
+    monkeypatch.setattr(schedule, "run_tick", run)
+    monkeypatch.setattr(sys, "argv", ["schedule", "entry"])
+    with (scheduled / "entry.lock").open("w") as lock:
+        flock(lock, LOCK_EX | LOCK_NB)
+        schedule.main()
+    run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_tick_records_failure_without_disabling_future_intervals(
+    scheduled, monkeypatch
+):
+    monkeypatch.setattr(
+        schedule, "assess_once", AsyncMock(side_effect=RuntimeError("private details"))
+    )
+    args = argparse.Namespace(workflow="exit", symbol=None, bot_id=None, notify=False)
+    await schedule.run_tick(args)
+    result = json.loads((scheduled / "exit-result.json").read_text())
+    assert result["error"] == "RuntimeError"
+    assert result["finished_at"] >= result["started_at"]
+
+
+def prepared_file(tmp_path, *, expired=False):
+    path = tmp_path / "evidence.json"
+    path.write_text(
+        json.dumps(
+            {
+                "evidence": {"captured_at": time() - (200 if expired else 0)},
+                "parameters": {
+                    "stop_loss": 3,
+                    "trailing_profit": 4,
+                    "trailing_deviation": 2,
+                },
+            }
+        )
+    )
+    return path
+
+
+def hold(workflow):
+    rationale = {
+        "methods": ["Structure"],
+        "timeframes": ["15m"],
+        "reason": "No supported change",
+    }
+    if workflow == "entry":
+        return EntryDecision(
+            action="HOLD", entry_price=None, invalidation_price=None, **rationale
+        )
+    return ExitDecision(
+        action="HOLD",
+        parameters={"stop_loss": 3, "trailing_profit": 4, "trailing_deviation": 2},
+        **rationale,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
+async def test_codex_returns_validated_json_without_service_secrets_or_shell_access(
+    tmp_path, monkeypatch, workflow
+):
+    path = prepared_file(tmp_path)
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
+    monkeypatch.setenv("SERVICE_PASSWORD", "private-password")
+    captured: dict[str, Any] = {}
+
+    async def launch(*args, **kwargs):
+        captured.update(arguments=args, options=kwargs)
+        Path(args[args.index("--output-last-message") + 1]).write_text(
+            hold(workflow).model_dump_json()
+        )
+        return SimpleNamespace(
+            returncode=0, communicate=AsyncMock(return_value=(None, None))
+        )
+
+    monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
+    result = await decision_runner.decide_from_evidence(workflow, path)
+    assert result == hold(workflow)
+    assert "SERVICE_PASSWORD" not in captured["options"]["env"]
+    args = captured["arguments"]
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    assert args[args.index("--disable") + 1] == "shell_tool"
+    assert "--output-schema" in args
+
+
+@pytest.mark.asyncio
+async def test_expired_evidence_never_launches_a_model(tmp_path, monkeypatch):
+    launch = AsyncMock()
+    monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
+    with pytest.raises(ValueError, match="expired"):
+        await decision_runner.decide_from_evidence(
+            "exit", prepared_file(tmp_path, expired=True)
+        )
+    launch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_expired_3m_candles_block_a_model_even_with_a_fresh_capture(
+    tmp_path, monkeypatch
+):
+    path = prepared_file(tmp_path)
+    prepared = json.loads(path.read_text())
+    prepared["evidence"]["candles"] = {"3": {"last_closed_at": time() - 241}}
+    path.write_text(json.dumps(prepared))
+    launch = AsyncMock()
+    monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
+    with pytest.raises(ValueError, match="expired"):
+        await decision_runner.decide_from_evidence("exit", path)
+    launch.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_model_timeout_terminates_the_process(tmp_path, monkeypatch):
+    process = SimpleNamespace(
+        returncode=None, communicate=AsyncMock(), kill=Mock(), wait=AsyncMock()
+    )
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
+    monkeypatch.setattr(
+        decision_runner.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(return_value=process),
+    )
+
+    async def timeout(coroutine, **_):
+        coroutine.close()
+        raise TimeoutError
+
+    monkeypatch.setattr(decision_runner.asyncio, "wait_for", timeout)
+    with pytest.raises(TimeoutError):
+        await decision_runner.decide_from_evidence("exit", prepared_file(tmp_path))
+    process.kill.assert_called_once()
+    process.wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
+async def test_background_cycle_uses_existing_submit_validation_without_default_delivery(
+    tmp_path, monkeypatch, config, workflow
+):
+    path = prepared_file(tmp_path)
+    identifier = uuid4()
+    row = {
+        "symbol": "SOLUSDTM",
+        "bot_id": str(identifier),
+        "status": "ready",
+        "evidence_file": str(path),
+    }
+    monkeypatch.setattr(decision_runner, "load_config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", Mock())
+    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    prepare = AsyncMock(return_value=[row])
+    submit = AsyncMock(return_value={"status": "recorded", "action": "HOLD"})
+    monkeypatch.setattr(
+        decision_runner,
+        "prepare_entries" if workflow == "entry" else "prepare_assessments",
+        prepare,
+    )
+    monkeypatch.setattr(
+        decision_runner,
+        "submit_entry" if workflow == "entry" else "submit_decision",
+        submit,
+    )
+    monkeypatch.setattr(
+        decision_runner, "decide_from_evidence", AsyncMock(return_value=hold(workflow))
+    )
+    result = await decision_runner.assess_once(workflow, symbol="SOLUSDTM")
+    assert result[0]["action"] == "HOLD"
+    assert submit.await_args is not None
+    assert submit.await_args.args[3] is None
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
+async def test_queued_target_is_refreshed_before_the_next_model_decision(
+    tmp_path, monkeypatch, config, workflow
+):
+    path = prepared_file(tmp_path)
+    prepared = json.loads(path.read_text())
+    prepared["evidence"]["captured_at"] -= 20
+    path.write_text(json.dumps(prepared))
+    identifier = uuid4()
+    row = {
+        "symbol": "SOLUSDTM",
+        "bot_id": str(identifier),
+        "status": "ready",
+        "evidence_file": str(path),
+    }
+    calls = []
+
+    async def prepare(*_args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            prepared_file(tmp_path)
+        return [row]
+
+    async def decide(*_args):
+        assert time() - json.loads(path.read_text())["evidence"]["captured_at"] < 5
+        return hold(workflow)
+
+    monkeypatch.setattr(decision_runner, "load_config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", Mock())
+    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    monkeypatch.setattr(
+        decision_runner,
+        "prepare_entries" if workflow == "entry" else "prepare_assessments",
+        prepare,
+    )
+    monkeypatch.setattr(
+        decision_runner,
+        "submit_entry" if workflow == "entry" else "submit_decision",
+        AsyncMock(return_value={"action": "HOLD"}),
+    )
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    await decision_runner.assess_once(workflow)
+    assert calls[1] == (
+        {"symbol": "SOLUSDTM"} if workflow == "entry" else {"bot_id": identifier}
+    )
+
+
+@pytest.mark.asyncio
+async def test_exit_scope_is_pinned_to_the_requested_uuid(bot, store, monkeypatch):
+    other = bot.model_copy(update={"id": uuid4()})
+    api = Mock()
+    api.active_futures_bots.return_value = [bot, other]
+    monkeypatch.setattr("agent.exit.worker.RUNTIME_DIR", store.path.parent)
+    api.market_snapshot.side_effect = RuntimeError("held for scope test")
+    result = await prepare_assessments(api, store, bot_id=bot.id)
+    assert [row["bot_id"] for row in result] == [str(bot.id)]
+    assert store.previous_decision(other.id) is None
