@@ -145,9 +145,9 @@ def ranked_candidates(
         }
         direction = -1 if short else 1
         for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
-            reasons = []
+            soft_gates = []
             if mover.symbol in old_members:
-                reasons.append("Already in the previous top five")
+                soft_gates.append("Already in the previous top five")
             if (
                 not isfinite(mover.price_change_1h_percent)
                 or mover.price_change_1h_percent * direction <= 0
@@ -156,7 +156,7 @@ def ranked_candidates(
                 or mover.price_change_3h_percent * direction
                 <= FastestMoverStrategy.MIN_CHANGE_3H_PCT
             ):
-                reasons.append(
+                soft_gates.append(
                     "Aligned 1h move and strictly greater than 3% 3h move required"
                 )
             candidates.append(
@@ -177,7 +177,7 @@ def ranked_candidates(
                     "leader_ranking_recorded_at": stamp,
                     "leader_rank": leaders.get(mover.symbol),
                     "mover": mover.model_dump(mode="json"),
-                    "blockers": reasons,
+                    "soft_gates": soft_gates,
                 }
             )
     return candidates
@@ -289,3 +289,11 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
         "macroregime_oscillation_intensity": hourly["regime"]["oscillation_intensity"],
         "blockers": reasons,
     }
+
+
+def momentum_matches_any_timeframe(candles: dict, position: str) -> bool:
+    expected = "UP" if position == "long" else "DOWN"
+    return any(
+        candles.get(str(minutes), {}).get("regime", {}).get("directional") == expected
+        for minutes in (3, 5, 15, 60)
+    )

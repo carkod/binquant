@@ -33,6 +33,13 @@
       "title": "Action",
       "type": "string"
     },
+    "score": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Score",
+      "type": "integer"
+    },
     "entry_price": {
       "anyOf": [
         {

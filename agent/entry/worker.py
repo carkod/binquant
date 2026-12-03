@@ -18,6 +18,7 @@ from agent.entry.rules import (
     entry_breadth,
     entry_eligibility_deadline,
     entry_structure,
+    momentum_matches_any_timeframe,
     ranked_candidates,
     trend_quality,
     validate_ranking,
@@ -77,7 +78,9 @@ async def prepare_entries(
     for candidate in candidates:
         pair = candidate["symbol"]
         evidence = {"candidate": candidate, "entry_breadth": breadth, "symbol": pair}
-        blockers = list(candidate["blockers"])
+        soft_gates = list(candidate["soft_gates"])
+        score = 100 - 15 * len(soft_gates)
+        blockers = []
         if pair in active:
             blockers.append("An active futures bot already uses this symbol")
         try:
@@ -115,14 +118,22 @@ async def prepare_entries(
                     )
                     evidence["entry_structure"] = pattern
                     if pattern is None:
-                        blockers.append(
+                        soft_gates.append(
                             "A confirmed higher low/ lower high matching the entry is required"
                         )
+                        score -= 20
                     quality = trend_quality(
                         evidence["candles"], candidate["position"], time()
                     )
                     evidence["trend_quality"] = quality
-                    blockers.extend(quality["blockers"])
+                    soft_gates.extend(quality["blockers"])
+                    score -= 10 * len(quality["blockers"])
+                    if not momentum_matches_any_timeframe(
+                        evidence["candles"], candidate["position"]
+                    ):
+                        soft_gates.append("No available timeframe aligns with entry momentum")
+                        score -= 15
+                    score = max(0, score)
                     if not blockers:
                         evidence["eligible_until"] = entry_eligibility_deadline(
                             evidence
@@ -132,6 +143,8 @@ async def prepare_entries(
                                 "Mandatory entry source data expired during preparation"
                             )
             evidence["blockers"] = blockers
+            evidence["soft_gates"] = soft_gates
+            evidence["score"] = max(0, score)
             if blockers:
                 store.record_assessment(
                     pair, evidence, {"action": "HOLD", "reason": blockers}
@@ -224,6 +237,7 @@ async def submit_entry(
         message = (
             f"<b>{escape(symbol)} — {candidate['position'].upper()} entry recommendation</b>\n"
             f"Strategy: {candidate['strategy']} · {candidate['side']} #{candidate['rank']}\n"
+            f"Setup score: {decision.score}/100\n"
             f"Entry: <b>{decision.entry_price}</b>\nInvalidation: <b>{decision.invalidation_price}</b>\n"
             f"{escape(decision.reason)}\nManual creation through the dashboard."
         )

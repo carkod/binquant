@@ -11,6 +11,7 @@ class EntryDecision(DecisionRationale):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     action: Literal["HOLD", "ENTER"]
+    score: int = Field(default=0, ge=0, le=100)
     entry_price: float | None = Field(gt=0)
     invalidation_price: float | None = Field(gt=0)
 
