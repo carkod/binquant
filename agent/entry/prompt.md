@@ -19,8 +19,9 @@ variable-duration sample, not a fixed time window; report its actual duration.
 A short but fresh sample can vote, even when it is context-only for score penalties.
 
 When these mandatory gates pass, return ENTER with the supplied score and
-concrete entry/invalidation prices. Do not impose any extra minimum score or
-require a third confirmation. All other observations are optional score context:
+concrete entry/invalidation prices only when the score is at least 20. Scores
+below 20 must return HOLD; no Telegram recommendation is sent. Do not impose any
+other minimum score or require a third confirmation. All other observations are optional score context:
 breadth direction, previous rankings, trend efficiency, wicks, swing confirmation,
 extension, funding, open interest, BTC, market CVD and liquidity. Do not turn them
 into HOLD reasons or wait for an additional pullback/rejection. Missing optional

@@ -72,6 +72,26 @@ Swing structure and room for pullbacks:
   retain the current stop rather than inventing a level.
 
 Profit preservation after meaningful gains:
+- Treat roughly 3% directional profit as an early profit-protection review
+  point, not a guaranteed close target. At or above this level, actively
+  evaluate tightening trailing_deviation so the recalculated
+  `deal.trailing_stop_loss` sits closer to the market and can exit on a normal
+  pullback even while the broader swing structure remains intact. This is an
+  intentional exception to waiting for structural invalidation: retaining a
+  meaningful open gain can take priority over giving the original trend more
+  room. Do not issue an immediate market close solely because profit reached
+  3%; recommend an UPDATE to the trail unless supplied evidence independently
+  supports closing through the authorized workflow.
+- Use `position_metrics.directional_profit_pct` (unleveraged move from entry)
+  for this review point, never leveraged margin ROI. Check the currently armed
+  `deal.trailing_stop_loss`, proposed deviation's implied stop at the supplied
+  market price, and ordinary pullback/wick sizes. Explain the approximate
+  retracement from current price that would trigger the tighter trail, the
+  profit it would preserve if reached, and the risk of exiting before a
+  structural break. Tighten only as far as the observed short-timeframe noise
+  and price precision allow; if the 3% gain has already retraced or reset
+  semantics would weaken protection, quantify that and choose HOLD or another
+  evidence-backed setting.
 - Once the position has a substantial favorable move, prioritize retaining
   gains over giving the original trend unlimited room. Around 6-8% profit is
   the user's example for this phase, not a mandatory trigger or a fixed target

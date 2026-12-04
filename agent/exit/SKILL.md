@@ -161,6 +161,13 @@ tightening trailing profit and deviation together to preserve profit. Prefer
 more aggressive tightening in high/rising volatility and moderate tightening
 in low volatility, guided by actual candle swings and existing armed protection.
 This is a preference, not a blanket ban on evidence-backed widening.
+Begin an explicit trailing-deviation profit-protection review around 3%
+unleveraged directional return. When evidence supports it, recommend a tighter
+deviation so the recalculated `deal.trailing_stop_loss` can exit on a pullback
+before the broader structure breaks. Treat 3% as a review point, not an
+automatic market-close instruction; explain the implied retracement trigger,
+likely profit retained, ordinary-wick risk, and any armed-trail reset effect.
+See the profit-preservation policy in [prompt.md](prompt.md).
 Missing or stale core data keeps existing parameters.
 
 Check the independent `btc_risk`, `leadership` and `derivatives` evidence blocks

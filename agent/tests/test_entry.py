@@ -630,15 +630,15 @@ def decision(action="ENTER", entry=100, invalidation=95):
 
 @pytest.mark.parametrize(
     "score,leverage",
-    [(0, 1), (40, 1), (41, 2), (60, 2), (61, 3), (80, 3), (81, 5), (100, 5)],
+    [(20, 1), (30, 1), (40, 1), (41, 2), (60, 2), (61, 3), (80, 3), (81, 5), (100, 5)],
 )
 def test_entry_leverage_tiers_follow_final_score(score, leverage):
     assert entry_leverage_for_score(score) == leverage
 
 
-@pytest.mark.parametrize("score", [-1, 101])
+@pytest.mark.parametrize("score", [-1, 0, 19, 101])
 def test_entry_leverage_rejects_scores_outside_decision_range(score):
-    with pytest.raises(ValueError, match="between 0 and 100"):
+    with pytest.raises(ValueError, match="between 20 and 100"):
         entry_leverage_for_score(score)
 
 
@@ -755,6 +755,25 @@ async def test_hold_records_reason_with_null_prices(config, prepared):
 
 
 @pytest.mark.asyncio
+async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
+    config, prepared
+):
+    api, store, _ = prepared
+    telegram = Mock(send_message=AsyncMock())
+    low_score = decision().model_copy(update={"score": 19})
+
+    result = await worker.submit_entry(config, api, store, telegram, SYMBOL, low_score)
+
+    assert result["status"] == "held"
+    assert result["action"] == "HOLD"
+    assert result["notified"] is False
+    assert "below the minimum" in result["reason"]
+    assert telegram.send_message.await_count == 0
+    api.entry_parameters.assert_not_called()
+    assert store.previous_decision(SYMBOL)["action"] == "HOLD"
+
+
+@pytest.mark.asyncio
 async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
     config, prepared
 ):
@@ -776,7 +795,9 @@ async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("score,leverage", [(40, 1), (60, 2), (61, 3), (81, 5)])
+@pytest.mark.parametrize(
+    "score,leverage", [(20, 1), (30, 1), (40, 1), (60, 2), (61, 3), (81, 5)]
+)
 async def test_telegram_proposal_uses_score_selected_leverage(
     config, prepared, score, leverage
 ):

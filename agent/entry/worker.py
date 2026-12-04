@@ -15,6 +15,7 @@ from telegram import Bot
 from agent.entry.decisions import EntryDecision
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_proposal
 from agent.entry.rules import (
+    MIN_ENTRY_SCORE,
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
@@ -185,6 +186,10 @@ async def prepare_entries(
                             "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
                         )
                     score = max(0, score)
+                    if score < MIN_ENTRY_SCORE:
+                        blockers.append(
+                            f"Entry score below minimum recommendation score ({MIN_ENTRY_SCORE})"
+                        )
                     if not blockers:
                         evidence["eligible_until"] = entry_eligibility_deadline(
                             evidence
@@ -248,6 +253,30 @@ async def submit_entry(
     evidence = json.loads(path.read_text())["evidence"]
     candidate = evidence["candidate"]
     link = f"{config.terminal_url}/bots/futures/new/{symbol}"
+    if decision.action == "ENTER" and decision.score < MIN_ENTRY_SCORE:
+        decision = decision.model_copy(
+            update={
+                "action": "HOLD",
+                "entry_price": None,
+                "invalidation_price": None,
+                "trailing_profit": None,
+                "trailing_deviation": None,
+                "reason": (
+                    f"Score {decision.score} is below the minimum recommendation "
+                    f"score ({MIN_ENTRY_SCORE}); no Telegram proposal was sent."
+                ),
+            }
+        )
+        store.record_assessment(symbol, evidence, decision.model_dump(mode="json"))
+        path.unlink()
+        return {
+            "status": "held",
+            "action": "HOLD",
+            "symbol": symbol,
+            "position": candidate["position"],
+            "reason": decision.reason,
+            "notified": False,
+        }
     if decision.action == "ENTER":
         now = time()
         eligible_until = evidence.get("eligible_until")

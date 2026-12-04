@@ -90,9 +90,12 @@ Use fresh ask for longs or bid for shorts. Confirmed swing patterns are optional
 when absent, use observed completed-candle lows/highs with a volatility buffer.
 All other factors are optional score context, including breadth, prior leadership,
 trend efficiency, wick share, extension, funding, BTC and market CVD. Do not use
-those factors to wait for another pullback or veto the recommendation. There is
-no minimum score. HOLD is for failed mandatory gates, stale data, or inability to
-derive valid prices from supplied candles. Never invent observations or prices.
+those factors to wait for another pullback or veto the recommendation. Scores
+below 20 are a hard score gate: record HOLD during preparation and do not produce
+a recommendation or Telegram message. Scores 20 and above can be recommended
+when mandatory gates pass. HOLD is also for failed mandatory gates, stale data,
+or inability to derive valid prices from supplied candles. Never invent
+observations or prices.
 
 The supplied score already includes soft penalties. Opposing CVD/taker/book flow
 has a combined 10-point cap. Tape samples under 60 seconds or 20 trades incur no
@@ -124,9 +127,10 @@ link. Include each mandatory gate, confirmation vote, liquidity assessment and
 optional score deduction as brief bullet points; omit prose rationale from
 Telegram and retain it in SQLite. Approval callbacks live in `exit/approvals.py` and
 use the existing listener, with no separate entry poller. Parameters reuse Binbot
-autotrade size through published pybinbot models. Map the final score to leverage:
-0–40 → 1x, 41–60 → 2x, 61–80 → 3x, and 81–100 → 5x. This score-based leverage
-overrides the symbol setting and is included in the exact approval payload. Trailing
+autotrade size through published pybinbot models. Scores below 20 are blocked
+without a Telegram message. Map eligible scores to leverage: 20–40 → 1x,
+41–60 → 2x, 61–80 → 3x, and 81–100 → 5x. This score-based leverage overrides
+the symbol setting and is included in the exact approval payload. Trailing
 is always enabled, even if global settings disable it. Every ENTER decision
 must supply positive `trailing_profit` and `trailing_deviation` percentages,
 with deviation below profit. Derive these from the supplied completed native
