@@ -1,10 +1,9 @@
 """Local entry recommendations: uv run python -m agent.entry.main <command>."""
 
-import argparse
 import asyncio
 import json
 from pathlib import Path
-
+from argparse import ArgumentParser, Namespace
 from telegram import Bot
 from telegram.error import TelegramError
 
@@ -13,9 +12,10 @@ from agent.entry.worker import prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, load_config
 from agent.shared.production import ProductionApi
 from agent.shared.store import WorkflowStore
+from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
 
-async def run(args: argparse.Namespace) -> None:
+async def run(args: Namespace) -> None:
     config = load_config()
     api = ProductionApi(config)
     store = WorkflowStore(ENTRY_DATABASE_PATH)
@@ -35,10 +35,17 @@ async def run(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    watch = commands.add_parser(
+        "watch", help="Assess now and every 15 minutes in the background"
+    )
+    watch.add_argument("--symbol", type=str.upper)
+    watch.add_argument("--notify", action="store_true")
+    commands.add_parser("stop", help="Stop recurring entry assessments")
+    commands.add_parser("status", help="Inspect recurring entry assessments")
     prepare = commands.add_parser(
-        "prepare", help="Prepare breadth-selected entry candidates"
+        "prepare", help="Prepare Rising and Falling entries with breadth context"
     )
     prepare.add_argument("--symbol", type=str.upper)
     decide = commands.add_parser(
@@ -48,6 +55,20 @@ def main() -> None:
     decide.add_argument("--decision-file", required=True, type=Path)
     decide.add_argument("--notify", action="store_true")
     args = parser.parse_args()
+    if args.command == "watch":
+        print(
+            json.dumps(
+                start_schedule("entry", symbol=args.symbol, notify=args.notify),
+                indent=2,
+            )
+        )
+        return
+    if args.command == "stop":
+        print(json.dumps(stop_schedule("entry"), indent=2))
+        return
+    if args.command == "status":
+        print(json.dumps(schedule_status("entry"), indent=2))
+        return
     configure_logging()
     asyncio.run(run(args))
 

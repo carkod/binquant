@@ -12,6 +12,8 @@ from pybinbot import (
     BotModel,
     BotResponse,
     FuturesMarketSnapshot,
+    KucoinFutures,
+    KucoinKlineIntervals,
     MarketType,
     Status,
 )
@@ -66,6 +68,61 @@ class ProductionApi:
             service_email=config.service_email,
             service_password=config.service_password,
         )
+        # Public candle endpoints do not require KuCoin credentials.
+        self.kucoin_futures = KucoinFutures(key="", secret="", passphrase="")
+        self.kucoin_uta_market = (
+            self.kucoin_futures.futures_client.rest_service()
+            .get_uta_service()
+            .get_market_api()
+        )
+
+    def market_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
+        """Read missing native futures candle intervals from KuCoin's public API."""
+        result = {}
+        for interval in (
+            KucoinKlineIntervals.THREE_MINUTES,
+            KucoinKlineIntervals.FIVE_MINUTES,
+            KucoinKlineIntervals.FIFTEEN_MINUTES,
+            KucoinKlineIntervals.ONE_HOUR,
+            KucoinKlineIntervals.ONE_DAY,
+        ):
+            minutes = interval.to_minutes()
+            if minutes not in intervals:
+                continue
+            try:
+                response = self.kucoin_uta_market.get_klines(
+                    **{
+                        "symbol": symbol,
+                        "tradeType": "FUTURES",
+                        "klineType": "TRADE",
+                        "interval": interval.value,
+                    }
+                )
+                data = response.data
+                raw_rows = data.get("list", []) if isinstance(data, dict) else []
+                rows = sorted(
+                    (
+                        [
+                            int(float(row[0]) * 1000),
+                            *(float(value) for value in row[1:6]),
+                        ]
+                        for row in raw_rows
+                        if len(row) >= 6
+                    ),
+                    key=lambda row: row[0],
+                )
+                result[minutes] = {
+                    "observed_at": time(),
+                    "data": rows,
+                    "source_interval": interval.value,
+                }
+            except Exception as error:
+                result[minutes] = {"error": type(error).__name__}
+        return result
+
+    def exit_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
+        """Backward-compatible name for exit workflow candle fallbacks."""
+        return self.market_candle_fallbacks(symbol, intervals)
 
     def get_bot(self, bot_id: UUID) -> BotModel:
         with production_errors("bot read"):

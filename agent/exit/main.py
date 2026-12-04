@@ -48,6 +48,7 @@ from agent.shared.config import (
 from agent.shared.models import WorkflowConfig
 from agent.shared.production import ProductionApi, validate_manual_bot
 from agent.shared.store import WorkflowStore
+from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 from agent.shared.telegram_notifications import log_telegram_error
 
 
@@ -161,7 +162,9 @@ def run_worker(config: WorkflowConfig) -> None:
 
 async def run_prepare(config: WorkflowConfig, args: argparse.Namespace) -> None:
     api = ProductionApi(config)
-    results = await prepare_assessments(api, WorkflowStore(), symbol=args.symbol)
+    results = await prepare_assessments(
+        api, WorkflowStore(), symbol=args.symbol, bot_id=args.bot_id
+    )
     print(json.dumps(results, indent=2))
 
 
@@ -182,6 +185,17 @@ async def run_decide(config: WorkflowConfig, args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    watch = commands.add_parser(
+        "watch", help="Assess now and every 15 minutes in the background"
+    )
+    scope = watch.add_mutually_exclusive_group()
+    scope.add_argument("--symbol", type=str.upper)
+    scope.add_argument("--bot-id", type=UUID)
+    watch.add_argument("--notify", action="store_true")
+    commands.add_parser(
+        "unwatch", help="Stop recurring exit assessments; keep the approval listener"
+    )
+    commands.add_parser("watch-status", help="Inspect recurring exit assessments")
     for command, help_text in (
         ("start", "Start the persistent local macOS approval listener"),
         ("stop", "Stop the background listener"),
@@ -193,6 +207,7 @@ def main() -> None:
         "prepare", help="Fetch fresh evidence for active bots for an agent to assess"
     )
     prepare.add_argument("--symbol", type=str)
+    prepare.add_argument("--bot-id", type=UUID)
     decide = commands.add_parser(
         "decide", help="Record an agent decision; --notify sends a proposal"
     )
@@ -208,6 +223,22 @@ def main() -> None:
     for field in ExitParameters.model_fields:
         proposal_command.add_argument(f"--{field.replace('_', '-')}", type=float)
     args = parser.parse_args()
+    if args.command == "watch":
+        print(
+            json.dumps(
+                start_schedule(
+                    "exit", symbol=args.symbol, bot_id=args.bot_id, notify=args.notify
+                ),
+                indent=2,
+            )
+        )
+        return
+    if args.command == "unwatch":
+        print(json.dumps(stop_schedule("exit"), indent=2))
+        return
+    if args.command == "watch-status":
+        print(json.dumps(schedule_status("exit"), indent=2))
+        return
     if args.command == "stop":
         stop_service()
         print("Worker stopped.")
