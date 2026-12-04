@@ -1,4 +1,6 @@
 from copy import deepcopy
+from dataclasses import replace
+import json
 from time import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -10,10 +12,12 @@ from telegram.error import TimedOut
 
 from agent.exit.approvals import ApprovalHandler, cleanup_proposals, send_proposal
 from agent.exit.proposals import (
+    ExitDecision,
     ExitParameters,
     ExitProposal,
     exit_parameters,
 )
+from agent.exit import worker as exit_worker
 from agent.shared.config import load_config
 from agent.shared.models import WorkflowConfig
 from agent.shared.production import (
@@ -42,6 +46,30 @@ def config():
         chat_id=123,
         approver_id=123,
     )
+
+
+def test_auto_approval_expiry_is_loaded_as_timezone_aware_iso8601(monkeypatch):
+    import agent.shared.config as config_module
+
+    monkeypatch.setattr(config_module, "dotenv_values", lambda _path: {})
+    monkeypatch.setattr(
+        config_module,
+        "environ",
+        {
+            "BINBOT_API_BASE": "https://api.production.example",
+            "SERVICE_EMAIL": "service@example.com",
+            "SERVICE_PASSWORD": "password",
+            "TELEGRAM_AGENT_BOT_KEY": "token",
+            "TELEGRAM_USER_ID": "123",
+            "AI_WORKFLOW_AUTO_APPROVE_UNTIL": "2026-12-05T06:42:36Z",
+        },
+    )
+
+    loaded = config_module.load_config()
+
+    assert loaded.auto_approve_until is not None
+    assert loaded.auto_approval_active(loaded.auto_approve_until - 1)
+    assert not loaded.auto_approval_active(loaded.auto_approve_until)
 
 
 @pytest.fixture
@@ -631,3 +659,47 @@ async def test_every_telegram_decision_is_written_to_the_bot_logs(
     assert [bot_id for bot_id, _ in logged] == [proposal.bot_id] * len(expected)
     for (_, message), text in zip(logged, expected, strict=True):
         assert text in message
+
+
+@pytest.mark.asyncio
+async def test_temporary_auto_approval_updates_and_reports_without_buttons(
+    tmp_path, config, bot, store, monkeypatch
+):
+    now = time()
+    monkeypatch.setattr(exit_worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(exit_worker, "time", lambda: now)
+    path = exit_worker.evidence_path(bot.id)
+    path.write_text(
+        json.dumps(
+            {
+                "evidence": {"captured_at": now},
+                "parameters": exit_parameters(bot).model_dump(),
+            }
+        )
+    )
+    api = Mock()
+    api.get_bot.return_value = bot
+    telegram = Mock(send_message=AsyncMock())
+    temporary_config = replace(config, auto_approve_until=now + 3600)
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(
+            stop_loss=bot.stop_loss,
+            trailing_profit=bot.trailing_profit,
+            trailing_deviation=1.5,
+        ),
+        methods=["structure"],
+        timeframes=["15m", "5m"],
+        reason="Preserve gains with a tighter trail.",
+    )
+
+    result = await exit_worker.submit_decision(
+        temporary_config, api, store, telegram, bot.id, decision
+    )
+
+    assert result["status"] == "auto-approved"
+    api.update_deal.assert_called_once()
+    message = telegram.send_message.await_args.kwargs
+    assert "AUTO-APPROVED" in message["text"]
+    assert f"/bots/futures/edit/{bot.id}" in message["text"]
+    assert message["reply_markup"] is None

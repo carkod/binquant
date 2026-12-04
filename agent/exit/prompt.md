@@ -32,9 +32,10 @@ Explain the specific observations and timeframes supporting every increase, why
 the current setting is too tight, and what would invalidate the trend thesis.
 Quantify the proposed stop/activation/trailing prices and the added potential
 loss or profit giveback, using actual position size and the contract multiplier
-without leverage. Widening is a recommendation for explicit human approval,
-never permission to apply it automatically. HOLD if the evidence or consequences
-cannot be assessed.
+  without leverage. Widening remains a recommendation, never an instruction for
+  the model to execute a write. The local workflow applies it only through an
+  authorized Telegram callback or an explicitly configured, unexpired
+  auto-approval window. HOLD if the evidence or consequences cannot be assessed.
 
 Swing structure and room for pullbacks:
 - Establish the broader trend from the supplied 1h/1d evidence, then assess
@@ -126,8 +127,9 @@ Profit preservation after meaningful gains:
   lower for shorts), and check whether activation remains reachable now. If the
   reset weakens existing protection or delays reactivation, quantify and explain
   that consequence explicitly alongside the evidence supporting the wider
-  proposal. An armed trail does not prohibit widening; human approval decides
-  whether to accept the tradeoff. HOLD if the effect cannot be assessed.
+  proposal. An armed trail does not prohibit widening; the configured approval
+  path decides whether to accept the tradeoff. HOLD if the effect cannot be
+  assessed.
 
 All parameter values are percentage points (2.5 means 2.5%). Return all three
 parameters, with at most two decimal places. Stop loss must be positive. Trailing
@@ -166,7 +168,9 @@ These sources are independently observed, not one atomic snapshot. Disclose
 material timing/coverage differences and avoid claiming persistence from samples.
 
 The model only advises. A local worker shows ONLY changed parameters and a bot
-link in Telegram; a human must approve the exact values before execution. For
+link in Telegram. In normal mode a human must approve the exact values before
+execution; an explicitly configured, unexpired auto-approval window authorizes
+the local worker to apply notified decisions and report the result. For
 terminal bots with dynamic_trailing=false, approval uses the dashboard's Update
 deal semantics, which resets an armed trailing stop before recalculating it.
 Consider that reset explicitly. Widening emergency stop_loss or either trailing

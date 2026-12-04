@@ -504,6 +504,7 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
     store = WorkflowStore(tmp_path / "entry.sqlite3")
     api = Mock()
     api.active_futures_bots.return_value = []
+    api.available_funds.return_value = 100
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
             pair=symbol,

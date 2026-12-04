@@ -1,8 +1,10 @@
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from pybinbot import (
@@ -17,6 +19,7 @@ from telegram.error import TimedOut
 
 from agent.entry import worker
 from agent.entry.decisions import EntryDecision
+from agent.entry.proposals import EntryProposal
 from agent.entry.rules import (
     entry_breadth,
     entry_confirmation,
@@ -24,6 +27,8 @@ from agent.entry.rules import (
     entry_leverage_for_score,
     entry_structure,
     flow_liquidity_quality,
+    leaderboard_score_adjustment,
+    market_trend_score_adjustment,
     momentum_matches_any_timeframe,
     ranked_candidates,
     trend_quality,
@@ -45,6 +50,7 @@ def entry_proposal_clock(monkeypatch):
 
 
 def mock_entry_parameters(api):
+    api.available_funds.return_value = 100
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
             pair=symbol,
@@ -214,6 +220,90 @@ def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
     assert rows[1]["position"] == position
     assert rows[1]["strategy"] == ("moonshot" if position == "long" else "skyfall")
     assert "price_change_3h_percent" not in rows[1]["mover"]
+
+
+@pytest.mark.parametrize(
+    "position,side,leader_field",
+    [("long", "rising", "gainers"), ("short", "falling", "losers")],
+)
+@pytest.mark.parametrize(
+    "leader_rank,expected_adjustment",
+    [(1, 0), (3, 0), (4, 5), (10, 5), (11, -5), (None, -5)],
+)
+def test_directional_leaderboard_score_adjustment(
+    position, side, leader_field, leader_rank, expected_adjustment
+):
+    symbol = "BILLUSDTM"
+    movers = snapshot(**{side: (symbol,)})
+    previous = snapshot(NOW - timedelta(minutes=15))
+    if leader_rank is None:
+        ranked_symbols: tuple[str, ...] = ()
+    else:
+        ranked_symbols = tuple(
+            [f"OTHER{index}USDTM" for index in range(1, leader_rank)] + [symbol]
+        )
+    leaderboard = leader(**{leader_field: ranked_symbols})
+    counts = breadth(30, 20) if position == "long" else breadth()
+
+    candidate = ranked_candidates(
+        movers,
+        previous,
+        [leaderboard],
+        entry_breadth(counts, STAMP),
+        STAMP,
+    )[0]
+
+    assert candidate["position"] == position
+    assert candidate["leader_rank"] == leader_rank
+    assert candidate["leader_score_adjustment"] == expected_adjustment
+
+
+def test_leaderboard_adjustment_is_smaller_than_other_soft_gates():
+    assert leaderboard_score_adjustment(4)[0] == 5
+    assert leaderboard_score_adjustment(10)[0] == 5
+    assert leaderboard_score_adjustment(None)[0] == -5
+
+
+@pytest.mark.parametrize(
+    "position,beta,btc_trend,breadth_position,expected",
+    [
+        ("long", 1.2, "down", Position.short, -20),
+        ("long", 1.2, "down", Position.long, -10),
+        ("long", 1.2, "up", Position.long, 0),
+        ("long", -1.2, "down", Position.short, -10),
+        ("long", 0.2, "down", Position.short, 0),
+        ("long", 0.2, "up", Position.long, -10),
+        ("long", 0.2, "down", Position.long, -5),
+    ],
+)
+def test_market_trend_adjustment_scales_or_inverts_with_beta(
+    position, beta, btc_trend, breadth_position, expected
+):
+    high_beta = abs(beta) >= 0.5
+    btc_risk = {
+        "status": "strong" if high_beta else "weak",
+        "beta": beta,
+        "correlation": 0.8,
+        "consider_btc": high_beta,
+        "btc_market_trend_1h": {"direction": btc_trend},
+    }
+
+    adjustment, _context = market_trend_score_adjustment(
+        position, btc_risk, {"position": breadth_position}
+    )
+
+    assert adjustment == expected
+
+
+def test_unknown_risk_beta_does_not_infer_a_market_score_penalty():
+    adjustment, context = market_trend_score_adjustment(
+        "long",
+        {"status": "unavailable", "beta": None, "consider_btc": False},
+        {"position": Position.short},
+    )
+
+    assert adjustment == 0
+    assert "risk beta unavailable" in context
 
 
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
@@ -774,6 +864,46 @@ async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
 
 
 @pytest.mark.asyncio
+async def test_temporary_auto_approval_creates_bot_and_reports_status(
+    config, prepared, monkeypatch
+):
+    api, store, evidence = prepared
+    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    temporary_config = replace(config, auto_approve_until=STAMP + 3600)
+    parameters = api.entry_parameters(
+        SYMBOL,
+        "long",
+        100,
+        95,
+        trailing_profit=3.6,
+        trailing_deviation=1.2,
+        futures_leverage=3,
+    )
+    proposal = EntryProposal(
+        symbol=SYMBOL,
+        parameters=parameters,
+        score=80,
+        available_funds=100,
+        entry_price=100,
+        invalidation_price=95,
+        expires_at=STAMP + 120,
+    )
+    telegram = Mock(send_message=AsyncMock())
+
+    status = await worker.auto_approve_entry(
+        temporary_config, api, store, telegram, proposal, evidence
+    )
+
+    assert status == "auto-approved"
+    api.open_entry.assert_called_once()
+    message = telegram.send_message.await_args.kwargs
+    assert "AUTO-APPROVED · bot activated" in message["text"]
+    assert message["reply_markup"] is None
+    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+
+
+@pytest.mark.asyncio
 async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
     config, prepared
 ):
@@ -783,6 +913,8 @@ async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
     assert result["notified"] is True
     message = telegram.send_message.await_args.kwargs
     assert f'href="{result["dashboard_url"]}"' in message["text"]
+    assert "<b>available funds</b>: 100 USDT" in message["text"]
+    assert message["text"].index("available funds") < message["text"].index("Score")
     assert "· LONG" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]
     assert "<b>3x</b>" in message["text"]
@@ -1151,6 +1283,8 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         "moonshot" if position == Position.long else "skyfall"
     )
     assert evidence["blockers"] == []
+    assert isinstance(evidence["market_trend_adjustment"], int)
+    assert evidence["market_trend_context"]
     if opposing_flow_and_thin_book:
         assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 7
         assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 3

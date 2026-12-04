@@ -101,6 +101,37 @@ async def send_proposal(
     return delivered
 
 
+async def send_auto_approval_notice(
+    bot: Bot,
+    config: WorkflowConfig,
+    proposal: ExitProposal,
+    *,
+    success: bool,
+    error: str | None = None,
+) -> None:
+    """Report the result of an authorized temporary automatic update."""
+    link = bot_dashboard_url(config.terminal_url, proposal.bot_id)
+    status = (
+        "✅ <b>AUTO-APPROVED · parameters updated</b>"
+        if success
+        else "⚠️ <b>AUTO-APPROVAL FAILED · inspect before retrying</b>"
+    )
+    lines = [
+        f'<b><a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
+        status,
+        *(
+            [f"Reason: {escape(error)}"]
+            if error
+            else [
+                f"<b>{key}</b>: {getattr(proposal.before, key):g} → <b>{value:g}</b>"
+                for key, value in proposal.changes.items()
+            ]
+        ),
+        f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>',
+    ]
+    await send_html_message(bot, config.chat_id, "\n".join(lines), None)
+
+
 async def cleanup_proposals(
     bot: Bot, store: WorkflowStore, api: ProductionApi, now: float
 ) -> None:

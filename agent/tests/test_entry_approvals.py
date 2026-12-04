@@ -28,6 +28,7 @@ def entry_api(bot):
     api.client.get_single_symbol.return_value = SimpleNamespace(futures_leverage=2)
     api.client.get_bots.return_value = []
     api.client.get_futures_position.return_value = SimpleNamespace(current_qty=0)
+    api.client.get_available_fiat.return_value = 100
     p = api.entry_parameters(
         bot.pair, "long", 100, 97, trailing_profit=3.6, trailing_deviation=1.2
     )
@@ -54,6 +55,7 @@ def entry_proposal(entry_api, bot):
             bot.pair, "long", 100, 97, trailing_profit=3.6, trailing_deviation=1.2
         ),
         score=58,
+        available_funds=100,
         entry_price=100,
         invalidation_price=97,
         expires_at=time() + 60,
@@ -89,6 +91,8 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
     assert p.name == "terminal" and p.market_type == "FUTURES"
     assert p.dynamic_position_sizing is False
+    assert entry_api.available_funds() == 100
+    entry_api.client.get_available_fiat.assert_called_once_with("kucoin", fiat="USDT")
     scored = entry_api.entry_parameters(
         "SOLUSDTM",
         "short",
@@ -111,7 +115,7 @@ async def test_compact_entry_message_has_only_terms_and_two_buttons(
     message = telegram.send_message.await_args.kwargs
     assert message["text"] == (
         '<b>🔔 <a href="https://production.example/bots/futures/new/XBTUSDTM">XBTUSDTM</a> · LONG</b>\n\n'
-        "<b>Score</b>: 58/100\n<b>Entry</b>: 100\n<b>Invalidation</b>: 97\n"
+        "<b>available funds</b>: 100 USDT\n<b>Score</b>: 58/100\n<b>Entry</b>: 100\n<b>Invalidation</b>: 97\n"
         "<b>Margin</b>: 10 USDT · <b>2x</b>\n<b>Trailing</b>: on\n<b>stop_loss</b>: 3%\n"
         "<b>trailing_profit</b>: 3.6%\n<b>trailing_deviation</b>: 1.2%\n"
         '<a href="https://production.example/bots/futures/new/XBTUSDTM">Open dashboard</a>'
@@ -121,6 +125,24 @@ async def test_compact_entry_message_has_only_terms_and_two_buttons(
     assert [b.style for b in buttons] == ["success", "danger"]
     assert buttons[0].callback_data == f"entry:{entry_proposal.id}:approve"
     assert message["link_preview_options"].is_disabled
+
+
+@pytest.mark.asyncio
+async def test_insufficient_funds_message_has_no_approval_buttons(
+    config, store, entry_proposal
+):
+    telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
+    proposal = entry_proposal.model_copy(update={"available_funds": 9})
+
+    await send_entry_proposal(telegram, config, store, proposal)
+
+    message = telegram.send_message.await_args.kwargs
+    assert "<b>available funds</b>: 9 USDT" in message["text"]
+    assert "<b>Score</b>" in message["text"]
+    assert message["text"].index("available funds") < message["text"].index("Score")
+    assert "exceeds available funds; approval disabled" in message["text"]
+    assert message["reply_markup"] is None
+    assert not store.awaiting_response(proposal.symbol, time())
 
 
 @pytest.mark.asyncio
@@ -272,6 +294,17 @@ def test_created_identity_is_persisted_before_activation(
 
     entry_api.open_entry(entry_proposal.parameters, entry_proposal.expires_at, pin)
     assert events == [bot.id]
+
+
+def test_entry_creation_rechecks_available_funds(entry_api, entry_proposal):
+    entry_api.client.get_available_fiat.return_value = 9
+
+    with pytest.raises(ValueError, match="below the required entry margin"):
+        entry_api.open_entry(
+            entry_proposal.parameters, entry_proposal.expires_at, Mock()
+        )
+
+    entry_api.client.create_bot.assert_not_called()
 
 
 def test_expiry_after_creation_preserves_inactive_bot(

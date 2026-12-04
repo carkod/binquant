@@ -74,6 +74,7 @@ def test_weak_beta_excludes_btc_from_exit_drivers():
     assert result["status"] == "weak"
     assert result["consider_btc"] is False
     assert result["relative_strength"] is None
+    assert result["btc_market_trend_1h"]["direction"] in {"up", "down", "flat"}
 
 
 def test_reused_hourly_history_is_valid_until_its_next_candle_boundary():

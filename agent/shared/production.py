@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from math import isfinite
 from time import time
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from pybinbot import (
     BotModel,
     BotResponse,
     FuturesMarketSnapshot,
+    ExchangeId,
     KucoinFutures,
     KucoinKlineIntervals,
     MarketType,
@@ -206,6 +208,16 @@ class ProductionApi:
             dynamic_position_sizing=False,
         )
 
+    def available_funds(self) -> float:
+        """Read available KuCoin USDT through Binbot's authenticated account API."""
+        with production_errors("KuCoin USDT available funds read"):
+            available = self.client.get_available_fiat(
+                ExchangeId.KUCOIN.value, fiat="USDT"
+            )
+        if not isfinite(available) or available < 0:
+            raise ProductionApiError("Production returned invalid available funds")
+        return float(available)
+
     def open_entry(
         self, parameters: BotBase, expires_at: float, on_created: Callable[[UUID], None]
     ) -> BotModel:
@@ -225,6 +237,8 @@ class ProductionApi:
             raise ValueError(
                 "Approved entries require enabled trailing with valid protection parameters"
             )
+        if parameters.fiat_order_size > self.available_funds():
+            raise ValueError("Available USDT funds are below the required entry margin")
         with production_errors("entry exposure read"):
             bots = self.client.get_bots(status=Status.all)
             position = self.client.get_futures_position(parameters.pair)

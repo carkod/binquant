@@ -13,6 +13,10 @@ class WorkflowConfig:
     telegram_token: str = field(repr=False)
     chat_id: int
     approver_id: int
+    auto_approve_until: float | None = None
+
+    def auto_approval_active(self, now: float) -> bool:
+        return self.auto_approve_until is not None and now < self.auto_approve_until
 
 
 @dataclass(frozen=True)

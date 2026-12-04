@@ -15,12 +15,12 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Telegram -->|entry and exit approvals| Approvals["exit/approvals.py"]
-    Approvals -->|approved new bot| Shared
+    Telegram -->|entry and exit callbacks| Approvals["exit/approvals.py"]
+    Approvals -->|approved or timed auto-approved entry| Shared
     Approvals --> Exit
     Telegram -->|panic-close command| Commands["exit/commands.py"]
     Commands -->|deactivate bot| Shared
-    Exit -->|approved Update deal| Shared
+    Exit -->|approved or timed auto-approved Update deal| Shared
 ```
 
 Read [entry/SKILL.md](entry/SKILL.md) for `/entry-strategies` and
@@ -75,7 +75,8 @@ Use `--notify` for Telegram delivery; both entry and exit proposals need approva
 through the single listener (`agent.exit.main listen` supervised on Linux). Entry
 messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
-with exactly two Approve/Deny buttons. Trailing is always on for new entry bots,
+with available USDT funds above the score and Approve/Deny buttons when required
+margin fits available funds. Trailing is always on for new entry bots,
 and its activation/deviation percentages come from the skill decision, not global
 autotrade defaults. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
@@ -88,7 +89,11 @@ live in `agent/runtime/schedules/`. Explicit single assessments still use
 
 Entry assessments inspect both Rising longs and Falling shorts. Market breadth
 sets priority and risk context; 24h leaderboard membership supports leadership
-instead of excluding a symbol. Entry requires completed-candle directional momentum and two agreeing observations
+instead of excluding a symbol. Ranks 4–10 get a small early-opportunity score
+bonus, ranks 1–3 are neutral, and missing top-ten membership gets a smaller
+penalty. Strong beta increases penalties for symbols opposing BTC-adjusted
+direction and breadth; weak beta inverts that market weighting at half strength.
+Entry requires completed-candle directional momentum and two agreeing observations
 from book pressure, recent tape and symbol CVD. Other factors affect its score. These recommendation rules are separate
 from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling
 membership is available only for locally observed snapshots; candles cannot

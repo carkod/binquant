@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 from math import isfinite
 from time import time
@@ -13,7 +14,12 @@ from pybinbot import MarketObservation, Position
 from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
-from agent.entry.proposals import EntryProposal, gate_description, send_entry_proposal
+from agent.entry.proposals import (
+    EntryProposal,
+    gate_description,
+    send_auto_entry_notice,
+    send_entry_proposal,
+)
 from agent.entry.rules import (
     MIN_ENTRY_SCORE,
     entry_breadth,
@@ -22,6 +28,7 @@ from agent.entry.rules import (
     entry_leverage_for_score,
     entry_structure,
     flow_liquidity_quality,
+    market_trend_score_adjustment,
     ranked_candidates,
     trend_quality,
     validate_ranking,
@@ -32,11 +39,110 @@ from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
 
+logger = logging.getLogger(__name__)
+
 
 def evidence_path(symbol: str):
     if not re.fullmatch(r"[A-Z0-9]+USDTM", symbol):
         raise ValueError("A KuCoin USDT futures symbol is required")
     return RUNTIME_DIR / f"evidence-{symbol}.json"
+
+
+async def auto_approve_entry(
+    config: WorkflowConfig,
+    api: ProductionApi,
+    store: WorkflowStore,
+    telegram_bot: Bot,
+    proposal: EntryProposal,
+    evidence: dict,
+) -> str:
+    payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
+    store.create(payload, config.chat_id)
+    if not store.begin_auto_approval(
+        proposal.id,
+        chat_id=config.chat_id,
+        user_id=config.approver_id,
+        now=time(),
+    ):
+        store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
+        await send_auto_entry_notice(
+            telegram_bot,
+            config,
+            proposal,
+            status_line="⚠️ AUTO-APPROVAL SKIPPED · proposal could not be claimed safely",
+        )
+        return "auto-approval-skipped"
+    created_ids = []
+
+    def remember_created(bot_id):
+        store.pin_created_entry(proposal.id, bot_id)
+        created_ids.append(str(bot_id))
+
+    try:
+        opened = await asyncio.to_thread(
+            api.open_entry,
+            proposal.parameters,
+            proposal.expires_at,
+            remember_created,
+        )
+    except Exception as error:
+        store.finish(proposal.id, applied=False, error=type(error).__name__)
+        store.record_assessment(
+            proposal.symbol,
+            evidence,
+            {
+                "action": "AUTO_APPROVAL_FAILED",
+                "proposal_id": proposal.id,
+                "created_bot_id": created_ids[0] if created_ids else None,
+                "error": type(error).__name__,
+            },
+        )
+        try:
+            await send_auto_entry_notice(
+                telegram_bot,
+                config,
+                proposal,
+                status_line=(
+                    "⚠️ AUTO-APPROVAL FAILED · inspect before retrying "
+                    f"({type(error).__name__})"
+                ),
+                bot_id=created_ids[0] if created_ids else None,
+            )
+        except Exception as delivery_error:
+            logger.warning(
+                "Auto-approval failure notice delivery failed (%s)",
+                type(delivery_error).__name__,
+            )
+        return "auto-approval-failed"
+    store.finish(proposal.id, applied=True)
+    store.record_assessment(
+        proposal.symbol,
+        evidence,
+        {
+            "action": "AUTO_APPROVED",
+            "proposal_id": proposal.id,
+            "created_bot_id": str(opened.id),
+        },
+    )
+    await asyncio.to_thread(
+        api.log,
+        opened.id,
+        f"Entry proposal {proposal.id} auto-approved until "
+        f"{config.auto_approve_until}; bot activated",
+    )
+    try:
+        await send_auto_entry_notice(
+            telegram_bot,
+            config,
+            proposal,
+            status_line="✅ AUTO-APPROVED · bot activated",
+            bot_id=str(opened.id),
+        )
+    except Exception as error:
+        logger.warning(
+            "Auto-approved entry message delivery failed (%s)", type(error).__name__
+        )
+    return "auto-approved"
 
 
 async def prepare_entries(
@@ -185,7 +291,19 @@ async def prepare_entries(
                         blockers.append(
                             "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
                         )
-                    score = max(0, score)
+                    if not blockers:
+                        market_adjustment, market_context = (
+                            market_trend_score_adjustment(
+                                candidate["position"],
+                                evidence.get("btc_risk", {}),
+                                breadth,
+                            )
+                        )
+                        evidence["market_trend_adjustment"] = market_adjustment
+                        evidence["market_trend_context"] = market_context
+                        score += market_adjustment
+                        score += candidate["leader_score_adjustment"]
+                    score = min(100, max(0, score))
                     if score < MIN_ENTRY_SCORE:
                         blockers.append(
                             f"Entry score below minimum recommendation score ({MIN_ENTRY_SCORE})"
@@ -200,7 +318,7 @@ async def prepare_entries(
                             )
             evidence["blockers"] = blockers
             evidence["soft_gates"] = soft_gates
-            evidence["score"] = max(0, score)
+            evidence["score"] = min(100, max(0, score))
             if blockers:
                 store.record_assessment(
                     pair, evidence, {"action": "HOLD", "reason": blockers}
@@ -333,20 +451,38 @@ async def submit_entry(
             trailing_deviation=decision.trailing_deviation,
             futures_leverage=entry_leverage_for_score(decision.score),
         )
-        await send_entry_proposal(
-            telegram_bot,
-            config,
-            store,
-            EntryProposal(
-                symbol=symbol,
-                parameters=parameters,
-                score=decision.score,
-                entry_price=decision.entry_price,
-                invalidation_price=decision.invalidation_price,
-                expires_at=evidence["eligible_until"],
-                gate_analysis=gate_description(evidence),
-            ),
+        try:
+            available_funds = await asyncio.to_thread(api.available_funds)
+        except ProductionApiError:
+            available_funds = None
+        proposal = EntryProposal(
+            symbol=symbol,
+            parameters=parameters,
+            score=decision.score,
+            available_funds=available_funds,
+            entry_price=decision.entry_price,
+            invalidation_price=decision.invalidation_price,
+            expires_at=evidence["eligible_until"],
+            gate_analysis=gate_description(evidence),
         )
+        if config.auto_approval_active(time()) and proposal.has_sufficient_funds:
+            status = await auto_approve_entry(
+                config, api, store, telegram_bot, proposal, evidence
+            )
+            if status != "auto-approved":
+                logger.warning(
+                    "Entry proposal auto-approval did not complete (%s)", status
+                )
+        elif config.auto_approval_active(time()):
+            await send_entry_proposal(
+                telegram_bot,
+                config,
+                store,
+                proposal,
+                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
+            )
+        else:
+            await send_entry_proposal(telegram_bot, config, store, proposal)
         notified = True
     return {
         "status": "recorded",

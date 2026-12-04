@@ -26,6 +26,109 @@ MAX_WICK_SHARE_1H = 0.55
 ENTRY_SPREAD_SOFT_LIMIT_BPS = 100
 ENTRY_SIDE_DEPTH_SOFT_MIN_USDT = 100
 MIN_ENTRY_SCORE = 20
+LEADERBOARD_EARLY_OPPORTUNITY_BONUS = 5
+LEADERBOARD_NOT_TOP_TEN_PENALTY = 5
+
+
+def leaderboard_score_adjustment(rank: int | None) -> tuple[int, str]:
+    """Reward rising/falling leaders in ranks 4–10; softly penalize off-list names."""
+    if rank is not None and 4 <= rank <= 10:
+        return (
+            LEADERBOARD_EARLY_OPPORTUNITY_BONUS,
+            f"Top 4–10 directional leaderboard opportunity (+{LEADERBOARD_EARLY_OPPORTUNITY_BONUS})",
+        )
+    if rank is not None and 1 <= rank <= 3:
+        return 0, "Top-three directional leaderboard: neutral score adjustment"
+    return (
+        -LEADERBOARD_NOT_TOP_TEN_PENALTY,
+        f"Outside top 10 directional leaderboard (-{LEADERBOARD_NOT_TOP_TEN_PENALTY})",
+    )
+
+
+def market_trend_score_adjustment(
+    position: Position | str, btc_risk: dict, market_breadth: dict
+) -> tuple[int, str]:
+    """Score market conflict by beta: amplify it at high beta, invert weak beta."""
+    position = Position(position)
+    symbol_direction = -1 if position == Position.short else 1
+    beta_raw = btc_risk.get("beta")
+    correlation_raw = btc_risk.get("correlation")
+    beta = float(beta_raw) if isinstance(beta_raw, (int, float)) else None
+    correlation = (
+        float(correlation_raw) if isinstance(correlation_raw, (int, float)) else None
+    )
+    high_beta = bool(
+        btc_risk.get("consider_btc")
+        and beta is not None
+        and isfinite(beta)
+        and correlation is not None
+        and isfinite(correlation)
+        and abs(beta) >= 0.5
+        and abs(correlation) >= 0.6
+    )
+    low_beta = bool(
+        btc_risk.get("status") != "unavailable"
+        and beta is not None
+        and isfinite(beta)
+        and abs(beta) < 0.5
+    )
+    if not high_beta and not low_beta:
+        return 0, "Market trend: risk beta unavailable; no score adjustment"
+
+    votes: list[tuple[str, int]] = []
+    btc_trend = btc_risk.get("btc_market_trend_1h") or {}
+    btc_direction = (
+        1
+        if btc_trend.get("direction") == "up"
+        else -1
+        if btc_trend.get("direction") == "down"
+        else None
+    )
+    if btc_direction is not None:
+        if high_beta and beta is not None and beta < 0:
+            btc_direction *= -1
+        elif low_beta:
+            btc_direction *= -1
+        votes.append(("BTC", btc_direction))
+
+    breadth_position = market_breadth.get("position")
+    breadth_direction = (
+        1
+        if breadth_position == Position.long
+        else -1
+        if breadth_position == Position.short
+        else None
+    )
+    if breadth_direction is not None:
+        if low_beta:
+            breadth_direction *= -1
+        votes.append(("gainers-versus-losers breadth", breadth_direction))
+
+    if not votes:
+        return 0, "Market trend: BTC and breadth direction unavailable; no adjustment"
+
+    opposing = sum(direction != symbol_direction for _, direction in votes)
+    if high_beta:
+        penalty = -20 if len(votes) == 2 and opposing == 2 else -10 if opposing else 0
+        description = (
+            "High-beta market alignment: "
+            + ", ".join(
+                f"{name} {'supports' if direction == symbol_direction else 'opposes'}"
+                for name, direction in votes
+            )
+            + (f" ({penalty} score)" if penalty else " (no penalty)")
+        )
+    else:
+        penalty = -10 if len(votes) == 2 and opposing == 2 else -5 if opposing else 0
+        description = (
+            "Low-beta inverse market weighting: "
+            + ", ".join(
+                f"{name} {'supports' if direction == symbol_direction else 'opposes'}"
+                for name, direction in votes
+            )
+            + (f" ({penalty} score)" if penalty else " (no penalty)")
+        )
+    return penalty, description
 
 
 def entry_leverage_for_score(score: int) -> int:
@@ -270,6 +373,9 @@ def ranked_candidates(
                 or mover.price_change_1h_percent * direction <= 0
             ):
                 soft_gates.append("Aligned 1h move required")
+            ranking_adjustment, ranking_context = leaderboard_score_adjustment(
+                leaders.get(mover.symbol)
+            )
             candidates.append(
                 {
                     "symbol": mover.symbol,
@@ -287,6 +393,8 @@ def ranked_candidates(
                     "previous_snapshot_recorded_at": previous.recorded_at.timestamp(),
                     "leader_ranking_recorded_at": stamp,
                     "leader_rank": leaders.get(mover.symbol),
+                    "leader_score_adjustment": ranking_adjustment,
+                    "leader_score_context": ranking_context,
                     "mover": mover_evidence,
                     "soft_gates": soft_gates,
                 }

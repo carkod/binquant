@@ -8,8 +8,10 @@ description: Assess fresh KuCoin futures entry candidates using Moonshot and Sky
 Run locally from the binquant repository root. You, the invoking agent, make
 the entry decision from fresh production evidence. This skill is separate from
 `exit-params` in [../exit/SKILL.md](../exit/SKILL.md), which manages existing
-bots. Assessments never create or activate bots. The shared Telegram listener
-creates a bot only after the configured user approves its exact proposal.
+bots. Assessments never create or activate bots unless the explicitly configured
+temporary auto-approval window is active. In normal mode, the shared Telegram
+listener creates a bot only after the configured user approves its exact
+proposal.
 
 ## Start, inspect and stop recurring assessments
 
@@ -100,6 +102,21 @@ observations or prices.
 The supplied score already includes soft penalties. Opposing CVD/taker/book flow
 has a combined 10-point cap. Tape samples under 60 seconds or 20 trades incur no
 score penalty, though a fresh sample still supplies its confirmation vote.
+After all hard gates pass, apply a small directional 24h-leaderboard adjustment:
+rank 4–10 gets a +5 opportunity adjustment; rank 1–3 is neutral, with no bonus;
+outside the top 10 gets a -5 penalty. This is smaller than the other ranking,
+structure and trend penalties, changes score only, and never creates a gate.
+Cap the final score at 100. Show the adjustment as a short Telegram bullet.
+Also score disagreement with the overall market after hard gates. Use the fresh
+1h BTC market direction and current gainers-versus-losers breadth direction.
+With strong beta (absolute beta at least 0.5 and absolute correlation at least
+0.6), account for the beta sign (inverse beta reverses BTC direction): if both
+market directions oppose the candidate, deduct 20; if one opposes, deduct 10;
+if all agree, deduct nothing. With known low absolute beta below 0.5, invert
+both market votes as a contrarian weighting at half strength: two opposing votes
+deduct 10 and one deducts 5. Missing or invalid beta evidence adds no
+BTC-derived penalty. This remains score-only; do not create a market-trend hard
+gate. Include the adjustment briefly in the Telegram analysis.
 Liquidity tolerances are spread up to 100 bps (1%) and at least 100 USDT per side
 within 50 bps (0.5%) of mid. Above the spread or below the depth tolerance deduct
 3 points each, capped at 5 together; this never vetoes the signal. Do not double
@@ -125,12 +142,23 @@ compact proposal with a linked symbol, direction, score, entry, invalidation,
 USDT margin, leverage, stop/trailing parameters and an explicit Open dashboard
 link. Include each mandatory gate, confirmation vote, liquidity assessment and
 optional score deduction as brief bullet points; omit prose rationale from
-Telegram and retain it in SQLite. Approval callbacks live in `exit/approvals.py` and
-use the existing listener, with no separate entry poller. Parameters reuse Binbot
+Telegram and retain it in SQLite. Before delivery, read available KuCoin USDT
+funds through `BinbotApi.get_available_fiat` and show `available funds: … USDT`
+above the Score line. Compare it with the proposal's required margin
+(`fiat_order_size`); send no Approve/Deny buttons when required margin is greater
+than available funds or the funds read is unavailable. The approval flow checks
+available funds again before creating the bot. Approval callbacks live in
+`exit/approvals.py` and use the existing listener, with no separate entry poller. Parameters reuse Binbot
 autotrade size through published pybinbot models. Scores below 20 are blocked
 without a Telegram message. Map eligible scores to leverage: 20–40 → 1x,
 41–60 → 2x, 61–80 → 3x, and 81–100 → 5x. This score-based leverage overrides
-the symbol setting and is included in the exact approval payload. Trailing
+the symbol setting and is included in the exact approval payload. When
+`AI_WORKFLOW_AUTO_APPROVE_UNTIL` is set to a timezone-aware ISO 8601 expiry in
+the future, eligible notified entries are created and activated automatically
+until that instant. Telegram receives a result message marked `AUTO-APPROVED`;
+failed or uncertain creation is reported for inspection and never retried
+automatically. The funds check, score floor and all entry hard gates still apply.
+Outside that window, the normal Approve/Deny flow remains in effect. Trailing
 is always enabled, even if global settings disable it. Every ENTER decision
 must supply positive `trailing_profit` and `trailing_deviation` percentages,
 with deviation below profit. Derive these from the supplied completed native

@@ -1,6 +1,7 @@
 """Local agent configuration; credentials never belong in model input."""
 
 import logging
+from datetime import datetime
 from os import environ
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -78,6 +79,20 @@ def load_config(*, include_environment: bool = True) -> WorkflowConfig:
     approver_id = int(approver) if approver else chat_id
     if approver_id <= 0:
         raise ValueError("The Telegram approver must be a positive user ID")
+    auto_approve_until = None
+    auto_approve_value = values.get("AI_WORKFLOW_AUTO_APPROVE_UNTIL")
+    if auto_approve_value:
+        try:
+            auto_approve_at = datetime.fromisoformat(
+                auto_approve_value.replace("Z", "+00:00")
+            )
+        except ValueError:
+            raise ValueError(
+                "AI_WORKFLOW_AUTO_APPROVE_UNTIL must be an ISO 8601 timestamp"
+            ) from None
+        if auto_approve_at.tzinfo is None:
+            raise ValueError("AI_WORKFLOW_AUTO_APPROVE_UNTIL must include a timezone")
+        auto_approve_until = auto_approve_at.timestamp()
     return WorkflowConfig(
         api_base_url=api_url,
         service_email=values["SERVICE_EMAIL"],
@@ -86,4 +101,5 @@ def load_config(*, include_environment: bool = True) -> WorkflowConfig:
         telegram_token=values["TELEGRAM_AGENT_BOT_KEY"],
         chat_id=chat_id,
         approver_id=approver_id,
+        auto_approve_until=auto_approve_until,
     )

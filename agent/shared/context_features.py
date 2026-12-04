@@ -47,6 +47,7 @@ def btc_relationship(
         "correlation": None,
         "consider_btc": False,
         "relative_strength": None,
+        "btc_market_trend_1h": None,
     }
     if benchmark is None:
         return {**result, "reason": "BTC snapshot unavailable"}
@@ -59,6 +60,15 @@ def btc_relationship(
         if beta is None or not isfinite(beta) or not isfinite(correlation):
             raise ValueError("Flat prices or insufficient variance for BTC risk")
         strong = bool(abs(beta) >= 0.5 and abs(correlation) >= 0.6)
+        btc_return_1h = float((prices.btc.iloc[-1] / prices.btc.iloc[-2] - 1) * 100)
+        btc_market_trend = {
+            "return_pct": btc_return_1h,
+            "direction": "up"
+            if btc_return_1h > 0
+            else "down"
+            if btc_return_1h < 0
+            else "flat",
+        }
         relative = {}
         for hours in (1, 3, 6, 24, 72):
             changes = (prices.iloc[-1] / prices.iloc[-hours - 1] - 1) * 100
@@ -74,6 +84,7 @@ def btc_relationship(
             "correlation": float(correlation),
             "r_squared": float(correlation**2),
             "consider_btc": strong,
+            "btc_market_trend_1h": btc_market_trend,
             "relationship": "inverse" if beta < 0 else "same_direction",
             "return_observations": window,
             "interval": "1h",

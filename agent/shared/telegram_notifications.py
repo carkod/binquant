@@ -13,7 +13,7 @@ async def send_html_message(
     bot: Bot,
     chat_id: int,
     text: str,
-    reply_markup: InlineKeyboardMarkup,
+    reply_markup: InlineKeyboardMarkup | None,
 ) -> Message:
     """Use consistent HTML and link previews; callers own uncertain-send handling."""
     return await bot.send_message(

@@ -126,6 +126,12 @@ reasons and missing evidence. Never infer a successful update from a proposal.
 
 ## Production and approval boundaries
 
+Temporary auto-approval is controlled by
+`AI_WORKFLOW_AUTO_APPROVE_UNTIL`, a timezone-aware ISO 8601 timestamp loaded
+from local configuration. It affects only notified assessment decisions, expires
+automatically at that instant, and is disabled when unset or expired. Existing
+hard data, ownership, bot-type and write-safety checks remain in force.
+
 Configuration comes from binquant's `.env`, `.env.local` and `agent/.env`:
 `BINBOT_API_BASE`, `SERVICE_EMAIL`, `SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and
 `TELEGRAM_USER_ID`. Never print credentials or pass them to the model. See
@@ -178,9 +184,13 @@ timestamps, and live contract data. Missing fresh signal evidence is unavailable
 not permission to fetch another local feed or assume zero liquidations. These
 sources have independent observation times; disclose material inconsistencies.
 
-Only an authorized Telegram Approve callback permits a parameter update, for the exact
-persisted proposal. Do not directly apply a recommendation from this chat. Deny,
-expiry and superseded messages cannot apply. An approved proposal applies to any
+Normally, only an authorized Telegram Approve callback permits a parameter
+update, for the exact persisted proposal. During an explicitly configured
+temporary auto-approval window, notified UPDATE decisions are atomically claimed
+and applied without waiting for a callback. Telegram receives a result message
+marked `AUTO-APPROVED` after success; failed or uncertain updates are reported
+for inspection and never retried automatically. Deny, expiry and superseded
+messages cannot apply. An approved proposal applies to any
 active futures `terminal` bot with an open position, whatever its trailing or
 sizing settings. Bots of any other strategy (`name`) are assessed and recorded
 but never updated; streaming keeps control of them.
