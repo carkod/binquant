@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import signal
+from html import escape
 from collections.abc import Generator
 from contextlib import contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
@@ -45,11 +46,12 @@ from agent.shared.config import (
     AGENT_DIR,
     APPROVAL_TIMEOUT_SECONDS,
     ENTRY_DATABASE_PATH,
+    bot_dashboard_url,
     configure_logging,
     load_config,
 )
 from agent.shared.models import WorkflowConfig
-from agent.shared.production import ProductionApi, validate_manual_bot
+from agent.shared.production import ProductionApi, bot_status_value, validate_manual_bot
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 from agent.shared.telegram_notifications import log_telegram_error
@@ -113,7 +115,14 @@ class WorkflowRuntime:
 
     async def start(self, application: Application) -> None:
         self.maintenance_task = asyncio.create_task(
-            maintain_proposals(application.bot, self.store, self.api, self.entry_store)
+            maintain_proposals(
+                application.bot,
+                self.store,
+                self.api,
+                self.entry_store,
+                chat_id=self.config.chat_id,
+                terminal_url=self.config.terminal_url,
+            )
         )
 
     async def stop(self, application: Application) -> None:
@@ -195,6 +204,36 @@ async def run_decide(config: WorkflowConfig, args: argparse.Namespace) -> None:
     print(json.dumps(result, indent=2))
 
 
+async def track_bot_status(config: WorkflowConfig, bot_id: UUID) -> None:
+    api = ProductionApi(config)
+    bot = await asyncio.to_thread(api.get_bot, bot_id)
+    store = WorkflowStore()
+    current_status = bot_status_value(bot.status)
+    added = store.watch_bot_status(bot.id, bot.pair, current_status, time())
+    link = bot_dashboard_url(config.terminal_url, bot.id)
+    async with Bot(config.telegram_token) as telegram:
+        await telegram.send_message(
+            chat_id=config.chat_id,
+            text=(
+                f"Status tracking {'started' if added else 'already active'}: "
+                f'<a href="{escape(link, quote=True)}">{escape(bot.pair)}</a> '
+                f"is {escape(current_status)}."
+            ),
+            parse_mode="HTML",
+        )
+    print(
+        json.dumps(
+            {
+                "bot_id": str(bot.id),
+                "symbol": bot.pair,
+                "current_status": current_status,
+                "tracking_started": added,
+            },
+            indent=2,
+        )
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -209,6 +248,14 @@ def main() -> None:
         "unwatch", help="Stop recurring exit assessments; keep the approval listener"
     )
     commands.add_parser("watch-status", help="Inspect recurring exit assessments")
+    track_status = commands.add_parser(
+        "track-status", help="Notify Telegram when a bot's status changes"
+    )
+    track_status.add_argument("--bot-id", type=UUID, required=True)
+    untrack_status = commands.add_parser(
+        "untrack-status", help="Stop status notifications for one bot"
+    )
+    untrack_status.add_argument("--bot-id", type=UUID, required=True)
     for command, help_text in (
         ("start", "Start the persistent local macOS approval listener"),
         ("stop", "Stop the background listener"),
@@ -263,12 +310,21 @@ def main() -> None:
         store = WorkflowStore() if DATABASE_PATH.exists() else None
         status["proposals"] = store.recent_status() if store else []
         status["panic_commands"] = store.recent_panic_commands() if store else []
+        status["bot_status_watches"] = store.watched_bot_statuses() if store else []
         print(json.dumps(status, indent=2))
         return
     config = load_config()
     configure_logging()
     if args.command == "propose":
         asyncio.run(propose(config, args))
+        return
+    if args.command == "track-status":
+        asyncio.run(track_bot_status(config, args.bot_id))
+        return
+    if args.command == "untrack-status":
+        store = WorkflowStore()
+        removed = store.unwatch_bot_status(args.bot_id)
+        print(json.dumps({"bot_id": str(args.bot_id), "tracking_removed": removed}))
         return
     if args.command == "start":
         if service_status()["running"]:

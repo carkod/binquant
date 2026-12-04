@@ -160,12 +160,16 @@ def test_configuration_requires_a_dedicated_agent_telegram_token(
 
 
 def test_dashboard_link_defaults_to_the_api_host_without_its_api_prefix():
-    from agent.shared.config import dashboard_url
+    from agent.shared.config import bot_dashboard_url, dashboard_url
 
     assert (
         dashboard_url("https://api.terminal.binbot.in") == "https://terminal.binbot.in"
     )
     assert dashboard_url("http://localhost:8008") == "http://localhost:8008"
+    assert (
+        bot_dashboard_url("https://terminal.binbot.in/", "bot-123")
+        == "https://terminal.binbot.in/bots/futures/edit/bot-123"
+    )
 
 
 @pytest.mark.asyncio
@@ -182,7 +186,7 @@ async def test_telegram_proposal_contains_only_changes_link_and_approval_buttons
     assert f"Telegram proposal {proposal.id} sent for approval" in message
     kwargs = telegram_bot.send_message.await_args.kwargs
     assert kwargs["text"] == (
-        '<b>🔔 <a href="https://production.example/bots/futures/new/XBTUSDTM">XBTUSDTM</a></b>\n\n'
+        f'<b>🔔 <a href="https://production.example/bots/futures/edit/{proposal.bot_id}">XBTUSDTM</a></b>\n\n'
         "<b>stop_loss</b>: 3 → <b>2.5</b>\n<b>trailing_deviation</b>: 2 → <b>1</b>"
     )
     buttons = kwargs["reply_markup"].inline_keyboard[0]

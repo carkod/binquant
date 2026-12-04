@@ -44,6 +44,20 @@ hold/error reason. Starting the schedule alone is not an assessment result.
 Repeated starts with identical options are idempotent; stop before changing
 scope or delivery. Exit and entry schedules are independent.
 
+## Track bot lifecycle status
+
+When the user requests status-change notifications, register the exact bot UUID
+with `uv run python -m agent.exit.main track-status --bot-id UUID`. This reads
+the current status as a baseline and confirms tracking in Telegram. The running
+exit listener polls tracked UUIDs every 15 seconds and sends a Telegram message
+for each observed transition, including `pending → active` and `active →
+completed`. Watches persist across listener and machine restarts in the exit
+SQLite database. Inspect them with `uv run python -m agent.exit.main status`;
+stop one with `uv run python -m agent.exit.main untrack-status --bot-id UUID`.
+Telegram status messages link the symbol to that bot's dashboard. The active-bot
+assessment schedule does not monitor pending bots, so use this watch for
+lifecycle changes.
+
 For "stop exit-params" or "stop running this skill", run
 `uv run python -m agent.exit.main unwatch`. This stops recurring assessments
 and any in-progress assessment, while leaving the approval listener available

@@ -63,6 +63,11 @@ def checked_write(response: BotResponse, action: str) -> None:
         raise ProductionApiError(f"Production rejected the {action}")
 
 
+def bot_status_value(status: Status | str) -> str:
+    """Normalize pybinbot status enums and API models that retain plain strings."""
+    return str(getattr(status, "value", status))
+
+
 class ProductionApi:
     def __init__(self, config: WorkflowConfig) -> None:
         self.client = BinbotApi(
@@ -160,6 +165,7 @@ class ProductionApi:
         entry: float,
         invalidation: float,
         *,
+        futures_leverage: int | None = None,
         trailing_profit: float,
         trailing_deviation: float,
     ) -> BotBase:
@@ -173,6 +179,8 @@ class ProductionApi:
             metadata = self.client.get_single_symbol(symbol)
         if settings.fiat != "USDT" or settings.exchange_id != "kucoin":
             raise ValueError("Entry approvals require KuCoin USDT settings")
+        if futures_leverage is not None and not 1 <= futures_leverage <= 5:
+            raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0:
             raise ValueError("Entry margin and price must be positive")
         direction = -1 if position == Position.short else 1
@@ -187,7 +195,7 @@ class ProductionApi:
             fiat="USDT",
             quote_asset=QuoteAssets.USDT,
             fiat_order_size=settings.base_order_size,
-            futures_leverage=metadata.futures_leverage,
+            futures_leverage=futures_leverage or metadata.futures_leverage,
             stop_loss=abs(entry - invalidation) / entry * 100,
             take_profit=trailing_profit,
             trailing=True,

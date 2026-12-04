@@ -124,7 +124,9 @@ link. Include each mandatory gate, confirmation vote, liquidity assessment and
 optional score deduction as brief bullet points; omit prose rationale from
 Telegram and retain it in SQLite. Approval callbacks live in `exit/approvals.py` and
 use the existing listener, with no separate entry poller. Parameters reuse Binbot
-autotrade size and symbol leverage through published pybinbot models. Trailing
+autotrade size through published pybinbot models. Map the final score to leverage:
+0–40 → 1x, 41–60 → 2x, 61–80 → 3x, and 81–100 → 5x. This score-based leverage
+overrides the symbol setting and is included in the exact approval payload. Trailing
 is always enabled, even if global settings disable it. Every ENTER decision
 must supply positive `trailing_profit` and `trailing_deviation` percentages,
 with deviation below profit. Derive these from the supplied completed native

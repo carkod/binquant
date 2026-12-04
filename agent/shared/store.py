@@ -87,6 +87,25 @@ class WorkflowStore:
                     PRIMARY KEY (chat_id, message_id)
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS bot_status_watches (
+                    bot_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    last_status TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS bot_status_events (
+                    id INTEGER PRIMARY KEY,
+                    bot_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    previous_status TEXT NOT NULL,
+                    current_status TEXT NOT NULL,
+                    observed_at REAL NOT NULL,
+                    notified_at REAL
+                )
+            """)
             for table, required in {
                 "proposals": {
                     "id",
@@ -251,6 +270,96 @@ class WorkflowStore:
             ).fetchall()
         keys = ("chat_id", "message_id", "symbol", "bot_id", "status", "error")
         return [dict(zip(keys, row, strict=True)) for row in rows]
+
+    def watch_bot_status(
+        self, bot_id: UUID, symbol: str, status: str, now: float
+    ) -> bool:
+        """Pin the initial status without generating a transition notification."""
+        with closing(connect(self.path)) as db, db:
+            result = db.execute(
+                "INSERT OR IGNORE INTO bot_status_watches "
+                "(bot_id, symbol, last_status, updated_at) VALUES (?, ?, ?, ?)",
+                (str(bot_id), symbol, status, now),
+            )
+        return result.rowcount == 1
+
+    def unwatch_bot_status(self, bot_id: UUID) -> bool:
+        with closing(connect(self.path)) as db, db:
+            result = db.execute(
+                "DELETE FROM bot_status_watches WHERE bot_id = ?", (str(bot_id),)
+            )
+            db.execute(
+                "DELETE FROM bot_status_events WHERE bot_id = ? AND notified_at IS NULL",
+                (str(bot_id),),
+            )
+        return result.rowcount == 1
+
+    def watched_bot_statuses(self) -> list[dict]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT bot_id, symbol, last_status FROM bot_status_watches "
+                "ORDER BY bot_id"
+            ).fetchall()
+        return [
+            dict(zip(("bot_id", "symbol", "status"), row, strict=True)) for row in rows
+        ]
+
+    def observe_bot_status(
+        self, bot_id: UUID, symbol: str, status: str, now: float
+    ) -> bool:
+        """Persist a status transition as a Telegram notification outbox event."""
+        with closing(connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT symbol, last_status FROM bot_status_watches WHERE bot_id = ?",
+                (str(bot_id),),
+            ).fetchone()
+            if row is None:
+                return False
+            previous_symbol, previous_status = row
+            if previous_status == status:
+                db.execute(
+                    "UPDATE bot_status_watches SET updated_at = ? WHERE bot_id = ?",
+                    (now, str(bot_id)),
+                )
+                return False
+            db.execute(
+                "INSERT INTO bot_status_events "
+                "(bot_id, symbol, previous_status, current_status, observed_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (str(bot_id), symbol or previous_symbol, previous_status, status, now),
+            )
+            db.execute(
+                "UPDATE bot_status_watches SET symbol = ?, last_status = ?, updated_at = ? "
+                "WHERE bot_id = ?",
+                (symbol or previous_symbol, status, now, str(bot_id)),
+            )
+        return True
+
+    def pending_bot_status_events(self) -> list[dict]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT id, bot_id, symbol, previous_status, current_status "
+                "FROM bot_status_events WHERE notified_at IS NULL ORDER BY id"
+            ).fetchall()
+        return [
+            dict(
+                zip(
+                    ("id", "bot_id", "symbol", "previous_status", "current_status"),
+                    row,
+                    strict=True,
+                )
+            )
+            for row in rows
+        ]
+
+    def mark_bot_status_event_notified(self, event_id: int, now: float) -> None:
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "UPDATE bot_status_events SET notified_at = ? "
+                "WHERE id = ? AND notified_at IS NULL",
+                (now, event_id),
+            )
 
     def completed_messages(self, now: float) -> list[ProposalMessage]:
         with closing(connect(self.path)) as db, db:

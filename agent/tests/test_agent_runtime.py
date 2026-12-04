@@ -710,7 +710,7 @@ async def test_listener_shutdown_cancels_maintenance_before_waiting_for_approval
     started = asyncio.Event()
     stopped = asyncio.Event()
 
-    async def maintain(*_args):
+    async def maintain(*_args, **_kwargs):
         started.set()
         try:
             await asyncio.Event().wait()

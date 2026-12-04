@@ -89,6 +89,16 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
     assert p.name == "terminal" and p.market_type == "FUTURES"
     assert p.dynamic_position_sizing is False
+    scored = entry_api.entry_parameters(
+        "SOLUSDTM",
+        "short",
+        100,
+        104,
+        futures_leverage=5,
+        trailing_profit=3.6,
+        trailing_deviation=1.2,
+    )
+    assert scored.futures_leverage == 5
     entry_api.client.create_bot.assert_not_called()
 
 
@@ -132,6 +142,14 @@ async def test_entry_approval_creates_and_activates_exact_payload_once(
         str(entry_api.client.get_bot.return_value.id)
     )
     context.bot.send_message.assert_awaited_once()
+    reply = context.bot.send_message.await_args.kwargs
+    assert (
+        f"/bots/futures/edit/{entry_api.client.get_bot.return_value.id}"
+        in reply["text"]
+    )
+    assert "Bot ID" not in reply["text"]
+    assert ">Open bot dashboard</a>" in reply["text"]
+    assert reply["parse_mode"] == "HTML"
 
 
 @pytest.mark.asyncio

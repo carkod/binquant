@@ -27,6 +27,19 @@ ENTRY_SPREAD_SOFT_LIMIT_BPS = 100
 ENTRY_SIDE_DEPTH_SOFT_MIN_USDT = 100
 
 
+def entry_leverage_for_score(score: int) -> int:
+    """Map the final entry score to the requested 1x–5x leverage tiers."""
+    if not 0 <= score <= 100:
+        raise ValueError("Entry score must be between 0 and 100")
+    if score > 80:
+        return 5
+    if score > 60:
+        return 3
+    if score > 40:
+        return 2
+    return 1
+
+
 def entry_confirmation(evidence: dict, position: str) -> dict:
     """Require two distinct flow observations to support completed-candle trend."""
     direction = -1 if position == Position.short else 1

@@ -6,7 +6,6 @@ from asyncio import sleep, to_thread
 from html import escape
 from time import time
 from uuid import UUID
-from pybinbot import Status
 
 from telegram import (
     Bot,
@@ -21,11 +20,13 @@ from agent.exit.proposals import (
     ExitProposal,
 )
 from agent.entry.proposals import EntryProposal
-from agent.shared.config import APPROVAL_TIMEOUT_SECONDS
+from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, bot_dashboard_url
 from agent.shared.models import WorkflowConfig
-from agent.shared.production import ProductionApi
+from agent.shared.production import ProductionApi, bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
+
+BOT_STATUS_POLL_SECONDS = 15
 
 CALLBACK_PATTERN = r"^exit:([a-f0-9]{32}):(approve|deny)$"
 ENTRY_CALLBACK_PATTERN = r"^entry:([a-f0-9]{32}):(approve|deny)$"
@@ -43,7 +44,7 @@ async def send_proposal(
         raise ValueError("The proposal has expired")
     if store.awaiting_response(proposal.bot_id, time()):
         raise ValueError("This bot already has an update awaiting a response")
-    link = f"{config.terminal_url}/bots/futures/new/{proposal.symbol}"
+    link = bot_dashboard_url(config.terminal_url, proposal.bot_id)
     lines = [
         f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
         "",
@@ -147,7 +148,11 @@ async def maintain_proposals(
     store: WorkflowStore,
     api: ProductionApi,
     entry_store: WorkflowStore | None = None,
+    *,
+    chat_id: int,
+    terminal_url: str,
 ) -> None:
+    last_status_poll = 0.0
     while True:
         try:
             await cleanup_proposals(bot, store, api, time())
@@ -169,9 +174,56 @@ async def maintain_proposals(
                         continue
                     entry_store.mark_buttons_removed(message.proposal_id)
                 entry_store.prune_completed(time())
+            now = time()
+            if now - last_status_poll >= BOT_STATUS_POLL_SECONDS:
+                await poll_bot_status_watches(bot, store, api, chat_id, terminal_url)
+                last_status_poll = now
         except Exception as error:
             logger.error("Proposal cleanup failed (%s)", type(error).__name__)
         await sleep(1)
+
+
+async def poll_bot_status_watches(
+    bot: Bot,
+    store: WorkflowStore,
+    api: ProductionApi,
+    chat_id: int,
+    terminal_url: str,
+) -> None:
+    """Poll pinned bot UUIDs and deliver durable status-change notifications."""
+    for watch in store.watched_bot_statuses():
+        try:
+            current = await to_thread(api.get_bot, UUID(watch["bot_id"]))
+            store.observe_bot_status(
+                current.id, current.pair, bot_status_value(current.status), time()
+            )
+        except Exception as error:
+            logger.warning(
+                "Bot status check failed (%s, %s)",
+                watch["bot_id"],
+                type(error).__name__,
+            )
+    for event in store.pending_bot_status_events():
+        link = bot_dashboard_url(terminal_url, event["bot_id"])
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    f'<a href="{escape(link, quote=True)}">'
+                    f"{escape(event['symbol'])}</a> status: "
+                    f"{escape(event['previous_status'])} → "
+                    f"{escape(event['current_status'])}"
+                ),
+                parse_mode="HTML",
+            )
+        except TelegramError as error:
+            logger.warning(
+                "Bot status notification failed (%s, %s)",
+                event["bot_id"],
+                type(error).__name__,
+            )
+            continue
+        store.mark_bot_status_event_notified(event["id"], time())
 
 
 class ApprovalHandler:
@@ -327,7 +379,19 @@ class EntryApprovalHandler(ApprovalHandler):
                     "error": type(error).__name__,
                 },
             )
-            result = f"Entry for {proposal.symbol} failed or could not be confirmed. Inspect before retrying."
+            dashboard = (
+                bot_dashboard_url(self.config.terminal_url, created_ids[0])
+                if created_ids
+                else f"{self.config.terminal_url}/bots"
+            )
+            destination = (
+                "Inspect created bot" if created_ids else "Inspect bot dashboard"
+            )
+            result = (
+                f"Entry for {escape(proposal.symbol)} failed or could not be "
+                f'confirmed. <a href="{escape(dashboard, quote=True)}">'
+                f"{destination}</a> before retrying."
+            )
         else:
             self.store.finish(proposal.id, applied=True)
             self.store.record_assessment(
@@ -339,9 +403,15 @@ class EntryApprovalHandler(ApprovalHandler):
                     "created_bot_id": str(opened.id),
                 },
             )
-            result = f"Entry for {proposal.symbol}: {Status(opened.status).value}. Bot {opened.id}."
+            link = bot_dashboard_url(self.config.terminal_url, opened.id)
+            result = (
+                f"Entry for {escape(proposal.symbol)}: "
+                f"{escape(str(getattr(opened.status, 'value', opened.status)))}. "
+                f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>.'
+            )
         await context.bot.send_message(
             chat_id=self.config.chat_id,
             text=result,
             reply_to_message_id=query.message.message_id,
+            parse_mode="HTML",
         )

@@ -77,7 +77,8 @@ messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
 with exactly two Approve/Deny buttons. Trailing is always on for new entry bots,
 and its activation/deviation percentages come from the skill decision, not global
-autotrade defaults. Approve creates then
+autotrade defaults. Leverage is set from score: 0–40 gives 1x, 41–60 gives 2x,
+61–80 gives 3x and 81–100 gives 5x. Approve creates then
 activates a terminal futures bot using the displayed size and settings. Deny does
 nothing to production. Entry approval expires with its original evidence; stale
 buttons cannot open a bot. Detailed rationale remains in local history. Logs, launchd files and latest results

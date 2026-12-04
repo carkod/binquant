@@ -4,6 +4,7 @@ import logging
 from os import environ
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
+from uuid import UUID
 
 from dotenv import dotenv_values
 from agent.shared.models import WorkflowConfig
@@ -29,6 +30,11 @@ def dashboard_url(api_url: str) -> str:
     parts = urlsplit(api_url)
     host = parts.netloc.removeprefix("api.")
     return urlunsplit((parts.scheme, host, "", "", ""))
+
+
+def bot_dashboard_url(terminal_url: str, bot_id: UUID | str) -> str:
+    """Build the terminal route for an existing futures bot."""
+    return f"{terminal_url.rstrip('/')}/bots/futures/edit/{bot_id}"
 
 
 def load_config(*, include_environment: bool = True) -> WorkflowConfig:

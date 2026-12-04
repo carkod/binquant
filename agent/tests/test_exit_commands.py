@@ -8,10 +8,11 @@ import pytest
 from pybinbot import BotResponse, MarketType, Status
 from requests import Timeout
 from telegram import Chat, Message, Update, User
+from telegram.error import NetworkError
 from telegram.ext import MessageHandler
 
 from agent.exit import main
-from agent.exit.approvals import ApprovalHandler
+from agent.exit.approvals import ApprovalHandler, poll_bot_status_watches
 from agent.exit.commands import PanicCloseHandler
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
@@ -37,6 +38,66 @@ def command(text="/panic-close XBTUSDTM", *, user_id=123, chat_id=123, message_i
         ),
         effective_user=SimpleNamespace(id=user_id),
     )
+
+
+@pytest.mark.asyncio
+async def test_bot_status_watcher_notifies_pending_active_and_completed(bot, store):
+    store.watch_bot_status(bot.id, bot.pair, Status.pending.value, 100)
+    api = Mock()
+    telegram = Mock(send_message=AsyncMock())
+    active = bot.model_copy(update={"status": Status.active})
+    completed = bot.model_copy(update={"status": Status.completed})
+
+    api.get_bot.side_effect = [active, completed]
+    await poll_bot_status_watches(
+        telegram, store, api, 123, "https://production.example"
+    )
+    await poll_bot_status_watches(
+        telegram, store, api, 123, "https://production.example"
+    )
+
+    messages = [call.kwargs for call in telegram.send_message.await_args_list]
+    assert messages == [
+        {
+            "chat_id": 123,
+            "text": (
+                '<a href="https://production.example/bots/futures/edit/'
+                f'{bot.id}">{bot.pair}</a> status: pending → active'
+            ),
+            "parse_mode": "HTML",
+        },
+        {
+            "chat_id": 123,
+            "text": (
+                '<a href="https://production.example/bots/futures/edit/'
+                f'{bot.id}">{bot.pair}</a> status: active → completed'
+            ),
+            "parse_mode": "HTML",
+        },
+    ]
+    assert all("Bot ID" not in message["text"] for message in messages)
+    assert store.watched_bot_statuses() == [
+        {"bot_id": str(bot.id), "symbol": bot.pair, "status": "completed"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bot_status_notification_retries_after_telegram_failure(bot, store):
+    store.watch_bot_status(bot.id, bot.pair, Status.pending.value, 100)
+    api = Mock()
+    api.get_bot.return_value = bot.model_copy(update={"status": Status.active})
+    telegram = Mock(send_message=AsyncMock(side_effect=[NetworkError("offline"), None]))
+
+    await poll_bot_status_watches(
+        telegram, store, api, 123, "https://production.example"
+    )
+    assert len(store.pending_bot_status_events()) == 1
+    await poll_bot_status_watches(
+        telegram, store, api, 123, "https://production.example"
+    )
+
+    assert telegram.send_message.await_count == 2
+    assert store.pending_bot_status_events() == []
 
 
 @pytest.mark.asyncio
@@ -72,8 +133,11 @@ async def test_panic_command_closes_only_the_newest_active_terminal_bot(
     )
 
     api.panic_close.assert_called_once_with(newest.id, newest.pair)
-    assert str(newest.id) in update.message.reply_text.await_args.args[0]
-    assert "confirmed" in update.message.reply_text.await_args.args[0]
+    reply = update.message.reply_text.await_args
+    assert f"/bots/futures/edit/{newest.id}" in reply.args[0]
+    assert "Bot ID" not in reply.args[0]
+    assert "confirmed" in reply.args[0]
+    assert reply.kwargs["parse_mode"] == "HTML"
     record = store.recent_panic_commands()[0]
     assert record["bot_id"] == str(newest.id)
     assert record["status"] == "completed"

@@ -18,6 +18,7 @@ from agent.entry.rules import (
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
+    entry_leverage_for_score,
     entry_structure,
     flow_liquidity_quality,
     ranked_candidates,
@@ -301,6 +302,7 @@ async def submit_entry(
             decision.invalidation_price,
             trailing_profit=decision.trailing_profit,
             trailing_deviation=decision.trailing_deviation,
+            futures_leverage=entry_leverage_for_score(decision.score),
         )
         await send_entry_proposal(
             telegram_bot,

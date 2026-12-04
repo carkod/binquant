@@ -21,6 +21,7 @@ from agent.entry.rules import (
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
+    entry_leverage_for_score,
     entry_structure,
     flow_liquidity_quality,
     momentum_matches_any_timeframe,
@@ -52,7 +53,7 @@ def mock_entry_parameters(api):
             fiat="USDT",
             quote_asset="USDT",
             fiat_order_size=10,
-            futures_leverage=2,
+            futures_leverage=protection.get("futures_leverage", 2),
             stop_loss=abs(entry - invalidation) / entry * 100,
             trailing=True,
             trailing_profit=protection["trailing_profit"],
@@ -628,6 +629,20 @@ def decision(action="ENTER", entry=100, invalidation=95):
 
 
 @pytest.mark.parametrize(
+    "score,leverage",
+    [(0, 1), (40, 1), (41, 2), (60, 2), (61, 3), (80, 3), (81, 5), (100, 5)],
+)
+def test_entry_leverage_tiers_follow_final_score(score, leverage):
+    assert entry_leverage_for_score(score) == leverage
+
+
+@pytest.mark.parametrize("score", [-1, 101])
+def test_entry_leverage_rejects_scores_outside_decision_range(score):
+    with pytest.raises(ValueError, match="between 0 and 100"):
+        entry_leverage_for_score(score)
+
+
+@pytest.mark.parametrize(
     "profit,deviation", [(None, None), (3, 3), (2, 3), (0, 1), (float("nan"), 1)]
 )
 def test_entry_requires_valid_skill_trailing_parameters(profit, deviation):
@@ -751,11 +766,28 @@ async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
     assert f'href="{result["dashboard_url"]}"' in message["text"]
     assert "· LONG" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]
+    assert "<b>3x</b>" in message["text"]
+    assert api.entry_parameters.call_args.kwargs["futures_leverage"] == 3
     assert decision().reason not in message["text"]
     assert [b.text for b in message["reply_markup"].inline_keyboard[0]] == [
         "✅ Approve",
         "❌ Deny",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("score,leverage", [(40, 1), (60, 2), (61, 3), (81, 5)])
+async def test_telegram_proposal_uses_score_selected_leverage(
+    config, prepared, score, leverage
+):
+    api, store, _ = prepared
+    telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
+    choice = decision().model_copy(update={"score": score})
+
+    await worker.submit_entry(config, api, store, telegram, SYMBOL, choice)
+
+    assert api.entry_parameters.call_args.kwargs["futures_leverage"] == leverage
+    assert f"<b>{leverage}x</b>" in telegram.send_message.await_args.kwargs["text"]
 
 
 @pytest.mark.asyncio
