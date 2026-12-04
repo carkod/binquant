@@ -50,12 +50,14 @@ and any in-progress assessment, while leaving the approval listener available
 for existing proposals. An explicit request to stop the approval listener uses
 the existing `stop` command. A request to stop both skills stops both schedules.
 
-The macOS launchd job requires this computer awake and online and the Codex CLI
-logged in. It skips overlapping runs, declines expired evidence and records
-failures for inspection; the next interval starts with fresh production reads.
-Missed intervals during sleep are not replayed. State and logs live under
-`agent/runtime/schedules/`. Avoid a simultaneous manual preparation for this
-workflow while the background assessment is in progress.
+The local scheduler uses a macOS launchd job or a Linux systemd user timer and
+requires this computer awake and online and the Codex CLI logged in. On Linux,
+enable user lingering if the timer must continue after logout. It skips
+overlapping runs, declines expired evidence and records failures for inspection;
+the next interval starts with fresh production reads. A systemd timer catches up
+a missed interval after the host resumes, but cannot run while the host is asleep.
+State and logs live under `agent/runtime/schedules/`. Avoid a simultaneous manual
+preparation for this workflow while the background assessment is in progress.
 
 ## Telegram panic close
 
@@ -168,3 +170,13 @@ written to the bot's own logs with an `[exit-params]` prefix. Streaming continue
 managing exchange orders and protective exits. Report failed or uncertain writes
 for inspection; do not retry them automatically. A direct authorized panic-close
 command uses the separate deactivation flow described above.
+
+## Entry approval callbacks
+
+The existing listener also handles `entry:` callbacks for the separate entry
+workflow, using `entry.sqlite3`. These approve creation and activation of a new
+terminal futures bot with the exact displayed settings, not an exit update. User,
+chat, message binding, expiry and single-use claims apply to both callback types.
+Entry creation uses `ProductionApi.open_entry` and published `BinbotApi` methods.
+It records the created UUID before activation; failed or uncertain writes are not
+retried automatically. Starting this listener does not start entry assessments.

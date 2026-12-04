@@ -6,6 +6,7 @@ from asyncio import sleep, to_thread
 from html import escape
 from time import time
 from uuid import UUID
+from pybinbot import Status
 
 from telegram import (
     Bot,
@@ -19,6 +20,7 @@ from telegram.ext import ContextTypes
 from agent.exit.proposals import (
     ExitProposal,
 )
+from agent.entry.proposals import EntryProposal
 from agent.shared.config import APPROVAL_TIMEOUT_SECONDS
 from agent.shared.models import WorkflowConfig
 from agent.shared.production import ProductionApi
@@ -26,6 +28,7 @@ from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
 
 CALLBACK_PATTERN = r"^exit:([a-f0-9]{32}):(approve|deny)$"
+ENTRY_CALLBACK_PATTERN = r"^entry:([a-f0-9]{32}):(approve|deny)$"
 logger = logging.getLogger(__name__)
 
 
@@ -140,17 +143,40 @@ async def cleanup_proposals(
 
 
 async def maintain_proposals(
-    bot: Bot, store: WorkflowStore, api: ProductionApi
+    bot: Bot,
+    store: WorkflowStore,
+    api: ProductionApi,
+    entry_store: WorkflowStore | None = None,
 ) -> None:
     while True:
         try:
             await cleanup_proposals(bot, store, api, time())
+            if entry_store is not None:
+                for message in entry_store.completed_messages(time()):
+                    try:
+                        await bot.edit_message_reply_markup(
+                            chat_id=message.chat_id,
+                            message_id=message.message_id,
+                            reply_markup=None,
+                        )
+                    except BadRequest as error:
+                        if not (
+                            "message is not modified" in str(error).lower()
+                            or "message to edit not found" in str(error).lower()
+                        ):
+                            continue
+                    except TelegramError:
+                        continue
+                    entry_store.mark_buttons_removed(message.proposal_id)
+                entry_store.prune_completed(time())
         except Exception as error:
             logger.error("Proposal cleanup failed (%s)", type(error).__name__)
         await sleep(1)
 
 
 class ApprovalHandler:
+    callback_pattern = CALLBACK_PATTERN
+
     def __init__(
         self, config: WorkflowConfig, store: WorkflowStore, api: ProductionApi
     ) -> None:
@@ -158,7 +184,7 @@ class ApprovalHandler:
         self.store = store
         self.api = api
 
-    async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def claim(self, update: Update):
         query = update.callback_query
         if query is None:
             return
@@ -173,7 +199,7 @@ class ApprovalHandler:
                 "This proposal does not belong to this chat.", show_alert=True
             )
             return
-        match = re.fullmatch(CALLBACK_PATTERN, query.data or "")
+        match = re.fullmatch(self.callback_pattern, query.data or "")
         if match is None:
             await query.answer("Unknown proposal.")
             return
@@ -191,6 +217,14 @@ class ApprovalHandler:
                 "This proposal has expired or was already handled.", show_alert=True
             )
             return
+        return query, payload, action
+
+    async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        claimed = await self.claim(update)
+        if claimed is None:
+            return
+        query, payload, action = claimed
+        message = query.message
         proposal = ExitProposal.model_validate(payload)
         await query.answer("Updating bot…" if action == "approve" else "Denied.")
         await to_thread(
@@ -242,4 +276,72 @@ class ApprovalHandler:
             chat_id=self.config.chat_id,
             text=result,
             reply_to_message_id=message.message_id,
+        )
+
+
+class EntryApprovalHandler(ApprovalHandler):
+    callback_pattern = ENTRY_CALLBACK_PATTERN
+
+    async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        claimed = await self.claim(update)
+        if claimed is None:
+            return
+        query, payload, action = claimed
+        proposal = EntryProposal.model_validate(payload)
+        await query.answer("Opening bot…" if action == "approve" else "Denied.")
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            logger.warning("Could not remove entry buttons: %s", proposal.id)
+        else:
+            self.store.mark_buttons_removed(proposal.id)
+        if action == "deny":
+            self.store.record_assessment(
+                proposal.symbol,
+                payload,
+                {"action": "DENIED", "proposal_id": proposal.id},
+            )
+            return
+        created_ids = []
+
+        def remember_created(bot_id):
+            self.store.pin_created_entry(proposal.id, bot_id)
+            created_ids.append(str(bot_id))
+
+        try:
+            opened = await to_thread(
+                self.api.open_entry,
+                proposal.parameters,
+                proposal.expires_at,
+                remember_created,
+            )
+        except Exception as error:
+            self.store.finish(proposal.id, applied=False, error=type(error).__name__)
+            self.store.record_assessment(
+                proposal.symbol,
+                payload,
+                {
+                    "action": "ENTRY_FAILED",
+                    "proposal_id": proposal.id,
+                    "created_bot_id": created_ids[0] if created_ids else None,
+                    "error": type(error).__name__,
+                },
+            )
+            result = f"Entry for {proposal.symbol} failed or could not be confirmed. Inspect before retrying."
+        else:
+            self.store.finish(proposal.id, applied=True)
+            self.store.record_assessment(
+                proposal.symbol,
+                payload,
+                {
+                    "action": "ENTRY_OPENED",
+                    "proposal_id": proposal.id,
+                    "created_bot_id": str(opened.id),
+                },
+            )
+            result = f"Entry for {proposal.symbol}: {Status(opened.status).value}. Bot {opened.id}."
+        await context.bot.send_message(
+            chat_id=self.config.chat_id,
+            text=result,
+            reply_to_message_id=query.message.message_id,
         )

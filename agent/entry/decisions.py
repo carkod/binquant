@@ -14,6 +14,8 @@ class EntryDecision(DecisionRationale):
     score: int = Field(ge=0, le=100)
     entry_price: float | None = Field(gt=0)
     invalidation_price: float | None = Field(gt=0)
+    trailing_profit: float | None = Field(gt=0, le=100)
+    trailing_deviation: float | None = Field(gt=0, le=100)
 
     @model_validator(mode="after")
     def validate_prices(self) -> Self:
@@ -21,8 +23,20 @@ class EntryDecision(DecisionRationale):
             self.entry_price is None or self.invalidation_price is None
         ):
             raise ValueError("An entry needs entry and invalidation prices")
+        if self.action == "ENTER" and (
+            self.trailing_profit is None
+            or self.trailing_deviation is None
+            or self.trailing_deviation >= self.trailing_profit
+        ):
+            raise ValueError(
+                "An entry needs positive trailing deviation below trailing profit"
+            )
         if self.action == "HOLD" and (
             self.entry_price is not None or self.invalidation_price is not None
         ):
             raise ValueError("A HOLD must use null prices")
+        if self.action == "HOLD" and (
+            self.trailing_profit is not None or self.trailing_deviation is not None
+        ):
+            raise ValueError("A HOLD must use null trailing parameters")
         return self

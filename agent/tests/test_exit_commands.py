@@ -296,7 +296,7 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
     monkeypatch.setattr(main, "listener_lock", nullcontext)
     monkeypatch.setattr(main, "check_telegram", Mock())
     monkeypatch.setattr(main, "ProductionApi", Mock())
-    monkeypatch.setattr(main, "WorkflowStore", lambda: store)
+    monkeypatch.setattr(main, "WorkflowStore", lambda *_args: store)
     monkeypatch.setattr(main.asyncio, "Runner", MagicMock())
     application = Mock()
     builder = Mock()
@@ -305,6 +305,13 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
     builder.build.return_value = application
     monkeypatch.setattr(main, "ApplicationBuilder", Mock(return_value=builder))
     main.run_worker(config)
+    patterns = [
+        getattr(call.args[0].pattern, "pattern", None)
+        for call in application.add_handler.call_args_list
+        if isinstance(call.args[0], main.CallbackQueryHandler)
+    ]
+    assert main.CALLBACK_PATTERN in patterns
+    assert main.ENTRY_CALLBACK_PATTERN in patterns
     application.run_polling.assert_called_once_with(
         allowed_updates=["callback_query", "message"],
         close_loop=False,

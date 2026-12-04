@@ -275,6 +275,27 @@ async def test_production_context_includes_live_position_risk_and_all_available_
 
 
 @pytest.mark.asyncio
+async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_position.return_value.current_qty = 0
+    snapshot = market_snapshot(now)
+    snapshot.sources["book"].data = {
+        "bids": [[109.3, 0.001]],
+        "asks": [[110.7, 0.001]],
+        "ts": int(now * 1e9),
+    }
+
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+
+    assert evidence["blockers"] == []
+    assert evidence["liquidity"]["book"]["spread_bps"] > 100
+    assert evidence["liquidity"]["book"]["depth"]["25"]["bid_usdt"] == 0
+    assert evidence["liquidity"]["book"]["depth"]["25"]["ask_usdt"] == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("minutes", [3, 5, 15])
 @pytest.mark.parametrize(
     "invalid", ["missing", "failed", "future", "stale", "short_history", "gapped"]
@@ -511,7 +532,7 @@ def test_kucoin_candle_fallback_uses_native_uta_futures_intervals(config, monkey
     request = Mock(return_value=response)
     monkeypatch.setattr(api.kucoin_uta_market, "get_klines", request)
 
-    result = api.market_candle_fallbacks("ZECUSDTM", {3, 5, 15, 60, 1440})
+    result = api.market_candle_fallbacks("ZECUSDTM", {1, 3, 5, 15, 30, 60, 1440})
 
     assert result[3]["source_interval"] == "3min"
     assert result[3]["data"] == [
@@ -519,9 +540,11 @@ def test_kucoin_candle_fallback_uses_native_uta_futures_intervals(config, monkey
         [120_000, 100, 102, 99, 101, 5],
     ]
     assert [call.kwargs["interval"] for call in request.call_args_list] == [
+        "1min",
         "3min",
         "5min",
         "15min",
+        "30min",
         "1hour",
         "1day",
     ]

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from pybinbot import BotBase
 
 from agent.entry.decisions import EntryDecision
 from agent.entry import worker as entry_worker
@@ -120,6 +121,137 @@ def test_foreign_checkout_schedule_is_not_stopped(monkeypatch):
         schedule.stop_schedule("exit")
 
 
+def test_linux_watch_installs_persistent_systemd_user_timer(
+    tmp_path, monkeypatch, config
+):
+    unit_dir = tmp_path / "systemd-user"
+    runtime_dir = tmp_path / "runtime"
+    monkeypatch.setattr(schedule, "SYSTEMD_UNIT_DIR", unit_dir)
+    monkeypatch.setattr(schedule, "SCHEDULE_DIR", runtime_dir)
+    monkeypatch.setattr(
+        schedule,
+        "sys",
+        SimpleNamespace(platform="linux", executable=sys.executable),
+    )
+    monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
+    monkeypatch.setattr(schedule, "load_config", lambda **_: config)
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        Mock(
+            side_effect=[
+                {"scheduled": False, "conflicting_service": False},
+                {
+                    "scheduled": True,
+                    "arguments": [
+                        sys.executable,
+                        "-m",
+                        "agent.shared.schedule",
+                        "entry",
+                    ],
+                },
+            ]
+        ),
+    )
+    systemctl = Mock(return_value=SimpleNamespace(returncode=0, stdout=""))
+    monkeypatch.setattr(schedule, "_systemd_run", systemctl)
+
+    result = schedule.start_schedule("entry")
+
+    assert result["scheduled"] is True
+    service = (unit_dir / "binquant-entry-assessments.service").read_text()
+    timer = (unit_dir / "binquant-entry-assessments.timer").read_text()
+    assert f"WorkingDirectory={schedule.REPOSITORY_DIR}" in service
+    assert '"agent.shared.schedule" "entry"' in service
+    assert "OnCalendar=*:0/15" in timer
+    assert "Persistent=true" in timer
+    assert [call.args for call in systemctl.call_args_list] == [
+        ("daemon-reload",),
+        ("enable", "--now", "binquant-entry-assessments.timer"),
+        ("start", "--no-block", "binquant-entry-assessments.service"),
+    ]
+
+
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
+@pytest.mark.parametrize("suffix", ["", "-other", "/nested"])
+def test_linux_schedule_requires_exact_checkout_before_stopping(
+    tmp_path, monkeypatch, workflow, suffix
+):
+    checkout = tmp_path / "binquant"
+    monkeypatch.setattr(schedule, "REPOSITORY_DIR", checkout)
+    monkeypatch.setattr(schedule, "SYSTEMD_UNIT_DIR", tmp_path)
+    monkeypatch.setattr(schedule, "SCHEDULE_DIR", tmp_path / "runtime")
+    monkeypatch.setattr(schedule, "sys", SimpleNamespace(platform="linux"))
+    service, timer = schedule._systemd_names(workflow)
+    service_text = (
+        f"[Service]\nWorkingDirectory={checkout}{suffix}\n"
+        f'ExecStart="python" "-m" "agent.shared.schedule" "{workflow}"\n'
+    )
+    timer_text = f"[Timer]\nUnit={service}\n"
+    (tmp_path / service).write_text(service_text)
+    (tmp_path / timer).write_text(timer_text)
+    systemctl = Mock(
+        return_value=SimpleNamespace(
+            returncode=0, stdout="LoadState=loaded\nActiveState=active\n"
+        )
+    )
+    monkeypatch.setattr(schedule, "_systemd_run", systemctl)
+
+    status = schedule.schedule_status(workflow)
+    assert status["scheduled"] is (suffix == "")
+    assert status["conflicting_service"] is bool(suffix)
+    if suffix:
+        with pytest.raises(RuntimeError, match="another checkout"):
+            schedule.stop_schedule(workflow)
+        assert all(call.args[0] == "show" for call in systemctl.call_args_list)
+        assert (tmp_path / service).read_text() == service_text
+        assert (tmp_path / timer).read_text() == timer_text
+
+
+def test_linux_stop_removes_only_its_systemd_timer(tmp_path, monkeypatch):
+    unit_dir = tmp_path / "systemd-user"
+    runtime_dir = tmp_path / "runtime"
+    unit_dir.mkdir()
+    runtime_dir.mkdir()
+    for filename in (
+        "binquant-entry-assessments.service",
+        "binquant-entry-assessments.timer",
+    ):
+        (unit_dir / filename).write_text("unit")
+    (runtime_dir / "entry-arguments.json").write_text("[]")
+    monkeypatch.setattr(schedule, "SYSTEMD_UNIT_DIR", unit_dir)
+    monkeypatch.setattr(schedule, "SCHEDULE_DIR", runtime_dir)
+    monkeypatch.setattr(
+        schedule,
+        "sys",
+        SimpleNamespace(platform="linux", executable=sys.executable),
+    )
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        Mock(
+            side_effect=[
+                {"scheduled": True, "conflicting_service": False},
+                {"scheduled": False, "conflicting_service": False},
+            ]
+        ),
+    )
+    systemctl = Mock(return_value=SimpleNamespace(returncode=0, stdout=""))
+    monkeypatch.setattr(schedule, "_systemd_run", systemctl)
+
+    result = schedule.stop_schedule("entry")
+
+    assert result["scheduled"] is False
+    assert not (unit_dir / "binquant-entry-assessments.service").exists()
+    assert not (unit_dir / "binquant-entry-assessments.timer").exists()
+    assert not (runtime_dir / "entry-arguments.json").exists()
+    assert systemctl.call_args_list[0].args == (
+        "disable",
+        "--now",
+        "binquant-entry-assessments.timer",
+    )
+
+
 @pytest.mark.usefixtures("scheduled")
 def test_status_distinguishes_an_idle_schedule_from_an_active_assessment(monkeypatch):
     response = SimpleNamespace(
@@ -185,6 +317,8 @@ def hold(workflow):
             score=80,
             entry_price=None,
             invalidation_price=None,
+            trailing_profit=None,
+            trailing_deviation=None,
             **rationale,
         )
     return ExitDecision(
@@ -370,10 +504,26 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
     store = WorkflowStore(tmp_path / "entry.sqlite3")
     api = Mock()
     api.active_futures_bots.return_value = []
+    api.entry_parameters.side_effect = (
+        lambda symbol, position, entry, invalidation, **protection: BotBase(
+            pair=symbol,
+            position=position,
+            market_type="FUTURES",
+            fiat="USDT",
+            quote_asset="USDT",
+            fiat_order_size=10,
+            futures_leverage=2,
+            stop_loss=abs(entry - invalidation) / entry * 100,
+            trailing=True,
+            trailing_profit=protection["trailing_profit"],
+            trailing_deviation=protection["trailing_deviation"],
+        )
+    )
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     telegram = AsyncMock()
     telegram.__aenter__.return_value = telegram
+    telegram.send_message.return_value = SimpleNamespace(message_id=42)
     monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
     choices = [
         ("LOWUSDTM", 40, "ENTER"),
@@ -416,6 +566,8 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
             score=score,
             entry_price=100 if action == "ENTER" else None,
             invalidation_price=95 if action == "ENTER" else None,
+            trailing_profit=3.6 if action == "ENTER" else None,
+            trailing_deviation=1.2 if action == "ENTER" else None,
             methods=["Structure"],
             timeframes=["15m"],
             reason="Assessed setup",
@@ -434,14 +586,14 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
     monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
     results = await decision_runner.assess_once("entry", notify=True)
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
-    assert [message.split(" — ")[0].removeprefix("<b>") for message in messages] == [
+    assert [message.split('">')[1].split("</a>")[0] for message in messages] == [
         "HIGHUSDTM",
         "TIEAUSDTM",
         "TIEBUSDTM",
         "LOWUSDTM",
     ]
     assert [
-        int(message.split("Setup score: ")[1].split("/")[0]) for message in messages
+        int(message.split("<b>Score</b>: ")[1].split("/")[0]) for message in messages
     ] == [95, 80, 80, 40]
     expired = next(row for row in results if row["symbol"] == "EXPIREDUSDTM")
     assert expired["status"] == "error"

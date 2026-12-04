@@ -18,9 +18,100 @@ from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from shared.fastest_mover_strategy import FastestMoverStrategy
 
 
-# Wicks above this share of total 15m candle range over three hours mean the
+# Wicks above this share of total short-interval candle range over one hour mean the
 # market is rejecting prices rather than trending.
-MAX_WICK_SHARE_3H = 0.55
+MAX_WICK_SHARE_1H = 0.55
+
+# Recommendation tolerances, not execution or position-sizing limits.
+ENTRY_SPREAD_SOFT_LIMIT_BPS = 100
+ENTRY_SIDE_DEPTH_SOFT_MIN_USDT = 100
+
+
+def entry_confirmation(evidence: dict, position: str) -> dict:
+    """Require two distinct flow observations to support completed-candle trend."""
+    direction = -1 if position == Position.short else 1
+    cvd = evidence.get("symbol_cvd") or {}
+    cvd_value = None
+    cvd_window = None
+    if not cvd.get("stale", True):
+        for minutes in ("15", "60"):
+            window = cvd.get("windows", {}).get(minutes, {})
+            if (
+                window.get("coverage", 0) >= 0.8
+                and window.get("delta_usdt") is not None
+            ):
+                cvd_value = window["delta_usdt"]
+                cvd_window = minutes
+                break
+    liquidity = evidence["liquidity"]
+    observations = {
+        "book_pressure": liquidity["book"]["depth"]["50"]["imbalance"],
+        "recent_tape": liquidity["tape"]["imbalance"],
+        "symbol_cvd": cvd_value,
+    }
+    votes = {
+        name: value is not None and value * direction > 0
+        for name, value in observations.items()
+    }
+    return {
+        "observations": observations,
+        "votes": votes,
+        "agreeing": sum(votes.values()),
+        "required": 2,
+        "cvd_window_minutes": cvd_window,
+        "trend_aligned": momentum_matches_any_timeframe(
+            evidence["candles"], Position(position)
+        ),
+    }
+
+
+def flow_liquidity_quality(evidence: dict, position: str) -> dict:
+    """Apply bounded entry penalties to the existing shared market measures."""
+    direction = -1 if position == Position.short else 1
+    flow_penalties = []
+    flow_points = 0
+    for name, points in (("symbol_cvd", 5), ("market_cvd", 2)):
+        cvd = evidence.get(name) or {}
+        if cvd.get("stale", True):
+            continue
+        if any(
+            (window := cvd.get("windows", {}).get(minutes, {})).get("coverage", 0)
+            >= 0.8
+            and (delta := window.get("delta_usdt")) is not None
+            and delta * direction < 0
+            for minutes in ("15", "60")
+        ):
+            flow_penalties.append(f"Opposing {name} direction (-{points})")
+            flow_points += points
+    liquidity = evidence["liquidity"]
+    tape = liquidity["tape"]
+    tape_seconds = tape["newest_at"] - tape["oldest_at"]
+    tape_representative = tape_seconds >= 60 and tape["count"] >= 20
+    if tape_representative and tape["imbalance"] * direction < -0.2:
+        flow_penalties.append("Opposing recent taker pressure (-2)")
+        flow_points += 2
+    book = liquidity["book"]
+    imbalance = book["depth"]["25"]["imbalance"]
+    if imbalance is not None and imbalance * direction < -0.5:
+        flow_penalties.append("Opposing displayed book imbalance (-1)")
+        flow_points += 1
+    liquidity_penalties = []
+    if book["spread_bps"] > ENTRY_SPREAD_SOFT_LIMIT_BPS:
+        liquidity_penalties.append("Spread above 100 bps (-3)")
+    if (
+        min(book["depth"]["50"][side] for side in ("bid_usdt", "ask_usdt"))
+        < ENTRY_SIDE_DEPTH_SOFT_MIN_USDT
+    ):
+        liquidity_penalties.append(
+            "Displayed side depth below 100 USDT within 50 bps (-3)"
+        )
+    return {
+        "flow_penalty_points": min(10, flow_points),
+        "liquidity_penalty_points": min(5, 3 * len(liquidity_penalties)),
+        "soft_penalties": flow_penalties + liquidity_penalties,
+        "tape_window_seconds": tape_seconds,
+        "tape_representative": tape_representative,
+    }
 
 
 def entry_eligibility_deadline(evidence: dict) -> float:
@@ -39,8 +130,9 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         evidence["liquidity"]["book"]["exchange_at"] + 180,
         evidence["liquidity"]["tape"]["newest_at"] + 180,
         evidence["candles"]["15"]["last_closed_at"] + 1020,
-        evidence["candles"]["60"]["last_closed_at"] + 3720,
     ]
+    if hourly := evidence["candles"].get("60"):
+        deadlines.append(hourly["last_closed_at"] + 3720)
     if not all(isfinite(value) for value in deadlines):
         raise ValueError("Entry source times must be finite")
     return min(deadlines)
@@ -153,19 +245,15 @@ def ranked_candidates(
         direction = -1 if short else 1
         for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
             soft_gates = []
+            mover_evidence = mover.model_dump(mode="json")
+            mover_evidence.pop("price_change_3h_percent", None)
             if mover.symbol in old_members:
                 soft_gates.append("Already in the previous top five")
             if (
                 not isfinite(mover.price_change_1h_percent)
                 or mover.price_change_1h_percent * direction <= 0
-                or mover.price_change_3h_percent is None
-                or not isfinite(mover.price_change_3h_percent)
-                or mover.price_change_3h_percent * direction
-                <= FastestMoverStrategy.MIN_CHANGE_3H_PCT
             ):
-                soft_gates.append(
-                    "Aligned 1h move and strictly greater than 3% 3h move required"
-                )
+                soft_gates.append("Aligned 1h move required")
             candidates.append(
                 {
                     "symbol": mover.symbol,
@@ -183,7 +271,7 @@ def ranked_candidates(
                     "previous_snapshot_recorded_at": previous.recorded_at.timestamp(),
                     "leader_ranking_recorded_at": stamp,
                     "leader_rank": leaders.get(mover.symbol),
-                    "mover": mover.model_dump(mode="json"),
+                    "mover": mover_evidence,
                     "soft_gates": soft_gates,
                 }
             )
@@ -238,71 +326,79 @@ def entry_structure(raw: list, position: Position, now: float) -> dict | None:
     }
 
 
-def trend_quality(candles: dict, position: Position, now: float) -> dict:
-    """Reject chop, large wicks and unstable candle ranges; keep metrics for the agent."""
-    primary = candles.get("15")
-    hourly = candles.get("60")
-    reasons = []
-    if not primary or not hourly:
-        return {"blockers": ["15m and 1h trend evidence required"]}
-    rows = primary["recent_candles"][-13:]
-    if len(rows) < 13:
-        return {"blockers": ["At least 13 completed 15m candles required"]}
-    if any(right[0] - left[0] != 900_000 for left, right in pairwise(rows)):
+def _one_hour_trend_rows(candles: dict, now: float) -> tuple[int, list] | None:
+    """Find a contiguous one-hour path from native short-interval candles."""
+    # Prefer a useful sample count while keeping every candle native. A 5m
+    # path has twelve candles; other supported intervals are graceful fallbacks.
+    for minutes in (5, 3, 1, 15, 30):
+        context = candles.get(str(minutes))
+        if not context:
+            continue
+        closed_at = context.get("last_closed_at")
+        if (
+            closed_at is None
+            or not isfinite(closed_at)
+            or not 0 <= now - closed_at <= minutes * 60 + 60
+        ):
+            continue
+        count = 60 // minutes
+        rows = context.get("recent_candles", [])[-count:]
+        if len(rows) != count:
+            continue
+        interval_ms = minutes * 60_000
+        if any(right[0] - left[0] != interval_ms for left, right in pairwise(rows)):
+            continue
+        return minutes, rows
+    return None
+
+
+def trend_quality(candles: dict, position: str, now: float) -> dict:
+    """Score one hour of native short-interval candles for trend stability."""
+    selected = _one_hour_trend_rows(candles, now)
+    if selected is None:
         return {
-            "blockers": [
-                "13 consecutive completed 15m candles are required for the three-hour trend"
+            "soft_penalties": [
+                "A contiguous one-hour path of short-interval candles is unavailable"
             ]
         }
-    if (
-        hourly["bars"] < 100
-        or hourly["recent_coverage"] < 0.9
-        or not 0 <= now - hourly["last_closed_at"] <= 3720
-    ):
-        reasons.append("Fresh, sufficiently complete hourly trend required")
-    moves = [right[4] - left[4] for left, right in pairwise(rows)]
+    minutes, rows = selected
+    moves = [rows[0][4] - rows[0][1]] + [
+        right[4] - left[4] for left, right in pairwise(rows)
+    ]
     gross = sum(abs(move) for move in moves)
     direction = -1 if position == Position.short else 1
     efficiency = sum(moves) * direction / gross if gross else 0.0
-    # The first close anchors the 12 returns; its candle precedes the 3h window.
-    range_rows = rows[1:]
-    ranges = [row[2] - row[3] for row in range_rows]
+    ranges = [row[2] - row[3] for row in rows]
     typical = median(ranges)
     largest_share = max(abs(move) for move in moves) / gross if gross else 0.0
     range_expansion = max(ranges) / typical if typical else None
     total_range = sum(ranges)
     wick_share = (
-        1 - sum(abs(row[4] - row[1]) for row in range_rows) / total_range
+        1 - sum(abs(row[4] - row[1]) for row in rows) / total_range
         if total_range
         else 1.0
     )
-    expected = "DOWN" if position == Position.short else "UP"
-    if primary["regime"]["directional"] not in {expected, "NONE"} or efficiency < 0.35:
-        reasons.append("Choppy or unconfirmed directional 15m trend")
-    if hourly["regime"]["directional"] not in {expected, "NONE"}:
-        reasons.append("Hourly trend opposes the entry")
-    if range_expansion is None or range_expansion > 3:
-        reasons.append("Unstable move: a candle range exceeds three times the median")
-    if wick_share > MAX_WICK_SHARE_3H:
+    reasons = []
+    if efficiency < 0.35:
+        reasons.append("Choppy or unconfirmed directional one-hour trend")
+    if wick_share > MAX_WICK_SHARE_1H:
         reasons.append(
-            f"Choppy large-wick candles: wicks exceed {MAX_WICK_SHARE_3H:.0%} of 3h candle range"
+            f"Choppy large-wick candles: wicks exceed {MAX_WICK_SHARE_1H:.0%} of one-hour candle range"
         )
     return {
-        "directional_efficiency_3h": efficiency,
-        "largest_move_share_3h": largest_share,
-        "max_range_vs_median_3h": range_expansion,
-        "wick_share_3h": wick_share,
-        "microregime_directional": primary["regime"]["directional"],
-        "microregime_oscillation_intensity": primary["regime"]["oscillation_intensity"],
-        "macroregime_directional": hourly["regime"]["directional"],
-        "macroregime_oscillation_intensity": hourly["regime"]["oscillation_intensity"],
-        "blockers": reasons,
+        "window_minutes": 60,
+        "source_interval_minutes": minutes,
+        "directional_efficiency_1h": efficiency,
+        "largest_move_share_1h": largest_share,
+        "max_range_vs_median_1h": range_expansion,
+        "wick_share_1h": wick_share,
+        "soft_penalties": reasons,
     }
 
 
 def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
     expected = "UP" if position == Position.long else "DOWN"
     return any(
-        candles.get(str(minutes), {}).get("regime", {}).get("directional") == expected
-        for minutes in (3, 5, 15, 60)
+        candles.get(str(minutes), {}).get("short_momentum") == expected
+        for minutes in (1, 3, 5, 15, 30, 60)
     )

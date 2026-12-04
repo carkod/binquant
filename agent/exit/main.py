@@ -26,7 +26,9 @@ from telegram.ext import (
 
 from agent.exit.approvals import (
     CALLBACK_PATTERN,
+    ENTRY_CALLBACK_PATTERN,
     ApprovalHandler,
+    EntryApprovalHandler,
     maintain_proposals,
     send_proposal,
 )
@@ -42,6 +44,7 @@ from agent.exit.worker import prepare_assessments, submit_decision
 from agent.shared.config import (
     AGENT_DIR,
     APPROVAL_TIMEOUT_SECONDS,
+    ENTRY_DATABASE_PATH,
     configure_logging,
     load_config,
 )
@@ -96,16 +99,21 @@ async def propose(config: WorkflowConfig, args: argparse.Namespace) -> None:
 
 class WorkflowRuntime:
     def __init__(
-        self, config: WorkflowConfig, api: ProductionApi, store: WorkflowStore
+        self,
+        config: WorkflowConfig,
+        api: ProductionApi,
+        store: WorkflowStore,
+        entry_store: WorkflowStore | None = None,
     ) -> None:
         self.config = config
         self.api = api
         self.store = store
+        self.entry_store = entry_store
         self.maintenance_task: asyncio.Task | None = None
 
     async def start(self, application: Application) -> None:
         self.maintenance_task = asyncio.create_task(
-            maintain_proposals(application.bot, self.store, self.api)
+            maintain_proposals(application.bot, self.store, self.api, self.entry_store)
         )
 
     async def stop(self, application: Application) -> None:
@@ -128,8 +136,10 @@ def run_worker(config: WorkflowConfig) -> None:
         runner.run(check_telegram(config))
         store = WorkflowStore()
         handler = ApprovalHandler(config, store, api)
+        entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
+        entry_handler = EntryApprovalHandler(config, entry_store, api)
         commands = PanicCloseHandler(config, store, api)
-        runtime = WorkflowRuntime(config, api, store)
+        runtime = WorkflowRuntime(config, api, store, entry_store)
         builder = (
             ApplicationBuilder()
             .token(config.telegram_token)
@@ -139,6 +149,9 @@ def run_worker(config: WorkflowConfig) -> None:
         application = builder.build()
         application.add_handler(
             CallbackQueryHandler(handler.handle, pattern=CALLBACK_PATTERN)
+        )
+        application.add_handler(
+            CallbackQueryHandler(entry_handler.handle, pattern=ENTRY_CALLBACK_PATTERN)
         )
         application.add_handler(
             MessageHandler(

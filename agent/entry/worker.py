@@ -3,7 +3,6 @@
 import asyncio
 import json
 import re
-from html import escape
 from math import isfinite
 from time import time
 
@@ -11,15 +10,16 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_
     GetPositionDetailsResp,
 )
 from pybinbot import MarketObservation, Position
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import TelegramError
+from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
+from agent.entry.proposals import EntryProposal, gate_description, send_entry_proposal
 from agent.entry.rules import (
     entry_breadth,
+    entry_confirmation,
     entry_eligibility_deadline,
     entry_structure,
-    momentum_matches_any_timeframe,
+    flow_liquidity_quality,
     ranked_candidates,
     trend_quality,
     validate_ranking,
@@ -29,7 +29,6 @@ from agent.shared.models import WorkflowConfig
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
-from agent.shared.telegram_notifications import send_html_message
 
 
 def evidence_path(symbol: str):
@@ -89,7 +88,7 @@ async def prepare_entries(
                 market = await asyncio.to_thread(api.market_snapshot, pair)
                 fallback_intervals = {
                     minutes
-                    for minutes in (5, 15, 60, 1440)
+                    for minutes in (1, 3, 5, 15, 30, 60)
                     if not has_recent_candles(market, minutes, time())
                 }
                 candle_fallbacks = {}
@@ -163,15 +162,27 @@ async def prepare_entries(
                         evidence["candles"], candidate["position"], time()
                     )
                     evidence["trend_quality"] = quality
-                    soft_gates.extend(quality["blockers"])
-                    score -= 10 * len(quality["blockers"])
-                    if not momentum_matches_any_timeframe(
-                        evidence["candles"], candidate["position"]
-                    ):
-                        soft_gates.append(
-                            "No available timeframe aligns with entry momentum"
+                    soft_gates.extend(quality["soft_penalties"])
+                    score -= 10 * len(quality["soft_penalties"])
+                    flow_quality = flow_liquidity_quality(
+                        evidence, candidate["position"]
+                    )
+                    evidence["flow_liquidity_quality"] = flow_quality
+                    soft_gates.extend(flow_quality["soft_penalties"])
+                    score -= (
+                        flow_quality["flow_penalty_points"]
+                        + flow_quality["liquidity_penalty_points"]
+                    )
+                    confirmation = entry_confirmation(evidence, candidate["position"])
+                    evidence["entry_confirmation"] = confirmation
+                    if not confirmation["trend_aligned"]:
+                        blockers.append(
+                            "No completed-candle timeframe aligns with entry trend"
                         )
-                        score -= 15
+                    if confirmation["agreeing"] < confirmation["required"]:
+                        blockers.append(
+                            "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
+                        )
                     score = max(0, score)
                     if not blockers:
                         evidence["eligible_until"] = entry_eligibility_deadline(
@@ -252,7 +263,10 @@ async def submit_entry(
         ):
             raise ValueError("Entry evidence is blocked or stale; prepare again")
         assert (
-            decision.entry_price is not None and decision.invalidation_price is not None
+            decision.entry_price is not None
+            and decision.invalidation_price is not None
+            and decision.trailing_profit is not None
+            and decision.trailing_deviation is not None
         )
         direction = -1 if Position(candidate["position"]) == Position.short else 1
         if (decision.entry_price - decision.invalidation_price) * direction <= 0:
@@ -273,26 +287,35 @@ async def submit_entry(
     path.unlink()
     notified = False
     if telegram_bot is not None and decision.action == "ENTER":
-        message = (
-            f"<b>{escape(symbol)} — {candidate['position'].upper()} entry recommendation</b>\n"
-            f"Strategy: {candidate['strategy']} · {candidate['side']} #{candidate['rank']}\n"
-            f"Setup score: {decision.score}/100\n"
-            f"Entry: <b>{decision.entry_price}</b>\nInvalidation: <b>{decision.invalidation_price}</b>\n"
-            f"{escape(decision.reason)}\nManual creation through the dashboard."
+        assert (
+            decision.entry_price is not None
+            and decision.invalidation_price is not None
+            and decision.trailing_profit is not None
+            and decision.trailing_deviation is not None
         )
-        try:
-            await send_html_message(
-                telegram_bot,
-                chat_id=config.chat_id,
-                text=message,
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("Open dashboard", url=link)]]
-                ),
-            )
-        except TelegramError as error:
-            raise RuntimeError(
-                f"Entry recorded; Telegram delivery failed or is uncertain ({type(error).__name__}). Inspect before sending again."
-            ) from None
+        parameters = await asyncio.to_thread(
+            api.entry_parameters,
+            symbol,
+            candidate["position"],
+            decision.entry_price,
+            decision.invalidation_price,
+            trailing_profit=decision.trailing_profit,
+            trailing_deviation=decision.trailing_deviation,
+        )
+        await send_entry_proposal(
+            telegram_bot,
+            config,
+            store,
+            EntryProposal(
+                symbol=symbol,
+                parameters=parameters,
+                score=decision.score,
+                entry_price=decision.entry_price,
+                invalidation_price=decision.invalidation_price,
+                expires_at=evidence["eligible_until"],
+                gate_analysis=gate_description(evidence),
+            ),
+        )
         notified = True
     return {
         "status": "recorded",

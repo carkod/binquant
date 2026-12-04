@@ -173,7 +173,7 @@ class WorkflowStore:
                 (str(bot_id),),
             )
 
-    def awaiting_response(self, bot_id: UUID, now: float) -> bool:
+    def awaiting_response(self, bot_id: UUID | str, now: float) -> bool:
         with closing(connect(self.path)) as db:
             row = db.execute(
                 "SELECT 1 FROM proposals WHERE bot_id = ? AND "
@@ -183,6 +183,15 @@ class WorkflowStore:
                 (str(bot_id), now, str(bot_id)),
             ).fetchone()
         return row is not None
+
+    def pin_created_entry(self, proposal_id: str, bot_id: UUID) -> None:
+        """Persist the created identity before activation; never repeat creation."""
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "UPDATE proposals SET payload = json_set(payload, '$.created_bot_id', ?) "
+                "WHERE id = ? AND status = 'applying'",
+                (str(bot_id), proposal_id),
+            )
 
     def claim_panic_command(
         self, chat_id: int, message_id: int, user_id: int, symbol: str
@@ -342,6 +351,9 @@ class WorkflowStore:
                 "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ? "
                 "WHERE id = ? AND status = 'pending' AND expires_at > ? "
                 "AND chat_id = ? AND message_id = ? "
+                "AND NOT EXISTS (SELECT 1 FROM proposals other "
+                "WHERE other.bot_id = proposals.bot_id AND other.id != proposals.id "
+                "AND other.status = 'applying') "
                 "AND NOT EXISTS (SELECT 1 FROM panic_commands "
                 "WHERE panic_commands.bot_id = proposals.bot_id "
                 "AND panic_commands.status IN ('applying', 'uncertain'))",
