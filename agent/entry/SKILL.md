@@ -122,3 +122,9 @@ The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
+
+Crossing rejections follow the decision policy in `prompt.md`. The background
+runner sends a compact `ENTRY BLOCKED` notice with the six-hour counts when a
+candidate first fails the 15m crossing threshold. Consecutive crossing holds for
+the same symbol are suppressed until a subsequent assessment clears that hold.
+`prepare` remains read-only against production and returns the rejection reason.

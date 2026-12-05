@@ -13,6 +13,7 @@ from uuid import UUID
 from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
+from agent.entry.proposals import send_crossing_block_notice
 from agent.entry.worker import prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
 from agent.exit.worker import prepare_assessments, submit_decision
@@ -172,6 +173,14 @@ async def assess_once(
     results = []
     for row in prepared:
         if row["status"] != "ready":
+            if workflow == "entry" and notify and row.get("crossing_notice"):
+                try:
+                    async with Bot(config.telegram_token) as telegram:
+                        await send_crossing_block_notice(
+                            telegram, config, row["symbol"], row["crossing_notice"]
+                        )
+                except Exception as error:
+                    row["notification_error"] = type(error).__name__
             results.append(row)
             continue
         path = Path(row["evidence_file"])
@@ -188,6 +197,19 @@ async def assess_once(
                         api, store, bot_id=UUID(row["bot_id"])
                     )
                 if not refreshed or refreshed[0]["status"] != "ready":
+                    if workflow == "entry" and notify and refreshed:
+                        for held in refreshed:
+                            if held.get("crossing_notice"):
+                                try:
+                                    async with Bot(config.telegram_token) as telegram:
+                                        await send_crossing_block_notice(
+                                            telegram,
+                                            config,
+                                            held["symbol"],
+                                            held["crossing_notice"],
+                                        )
+                                except Exception as error:
+                                    held["notification_error"] = type(error).__name__
                     results.extend(
                         refreshed
                         or [

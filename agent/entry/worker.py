@@ -29,6 +29,7 @@ from agent.entry.rules import (
     entry_structure,
     flow_liquidity_quality,
     market_trend_score_adjustment,
+    price_crossing_quality,
     ranked_candidates,
     trend_quality,
     validate_ranking,
@@ -231,6 +232,23 @@ async def prepare_entries(
                     for minutes in (1, 3, 5, 15, 30, 60)
                     if not has_recent_candles(market, minutes, time())
                 }
+                contract = market.sources.get("contract")
+                if contract is not None and isinstance(contract.data, dict):
+                    crossing_history = price_crossing_quality(
+                        {
+                            minutes: market.sources[f"candles_{minutes}"].data
+                            for minutes in (15, 5, 3)
+                            if f"candles_{minutes}" in market.sources
+                            and not market.sources[f"candles_{minutes}"].error
+                        },
+                        contract.data.get("lastTradePrice", 0),
+                        time(),
+                    )
+                    fallback_intervals.update(
+                        int(minutes)
+                        for minutes, count in crossing_history["counts"].items()
+                        if count is None
+                    )
                 candle_fallbacks = {}
                 if fallback_intervals and isinstance(api, ProductionApi):
                     try:
@@ -363,10 +381,23 @@ async def prepare_entries(
             evidence["soft_gates"] = soft_gates
             evidence["score"] = min(100, max(0, score))
             if blockers:
-                store.record_assessment(
-                    pair, evidence, {"action": "HOLD", "reason": blockers}
+                crossing_blocked = evidence.get("price_crossings", {}).get(
+                    "crossing_limit_exceeded", False
                 )
-                results.append({"symbol": pair, "status": "held", "reason": blockers})
+                previous_hold = store.previous_decision(pair) or {}
+                store.record_assessment(
+                    pair,
+                    evidence,
+                    {
+                        "action": "HOLD",
+                        "reason": blockers,
+                        "price_crossing_blocked": crossing_blocked,
+                    },
+                )
+                result = {"symbol": pair, "status": "held", "reason": blockers}
+                if crossing_blocked and not previous_hold.get("price_crossing_blocked"):
+                    result["crossing_notice"] = evidence["price_crossings"]
+                results.append(result)
                 continue
             path = evidence_path(pair)
             path.write_text(
@@ -502,6 +533,7 @@ async def submit_entry(
             evidence["symbol"] != symbol
             or candidate["symbol"] != symbol
             or evidence["blockers"]
+            or evidence.get("price_crossings", {}).get("blocked", True)
             or not -10 <= now - evidence["captured_at"] <= 180
             or not 0 <= now - candidate["snapshot_recorded_at"] < 900
             or not 0 <= now - evidence["entry_breadth"]["observed_at"] <= 1200

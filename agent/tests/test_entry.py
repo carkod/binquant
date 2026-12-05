@@ -728,6 +728,7 @@ def prepared(tmp_path, monkeypatch):
         "symbol": SYMBOL,
         "captured_at": STAMP,
         "score": 80,
+        "price_crossings": {"blocked": False},
         "source_times": dict.fromkeys(("contract", "book", "trades"), STAMP),
         "symbol_cvd": {"updated_at": (NOW - timedelta(seconds=20)).isoformat()},
         "liquidity": {"book": {"exchange_at": STAMP}, "tape": {"newest_at": STAMP}},

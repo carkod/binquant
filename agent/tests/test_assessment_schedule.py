@@ -554,6 +554,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
                     "evidence": {
                         "symbol": symbol,
                         "captured_at": clock[0],
+                        "price_crossings": {"blocked": False},
                         "eligible_until": clock[0]
                         # Decided at +2s, submitted at +4s: expires in between.
                         + (3 if symbol == "EXPIREDUSDTM" else 90),

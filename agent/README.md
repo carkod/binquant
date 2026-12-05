@@ -107,3 +107,9 @@ endpoint for native intervals. Candles are never aggregated or reconstructed.
 Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
 candle history remain visible as blockers or unknown evidence.
+
+Entry checks six-hour crossings of the current price using completed native
+candles: 15m has a hard rejection threshold of three; 5m and 3m apply capped
+exponential score penalties. Missing complete 15m history blocks entry. Telegram
+includes the counts and sends a rejection notice on the first crossing hold,
+without opening a bot. The decision policy is in `agent/entry/prompt.md`.
