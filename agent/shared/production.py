@@ -382,6 +382,10 @@ class ProductionApi:
             getattr(saved_bot, key) != value for key, value in after.items()
         ):
             raise ValueError("Bot parameters changed while saving this update")
+        if expires_at <= time():
+            raise ValueError(
+                "The proposal expired after saving; activation was not attempted"
+            )
         with production_errors("Update deal"):
             response = self.client.activate_bot(str(bot.id))
         checked_write(response, "Update deal")

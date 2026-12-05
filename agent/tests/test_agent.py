@@ -174,6 +174,38 @@ async def test_config_checks_telegram_webhook_before_long_polling(config, monkey
     telegram.get_webhook_info.assert_awaited_once_with()
 
 
+@pytest.mark.parametrize(
+    "overrides,changed",
+    [
+        ({"BINBOT_API_BASE": "https://api.production.example"}, False),
+        ({"BINBOT_TERMINAL_URL": "https://production.example/"}, False),
+        ({"TELEGRAM_USER_ID": "00123"}, False),
+        ({"AI_WORKFLOW_AUTO_APPROVE_UNTIL": "2026-12-05T01:00:00+01:00"}, False),
+        ({"BINBOT_API_BASE": "https://api.other.example"}, True),
+        ({"SERVICE_PASSWORD": "different-password"}, True),
+    ],
+)
+@pytest.mark.usefixtures("config")
+def test_environment_override_guard_compares_effective_settings(
+    monkeypatch, overrides, changed
+):
+    from agent.shared import config as config_module
+
+    file_values = {
+        **config_module.environ,
+        "BINBOT_API_BASE": "https://api.production.example/",
+        "AI_WORKFLOW_AUTO_APPROVE_UNTIL": "2026-12-05T00:00:00Z",
+    }
+    monkeypatch.setattr(config_module, "dotenv_values", lambda _path: file_values)
+    monkeypatch.setattr(config_module, "environ", overrides)
+
+    assert Config().has_environment_overrides is changed
+
+
+def test_shell_only_configuration_blocks_background_startup(config):
+    assert config.has_environment_overrides
+
+
 @pytest.mark.parametrize("agent_token", [None, ""])
 def test_configuration_requires_a_dedicated_agent_telegram_token(
     tmp_path, monkeypatch, agent_token
@@ -263,6 +295,46 @@ def test_rejected_update_deal_is_reported_as_a_failure(config, bot, proposal):
             after=proposal.after.model_dump(),
             expires_at=proposal.expires_at,
         )
+
+
+@pytest.mark.parametrize("slow_operation", ["edit", "log", "read"])
+def test_exit_activation_rechecks_deadline_after_save(
+    config, bot, proposal, monkeypatch, slow_operation
+):
+    clock = [100.0]
+    monkeypatch.setattr("agent.shared.production.time", lambda: clock[0])
+    saved = bot.model_copy(update={**proposal.after.model_dump(), "name": "agent"})
+    api = production(config, [])
+    reads = iter([bot, saved])
+
+    def read_bot(_bot_id):
+        result = next(reads)
+        if result is saved and slow_operation == "read":
+            clock[0] = 102.0
+        return result
+
+    def edit_bot(*_args):
+        if slow_operation == "edit":
+            clock[0] = 102.0
+        return BotResponse(message="Successfully edited bot.")
+
+    def log(*_args):
+        if slow_operation == "log":
+            clock[0] = 102.0
+
+    api.client.get_bot.side_effect = read_bot
+    api.client.edit_bot.side_effect = edit_bot
+    api.log = Mock(side_effect=log)
+    with pytest.raises(ValueError, match="expired after saving"):
+        api.update_deal(
+            bot_id=bot.id,
+            symbol=bot.pair,
+            before=proposal.before.model_dump(),
+            after=proposal.after.model_dump(),
+            expires_at=101.0,
+        )
+    api.client.edit_bot.assert_called_once()
+    api.client.activate_bot.assert_not_called()
 
 
 def test_rejected_edit_does_not_activate_or_claim_success(config, bot, proposal):

@@ -66,20 +66,6 @@ class Config:
                 }
             )
         file_values = values.copy()
-        override_keys = {
-            "BINBOT_API_BASE",
-            "SERVICE_EMAIL",
-            "SERVICE_PASSWORD",
-            "BINBOT_TERMINAL_URL",
-            "TELEGRAM_AGENT_BOT_KEY",
-            "TELEGRAM_USER_ID",
-            "AI_WORKFLOW_TELEGRAM_APPROVER_ID",
-            "AI_WORKFLOW_AUTO_APPROVE_UNTIL",
-        }
-        has_environment_overrides = include_environment and any(
-            key in override_keys and value != file_values.get(key)
-            for key, value in environ.items()
-        )
         if include_environment:
             values.update(environ)
 
@@ -98,6 +84,32 @@ class Config:
             {key: value for key, value in explicit_values.items() if value is not None}
         )
 
+        resolved = self._resolve_values(values, auto_approve_until)
+        has_environment_overrides = False
+        if include_environment:
+            file_values.update(
+                {
+                    key: value
+                    for key, value in explicit_values.items()
+                    if value is not None
+                }
+            )
+            try:
+                file_resolved = self._resolve_values(file_values, auto_approve_until)
+            except ValueError:
+                # Shell-only required settings cannot be reproduced by a background job.
+                has_environment_overrides = True
+            else:
+                has_environment_overrides = resolved != file_resolved
+        for name, value in resolved.items():
+            object.__setattr__(self, name, value)
+        object.__setattr__(self, "has_environment_overrides", has_environment_overrides)
+
+    @classmethod
+    def _resolve_values(
+        cls, values: dict[str, str], auto_approve_until: float | None | _Unset
+    ) -> dict[str, str | int | float | None]:
+        """Parse effective settings identically for shell and file configuration."""
         required = (
             "BINBOT_API_BASE",
             "SERVICE_EMAIL",
@@ -109,12 +121,12 @@ class Config:
         if missing:
             raise ValueError(f"Missing configuration: {', '.join(missing)}")
 
-        api_url = self._validate_url(values["BINBOT_API_BASE"], "BINBOT_API_BASE")
+        api_url = cls._validate_url(values["BINBOT_API_BASE"], "BINBOT_API_BASE")
         terminal_value = values.get("BINBOT_TERMINAL_URL")
         terminal_url = (
-            self._validate_url(terminal_value, "BINBOT_TERMINAL_URL")
+            cls._validate_url(terminal_value, "BINBOT_TERMINAL_URL")
             if terminal_value
-            else self._dashboard_url_from_api(api_url)
+            else cls._dashboard_url_from_api(api_url)
         )
         chat_id = int(values["TELEGRAM_USER_ID"])
         approver_value = values.get("AI_WORKFLOW_TELEGRAM_APPROVER_ID")
@@ -125,7 +137,7 @@ class Config:
             raise ValueError("The Telegram approver must be a positive user ID")
 
         parsed_auto_approve_until = None
-        if auto_approve_until is not _UNSET:
+        if not isinstance(auto_approve_until, _Unset):
             parsed_auto_approve_until = auto_approve_until
         else:
             auto_approve_value = values.get("AI_WORKFLOW_AUTO_APPROVE_UNTIL")
@@ -144,18 +156,16 @@ class Config:
                     )
                 parsed_auto_approve_until = auto_approve_at.timestamp()
 
-        for name, value in (
-            ("api_base_url", api_url),
-            ("service_email", values["SERVICE_EMAIL"]),
-            ("service_password", values["SERVICE_PASSWORD"]),
-            ("terminal_url", terminal_url.rstrip("/")),
-            ("telegram_token", values["TELEGRAM_AGENT_BOT_KEY"]),
-            ("chat_id", chat_id),
-            ("approver_id", approver_id),
-            ("auto_approve_until", parsed_auto_approve_until),
-            ("has_environment_overrides", has_environment_overrides),
-        ):
-            object.__setattr__(self, name, value)
+        return {
+            "api_base_url": api_url,
+            "service_email": values["SERVICE_EMAIL"],
+            "service_password": values["SERVICE_PASSWORD"],
+            "terminal_url": terminal_url.rstrip("/"),
+            "telegram_token": values["TELEGRAM_AGENT_BOT_KEY"],
+            "chat_id": chat_id,
+            "approver_id": approver_id,
+            "auto_approve_until": parsed_auto_approve_until,
+        }
 
     async def check_telegram(self) -> None:
         """Verify the configured Telegram bot can use long polling."""
