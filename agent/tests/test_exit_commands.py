@@ -1,6 +1,5 @@
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
-from sqlite3 import connect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
@@ -250,15 +249,10 @@ async def test_uncertain_close_is_persisted_and_blocks_retry_and_parameter_write
 
 
 @pytest.mark.asyncio
-async def test_panic_close_supersedes_pending_parameter_proposals(
+async def test_panic_close_supersedes_unclaimed_automatic_parameter_writes(
     config, bot, store, proposal
 ):
     store.create(proposal.model_dump(mode="json"), config.chat_id)
-    with connect(store.path) as db:
-        db.execute(
-            "UPDATE proposals SET status = 'pending', message_id = 42 WHERE id = ?",
-            (proposal.id,),
-        )
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     await PanicCloseHandler(config, store, api).handle(command(), Mock())

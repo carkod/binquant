@@ -107,6 +107,33 @@ def test_unknown_schema_version_is_reported_without_discarding_data(tmp_path):
         assert db.execute("SELECT message FROM preserved").fetchone()[0] == "keep this"
 
 
+def test_automatic_write_cleanup_preserves_claimed_write_after_deadline(tmp_path):
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    now = time()
+    bot_id = uuid4()
+    for proposal_id in ("claimed", "unclaimed", "settled"):
+        store.create(
+            {"id": proposal_id, "bot_id": str(bot_id), "expires_at": now + 60},
+            123,
+        )
+    assert store.begin_auto_approval("claimed", chat_id=123, user_id=123, now=now)
+    store.finish("settled", applied=True)
+
+    store.cleanup(now + 120)
+
+    assert store.recent_status() == [
+        {
+            "id": "claimed",
+            "bot_id": str(bot_id),
+            "status": "applying",
+            "expires_at": now + 60,
+        }
+    ]
+    assert store.awaiting_response(bot_id, now + 120)
+    assert store.claim_panic_command(123, 1, 123, "SOLUSDTM")
+    assert not store.begin_panic_close(123, 1, bot_id)
+
+
 def test_incompatible_table_shape_is_not_silently_reset(tmp_path):
     path = tmp_path / "state.sqlite3"
     WorkflowStore(path)

@@ -1,4 +1,4 @@
-"""Telegram notices, legacy button cleanup, and bot-status notifications."""
+"""Telegram result notices and bot-status notifications."""
 
 import logging
 from asyncio import sleep, to_thread
@@ -7,7 +7,7 @@ from time import time
 from uuid import UUID
 
 from telegram import Bot
-from telegram.error import BadRequest, TelegramError
+from telegram.error import TelegramError
 
 from agent.exit.proposals import (
     ExitProposal,
@@ -84,48 +84,6 @@ async def send_auto_approval_notice(
     await send_html_message(bot, config.chat_id, "\n".join(lines), None)
 
 
-async def cleanup_proposals(
-    bot: Bot, store: WorkflowStore, api: ProductionApi, now: float
-) -> None:
-    # Retire completed or legacy messages before removing their old keyboards.
-    for message in store.completed_messages(now):
-        try:
-            await bot.edit_message_reply_markup(
-                chat_id=message.chat_id,
-                message_id=message.message_id,
-                reply_markup=None,
-            )
-        except BadRequest as error:
-            if not (
-                "message is not modified" in str(error).lower()
-                or "message to edit not found" in str(error).lower()
-            ):
-                logger.warning(
-                    "Proposal button cleanup rejected: %s", message.proposal_id
-                )
-                continue
-        except TelegramError as error:
-            logger.warning(
-                "Proposal button cleanup failed: %s (%s)",
-                message.proposal_id,
-                type(error).__name__,
-            )
-            continue
-        store.mark_buttons_removed(message.proposal_id)
-        if message.status in {"expired", "superseded"}:
-            reason = (
-                "expired without a response"
-                if message.status == "expired"
-                else "was superseded"
-            )
-            await to_thread(
-                api.log,
-                UUID(message.bot_id),
-                f"Telegram proposal {message.proposal_id} {reason}; nothing was applied",
-            )
-    store.prune_completed(now)
-
-
 async def maintain_proposals(
     bot: Bot,
     store: WorkflowStore,
@@ -137,25 +95,9 @@ async def maintain_proposals(
     last_status_poll = 0.0
     while True:
         try:
-            await cleanup_proposals(bot, store, api, time())
+            store.cleanup(time())
             if entry_store is not None:
-                for message in entry_store.completed_messages(time()):
-                    try:
-                        await bot.edit_message_reply_markup(
-                            chat_id=message.chat_id,
-                            message_id=message.message_id,
-                            reply_markup=None,
-                        )
-                    except BadRequest as error:
-                        if not (
-                            "message is not modified" in str(error).lower()
-                            or "message to edit not found" in str(error).lower()
-                        ):
-                            continue
-                    except TelegramError:
-                        continue
-                    entry_store.mark_buttons_removed(message.proposal_id)
-                entry_store.prune_completed(time())
+                entry_store.cleanup(time())
             now = time()
             if now - last_status_poll >= BOT_STATUS_POLL_SECONDS:
                 await poll_bot_status_watches(bot, store, api, config)

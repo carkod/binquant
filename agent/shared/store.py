@@ -13,8 +13,7 @@ from uuid import UUID
 
 from pybinbot import FastestMoversSnapshot
 
-from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, DATABASE_PATH
-from agent.shared.models import ProposalMessage
+from agent.shared.config import DATABASE_PATH
 
 
 class WorkflowStore:
@@ -34,18 +33,11 @@ class WorkflowStore:
                     status TEXT NOT NULL,
                     expires_at REAL NOT NULL,
                     chat_id INTEGER NOT NULL,
-                    message_id INTEGER,
-                    buttons_removed INTEGER NOT NULL DEFAULT 0,
                     decided_by INTEGER,
                     decided_at REAL,
                     error TEXT
                 )
             """)
-            columns = {row[1] for row in db.execute("PRAGMA table_info(proposals)")}
-            if "buttons_removed" not in columns:
-                db.execute(
-                    "ALTER TABLE proposals ADD COLUMN buttons_removed INTEGER NOT NULL DEFAULT 0"
-                )
             db.execute(
                 "CREATE INDEX IF NOT EXISTS ix_proposals_status_expiry ON proposals(status, expires_at)"
             )
@@ -114,8 +106,6 @@ class WorkflowStore:
                     "status",
                     "expires_at",
                     "chat_id",
-                    "message_id",
-                    "buttons_removed",
                     "decided_by",
                     "decided_at",
                     "error",
@@ -149,7 +139,7 @@ class WorkflowStore:
             db.execute("DELETE FROM snapshots WHERE recorded_at < ?", (now - 86400,))
             db.execute(
                 "UPDATE proposals SET status = 'expired' "
-                "WHERE status IN ('pending', 'sending') AND expires_at <= ?",
+                "WHERE status = 'sending' AND expires_at <= ?",
                 (now,),
             )
             db.execute(
@@ -185,21 +175,14 @@ class WorkflowStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def supersede_pending(self, bot_id: UUID) -> None:
-        with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE proposals SET status = 'superseded' WHERE bot_id = ? AND status = 'pending'",
-                (str(bot_id),),
-            )
-
-    def awaiting_response(self, bot_id: UUID | str, now: float) -> bool:
+    def awaiting_response(self, bot_id: UUID | str, _now: float) -> bool:
         with closing(connect(self.path)) as db:
             row = db.execute(
                 "SELECT 1 FROM proposals WHERE bot_id = ? AND "
-                "(status = 'applying' OR (status = 'pending' AND expires_at > ?)) "
+                "status = 'applying' "
                 "UNION ALL SELECT 1 FROM panic_commands WHERE bot_id = ? "
                 "AND status IN ('applying', 'uncertain') LIMIT 1",
-                (str(bot_id), now, str(bot_id)),
+                (str(bot_id), str(bot_id)),
             ).fetchone()
         return row is not None
 
@@ -247,7 +230,7 @@ class WorkflowStore:
                 return False
             db.execute(
                 "UPDATE proposals SET status = 'superseded' WHERE bot_id = ? "
-                "AND status IN ('pending', 'sending')",
+                "AND status = 'sending'",
                 (str(bot_id),),
             )
         return True
@@ -361,35 +344,12 @@ class WorkflowStore:
                 (now, event_id),
             )
 
-    def completed_messages(self, now: float) -> list[ProposalMessage]:
-        with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE proposals SET status = 'expired' "
-                "WHERE status IN ('pending', 'sending') AND expires_at <= ?",
-                (now,),
-            )
-            rows = db.execute(
-                "SELECT id, bot_id, chat_id, message_id, status FROM proposals "
-                "WHERE status IN ('applied', 'failed', 'expired', 'superseded') "
-                "AND buttons_removed = 0 AND message_id IS NOT NULL"
-            ).fetchall()
-        return [ProposalMessage(*row) for row in rows]
-
-    def mark_buttons_removed(self, proposal_id: str) -> None:
-        with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE proposals SET buttons_removed = 1 WHERE id = ?", (proposal_id,)
-            )
-
-    def prune_completed(self, now: float) -> int:
-        """Discard completed handoffs while retaining pending and in-flight updates."""
+    def prune_completed(self, _now: float) -> int:
+        """Discard settled automatic writes while retaining in-flight operations."""
         with closing(connect(self.path)) as db, db:
             result = db.execute(
-                "DELETE FROM proposals WHERE "
-                "(status IN ('applied', 'failed', 'expired', 'superseded') AND "
-                "(message_id IS NULL OR buttons_removed = 1 OR expires_at <= ?)) OR "
-                "status = 'denied'",
-                (now - APPROVAL_TIMEOUT_SECONDS,),
+                "DELETE FROM proposals WHERE status IN "
+                "('applied', 'failed', 'expired', 'superseded')"
             )
         return result.rowcount
 

@@ -142,7 +142,6 @@ async def prepare_assessments(
             if candle_fallbacks:
                 evidence["candle_fallbacks"] = candle_fallbacks
             if evidence["blockers"]:
-                store.supersede_pending(bot.id)
                 reason = evidence["blockers"]
                 store.record_assessment(
                     bot.id, evidence, {"action": "HOLD", "reason": reason}
@@ -168,7 +167,6 @@ async def prepare_assessments(
                 if isinstance(error, ProductionApiError)
                 else type(error).__name__
             )
-            store.supersede_pending(bot.id)
             store.record_assessment(
                 bot.id, evidence, {"action": "HOLD", "reason": reason}
             )
@@ -197,14 +195,12 @@ async def submit_decision(
     store.record_assessment(bot_id, evidence, decision.model_dump(mode="json"))
     path.unlink()
     if decision.action == "HOLD":
-        store.supersede_pending(bot_id)
         return {"status": "recorded", "action": "HOLD"}
     current = await asyncio.to_thread(api.get_bot, bot_id)
     # Strategy bots are recorded, while agent and legacy terminal bots update.
     if current.name not in MANAGED_MANUAL_BOT_NAMES:
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if exit_parameters(current) != prepared_parameters:
-        store.supersede_pending(bot_id)
         return {
             "status": "superseded",
             "reason": "Bot parameters changed since prepare",
