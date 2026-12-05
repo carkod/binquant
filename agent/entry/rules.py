@@ -48,7 +48,7 @@ def leaderboard_score_adjustment(rank: int | None) -> tuple[int, str]:
 def market_trend_score_adjustment(
     position: Position | str, btc_risk: dict, market_breadth: dict
 ) -> tuple[int, str]:
-    """Score market conflict by beta: amplify it at high beta, invert weak beta."""
+    """Penalize opposing BTC and breadth trends, weighted independently."""
     position = Position(position)
     symbol_direction = -1 if position == Position.short else 1
     beta_raw = btc_risk.get("beta")
@@ -57,8 +57,12 @@ def market_trend_score_adjustment(
     correlation = (
         float(correlation_raw) if isinstance(correlation_raw, (int, float)) else None
     )
+    beta_available = bool(
+        btc_risk.get("status") != "unavailable" and beta is not None and isfinite(beta)
+    )
     high_beta = bool(
         btc_risk.get("consider_btc")
+        and beta_available
         and beta is not None
         and isfinite(beta)
         and correlation is not None
@@ -66,16 +70,10 @@ def market_trend_score_adjustment(
         and abs(beta) >= 0.5
         and abs(correlation) >= 0.6
     )
-    low_beta = bool(
-        btc_risk.get("status") != "unavailable"
-        and beta is not None
-        and isfinite(beta)
-        and abs(beta) < 0.5
-    )
-    if not high_beta and not low_beta:
-        return 0, "Market trend: risk beta unavailable; no score adjustment"
+    low_beta = bool(beta_available and beta is not None and abs(beta) < 0.5)
 
-    votes: list[tuple[str, int]] = []
+    adjustments: list[str] = []
+    penalty = 0
     btc_trend = btc_risk.get("btc_market_trend_1h") or {}
     btc_direction = (
         1
@@ -85,11 +83,18 @@ def market_trend_score_adjustment(
         else None
     )
     if btc_direction is not None:
-        if high_beta and beta is not None and beta < 0:
-            btc_direction *= -1
-        elif low_beta:
-            btc_direction *= -1
-        votes.append(("BTC", btc_direction))
+        btc_opposes = btc_direction != symbol_direction
+        btc_penalty = 10 if high_beta else 5 if low_beta else 0
+        if btc_opposes and btc_penalty:
+            penalty += btc_penalty
+        adjustments.append(
+            f"BTC {'opposes' if btc_opposes else 'supports'}"
+            + (
+                f" (-{btc_penalty} for opposition)"
+                if btc_penalty
+                else " (unreliable beta; no weight)"
+            )
+        )
 
     breadth_position = market_breadth.get("position")
     breadth_direction = (
@@ -100,35 +105,22 @@ def market_trend_score_adjustment(
         else None
     )
     if breadth_direction is not None:
-        if low_beta:
-            breadth_direction *= -1
-        votes.append(("gainers-versus-losers breadth", breadth_direction))
+        breadth_opposes = breadth_direction != symbol_direction
+        breadth_penalty = 10
+        if breadth_opposes:
+            penalty += breadth_penalty
+        adjustments.append(
+            f"gainers-versus-losers breadth {'opposes' if breadth_opposes else 'supports'}"
+            + (f" (-{breadth_penalty} for opposition)" if breadth_opposes else "")
+        )
 
-    if not votes:
+    if not adjustments:
         return 0, "Market trend: BTC and breadth direction unavailable; no adjustment"
 
-    opposing = sum(direction != symbol_direction for _, direction in votes)
-    if high_beta:
-        penalty = -20 if len(votes) == 2 and opposing == 2 else -10 if opposing else 0
-        description = (
-            "High-beta market alignment: "
-            + ", ".join(
-                f"{name} {'supports' if direction == symbol_direction else 'opposes'}"
-                for name, direction in votes
-            )
-            + (f" ({penalty} score)" if penalty else " (no penalty)")
-        )
-    else:
-        penalty = -10 if len(votes) == 2 and opposing == 2 else -5 if opposing else 0
-        description = (
-            "Low-beta inverse market weighting: "
-            + ", ".join(
-                f"{name} {'supports' if direction == symbol_direction else 'opposes'}"
-                for name, direction in votes
-            )
-            + (f" ({penalty} score)" if penalty else " (no penalty)")
-        )
-    return penalty, description
+    tier = "high-beta" if high_beta else "low-beta" if low_beta else "unreliable beta"
+    description = f"Market trend ({tier}): " + "; ".join(adjustments)
+    description += f" ({-penalty} score)" if penalty else " (no penalty)"
+    return -penalty, description
 
 
 def entry_leverage_for_score(score: int) -> int:

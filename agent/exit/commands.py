@@ -11,7 +11,7 @@ from telegram.ext import ContextTypes
 
 from agent.shared.config import bot_dashboard_url
 from agent.shared.models import WorkflowConfig
-from agent.shared.production import ProductionApi
+from agent.shared.production import MANAGED_MANUAL_BOT_NAMES, ProductionApi
 from agent.shared.store import WorkflowStore
 
 # Telegram command entities do not include hyphens, so also accept plain text.
@@ -72,14 +72,14 @@ class PanicCloseHandler:
                 bot
                 for bot in bots
                 if bot.pair == symbol
-                and bot.name == "terminal"
+                and bot.name in MANAGED_MANUAL_BOT_NAMES
                 and bot.status == Status.active
                 and bot.market_type == MarketType.FUTURES
             ]
             if not candidates:
                 self.store.finish_panic_command(chat_id, message_id, status="finished")
                 await message.reply_text(
-                    f"No active terminal futures bot found for {symbol}."
+                    f"No active agent or terminal futures bot found for {symbol}."
                 )
                 return
             bot = max(

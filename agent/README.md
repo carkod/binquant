@@ -91,8 +91,10 @@ Entry assessments inspect both Rising longs and Falling shorts. Market breadth
 sets priority and risk context; 24h leaderboard membership supports leadership
 instead of excluding a symbol. Ranks 4–10 get a small early-opportunity score
 bonus, ranks 1–3 are neutral, and missing top-ten membership gets a smaller
-penalty. Strong beta increases penalties for symbols opposing BTC-adjusted
-direction and breadth; weak beta inverts that market weighting at half strength.
+penalty. BTC and market breadth are scored independently: strong beta gives a
+10-point BTC-conflict penalty, low beta gives 5 points, and breadth conflict
+costs 10 regardless of beta. Low beta weakens BTC's information; it does not
+reverse BTC direction. Missing beta does not suppress a breadth penalty.
 Entry requires completed-candle directional momentum and two agreeing observations
 from book pressure, recent tape and symbol CVD. Other factors affect its score. These recommendation rules are separate
 from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling

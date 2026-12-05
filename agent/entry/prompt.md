@@ -30,12 +30,17 @@ The worker has already applied soft penalties to `evidence.score`; do not deduct
 them again. It also applies the directional 24h leaderboard adjustment after
 hard gates: top ranks 4–10 receive +5 for the early opportunity, ranks 1–3 are
 neutral (no bonus), and symbols outside the top 10 receive a small -5 penalty.
-It also applies a market-trend adjustment after hard gates: strong beta uses the
-signed BTC beta plus current breadth (-20 when both oppose symbol direction,
--10 when one opposes, zero when aligned); low absolute beta inverts both market
-votes at half strength (-10 or -5 respectively). Missing beta evidence adds no
-BTC penalty. Do not apply these adjustments again. Briefly explain the score,
-supporting votes, leaderboard and market-trend context, and main risks.
+It also applies a market-trend adjustment after hard gates. BTC and
+gainers-versus-losers breadth are separate signals. BTC opposition costs 10
+points with strong beta (absolute beta at least 0.5 and correlation at least
+0.6), 5 points with known beta below 0.5, and zero when beta evidence is
+unavailable or unreliable. Low beta weakens BTC's information; it does not
+reverse BTC direction. Breadth opposition independently costs 10 points,
+regardless of BTC beta. Thus both opposing signals cost 20 points for a strong
+beta candidate and 15 for a low-beta candidate; aligned signals cost nothing.
+Missing beta evidence does not suppress an independent breadth adjustment. Do
+not apply these adjustments again. Briefly explain the score, supporting votes,
+leaderboard and market-trend context, and main risks.
 
 Liquidity tolerances are spread up to 100 bps (1%) and at least 100 USDT displayed
 per side within 50 bps (0.5%) of mid. Beyond those tolerances, deduct 3 points for

@@ -270,13 +270,14 @@ def test_leaderboard_adjustment_is_smaller_than_other_soft_gates():
         ("long", 1.2, "down", Position.short, -20),
         ("long", 1.2, "down", Position.long, -10),
         ("long", 1.2, "up", Position.long, 0),
-        ("long", -1.2, "down", Position.short, -10),
-        ("long", 0.2, "down", Position.short, 0),
-        ("long", 0.2, "up", Position.long, -10),
+        ("long", -1.2, "down", Position.short, -20),
+        ("long", 0.2, "down", Position.short, -15),
+        ("long", 0.2, "up", Position.long, 0),
         ("long", 0.2, "down", Position.long, -5),
+        ("long", 1.2, "down", Position.long, -10),
     ],
 )
-def test_market_trend_adjustment_scales_or_inverts_with_beta(
+def test_market_trend_adjustment_weights_btc_and_breadth_separately(
     position, beta, btc_trend, breadth_position, expected
 ):
     high_beta = abs(beta) >= 0.5
@@ -295,15 +296,44 @@ def test_market_trend_adjustment_scales_or_inverts_with_beta(
     assert adjustment == expected
 
 
-def test_unknown_risk_beta_does_not_infer_a_market_score_penalty():
+def test_unavailable_beta_still_uses_independent_breadth_direction():
     adjustment, context = market_trend_score_adjustment(
         "long",
         {"status": "unavailable", "beta": None, "consider_btc": False},
         {"position": Position.short},
     )
 
+    assert adjustment == -10
+    assert "breadth opposes" in context
+    assert "BTC direction unavailable" not in context
+
+
+def test_unavailable_beta_and_market_direction_add_no_adjustment():
+    adjustment, context = market_trend_score_adjustment(
+        "long",
+        {"status": "unavailable", "beta": None, "consider_btc": False},
+        {"position": None},
+    )
+
     assert adjustment == 0
-    assert "risk beta unavailable" in context
+    assert "direction unavailable" in context
+
+
+def test_large_beta_with_weak_correlation_does_not_weight_btc_direction():
+    adjustment, context = market_trend_score_adjustment(
+        "long",
+        {
+            "status": "weak",
+            "beta": 1.2,
+            "correlation": 0.2,
+            "consider_btc": False,
+            "btc_market_trend_1h": {"direction": "down"},
+        },
+        {"position": Position.long},
+    )
+
+    assert adjustment == 0
+    assert "unreliable beta; no weight" in context
 
 
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():

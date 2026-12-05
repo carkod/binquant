@@ -27,6 +27,9 @@ from agent.shared.models import WorkflowConfig
 
 logger = logging.getLogger(__name__)
 
+ENTRY_BOT_NAME = "agent"
+MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
+
 
 class ProductionApiError(RuntimeError):
     pass
@@ -46,15 +49,16 @@ def production_errors(action: str) -> Generator[None]:
 
 
 def validate_manual_bot(bot: BotModel) -> None:
-    """Only manual terminal bots with an open position can take an approved update.
+    """Only manually managed bots with an open position can take an approved update.
 
     Activating a bot without a filled entry would open a new deal instead of
     updating protection, so the position checks stay alongside the name gate.
+    Agent-created bots and legacy terminal bots are managed by this workflow.
     """
     if bot.status != Status.active or bot.market_type != MarketType.FUTURES:
         raise ValueError("Only active futures bots can be updated")
-    if bot.name != "terminal":
-        raise ValueError("Only terminal bots can be updated")
+    if bot.name not in MANAGED_MANUAL_BOT_NAMES:
+        raise ValueError("Only agent or terminal bots can be updated")
     if bot.deal.opening_price <= 0 or not bot.orders:
         raise ValueError("The bot must have a filled position and existing orders")
 
@@ -190,7 +194,7 @@ class ProductionApi:
             raise ValueError("Entry invalidation is on the wrong side")
         return BotBase(
             pair=symbol,
-            name="terminal",
+            name=ENTRY_BOT_NAME,
             mode="manual",
             market_type=MarketType.FUTURES,
             position=Position(position),
@@ -223,11 +227,11 @@ class ProductionApi:
     ) -> BotModel:
         """Create then activate the exact approved payload once through BinbotApi."""
         if (
-            parameters.name != "terminal"
+            parameters.name != ENTRY_BOT_NAME
             or parameters.market_type != MarketType.FUTURES
             or not parameters.pair.endswith("USDTM")
         ):
-            raise ValueError("Only terminal USDT futures entries can be approved")
+            raise ValueError("Only agent USDT futures entries can be approved")
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
         if (
@@ -314,7 +318,7 @@ class ProductionApi:
             bot.pair != symbol
             or bot.status != Status.active
             or bot.market_type != MarketType.FUTURES
-            or bot.name != "terminal"
+            or bot.name not in MANAGED_MANUAL_BOT_NAMES
         ):
             raise ValueError(
                 "The selected bot is no longer an active terminal futures bot"

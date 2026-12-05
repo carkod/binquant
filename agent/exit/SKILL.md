@@ -167,6 +167,20 @@ tightening trailing profit and deviation together to preserve profit. Prefer
 more aggressive tightening in high/rising volatility and moderate tightening
 in low volatility, guided by actual candle swings and existing armed protection.
 This is a preference, not a blanket ban on evidence-backed widening.
+Also review an unarmed trail before it reaches its current activation price.
+When completed short-timeframe momentum or structure is weakening and fresh
+broader-market evidence conflicts with the position, consider lowering
+`trailing_profit` so a plausible recovery can arm protection sooner. Use BTC as
+a directional driver only when `btc_risk.consider_btc` is true, reversing its
+implication for inverse beta; weak beta means BTC should carry less weight, not
+that its direction should be inverted. Assess breadth and market CVD separately.
+Keep the activation threshold meaningfully beyond entry to preserve the user's
+initial room and avoid arming on ordinary spread, fees or measured candle noise.
+Use supplied ATR, pullbacks, wicks and precision to choose that buffer; do not
+apply a fixed percentage. Explain entry/current distance to the proposed
+activation and the earlier-exit/wick risk. Market conflict alone does not
+justify lowering it, and do not lower activation through break-even merely to
+force a trail.
 Begin an explicit trailing-deviation profit-protection review around 3%
 unleveraged directional return. When evidence supports it, recommend a tighter
 deviation so the recalculated `deal.trailing_stop_loss` can exit on a pullback

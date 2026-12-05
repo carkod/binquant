@@ -20,6 +20,7 @@ from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, RUNTIME_DIR
 from agent.shared.models import WorkflowConfig
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import (
+    MANAGED_MANUAL_BOT_NAMES,
     ProductionApi,
     ProductionApiError,
     validate_manual_bot,
@@ -200,8 +201,8 @@ async def submit_decision(
         store.supersede_pending(bot_id)
         return {"status": "recorded", "action": "HOLD"}
     current = await asyncio.to_thread(api.get_bot, bot_id)
-    # Strategy bots are recorded but never taken over; only terminal bots update.
-    if current.name != "terminal":
+    # Strategy bots are recorded but never taken over; only agent/terminal bots update.
+    if current.name not in MANAGED_MANUAL_BOT_NAMES:
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if exit_parameters(current) != prepared_parameters:
         store.supersede_pending(bot_id)

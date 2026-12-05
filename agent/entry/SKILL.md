@@ -108,14 +108,16 @@ outside the top 10 gets a -5 penalty. This is smaller than the other ranking,
 structure and trend penalties, changes score only, and never creates a gate.
 Cap the final score at 100. Show the adjustment as a short Telegram bullet.
 Also score disagreement with the overall market after hard gates. Use the fresh
-1h BTC market direction and current gainers-versus-losers breadth direction.
-With strong beta (absolute beta at least 0.5 and absolute correlation at least
-0.6), account for the beta sign (inverse beta reverses BTC direction): if both
-market directions oppose the candidate, deduct 20; if one opposes, deduct 10;
-if all agree, deduct nothing. With known low absolute beta below 0.5, invert
-both market votes as a contrarian weighting at half strength: two opposing votes
-deduct 10 and one deducts 5. Missing or invalid beta evidence adds no
-BTC-derived penalty. This remains score-only; do not create a market-trend hard
+1h BTC market direction and current gainers-versus-losers breadth direction as
+separate signals. Strong BTC beta (absolute beta at least 0.5 and absolute
+correlation at least 0.6) gives BTC conflict a -10 score weight. Known beta
+below 0.5 gives BTC conflict a smaller -5 weight. Do not invert BTC direction
+for low beta: it means BTC is less informative, not that it predicts the
+opposite. Beta that is not strong or low-confidence carries no BTC weight.
+Breadth conflict independently deducts 10, regardless of BTC beta; therefore
+both BTC and breadth opposing a high-beta candidate deduct 20. Aligned signals
+have no penalty. Missing or invalid beta must not suppress an independent
+breadth adjustment. This remains score-only; do not create a market-trend hard
 gate. Include the adjustment briefly in the Telegram analysis.
 Liquidity tolerances are spread up to 100 bps (1%) and at least 100 USDT per side
 within 50 bps (0.5%) of mid. Above the spread or below the depth tolerance deduct
