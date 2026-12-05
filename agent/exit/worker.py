@@ -16,8 +16,7 @@ from agent.exit.proposals import (
     ExitProposal,
     exit_parameters,
 )
-from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, RUNTIME_DIR
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, Config, RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import (
     MANAGED_MANUAL_BOT_NAMES,
@@ -179,7 +178,7 @@ async def prepare_assessments(
 
 
 async def submit_decision(
-    config: WorkflowConfig,
+    config: Config,
     api: ProductionApi,
     store: WorkflowStore,
     telegram_bot: Bot | None,
@@ -201,7 +200,7 @@ async def submit_decision(
         store.supersede_pending(bot_id)
         return {"status": "recorded", "action": "HOLD"}
     current = await asyncio.to_thread(api.get_bot, bot_id)
-    # Strategy bots are recorded but never taken over; only agent/terminal bots update.
+    # Strategy bots are recorded, while agent and legacy terminal bots update.
     if current.name not in MANAGED_MANUAL_BOT_NAMES:
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if exit_parameters(current) != prepared_parameters:
@@ -221,6 +220,19 @@ async def submit_decision(
     if telegram_bot is None:
         return {"status": "recorded", "action": "UPDATE", "proposal": "not-notified"}
     if config.auto_approval_active(time()):
+        auto_deadline = config.auto_approve_until
+        if auto_deadline is None or time() >= auto_deadline:
+            await send_auto_approval_notice(
+                telegram_bot,
+                config,
+                proposal,
+                success=False,
+                error="Auto-approval window expired before write",
+            )
+            return {"status": "auto-approval-skipped", "proposal": None}
+        proposal = proposal.model_copy(
+            update={"expires_at": min(proposal.expires_at, auto_deadline)}
+        )
         payload = proposal.model_dump(mode="json")
         store.create(payload, config.chat_id)
         if not store.begin_auto_approval(
@@ -238,8 +250,8 @@ async def submit_decision(
                 error="Proposal could not be claimed safely",
             )
             return {"status": "auto-approval-skipped", "proposal": proposal.id}
-        try:
-            await asyncio.to_thread(
+        write_task = asyncio.create_task(
+            asyncio.to_thread(
                 api.update_deal,
                 bot_id=proposal.bot_id,
                 symbol=proposal.symbol,
@@ -247,6 +259,17 @@ async def submit_decision(
                 after=proposal.after.model_dump(),
                 expires_at=proposal.expires_at,
             )
+        )
+        try:
+            await asyncio.shield(write_task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(write_task)
+            except Exception as error:
+                store.finish(proposal.id, applied=False, error=type(error).__name__)
+            else:
+                store.finish(proposal.id, applied=True)
+            raise
         except Exception as error:
             store.finish(proposal.id, applied=False, error=type(error).__name__)
             await asyncio.to_thread(

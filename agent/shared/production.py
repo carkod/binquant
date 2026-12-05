@@ -23,7 +23,7 @@ from pybinbot import (
 )
 from requests import HTTPError
 
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +70,12 @@ def checked_write(response: BotResponse, action: str) -> None:
 
 
 def bot_status_value(status: Status | str) -> str:
-    """Normalize pybinbot status enums and API models that retain plain strings."""
+    """Persist a Pydantic str-enum's value, while accepting raw status strings."""
     return str(getattr(status, "value", status))
 
 
 class ProductionApi:
-    def __init__(self, config: WorkflowConfig) -> None:
+    def __init__(self, config: Config) -> None:
         self.client = BinbotApi(
             base_url=config.api_base_url,
             service_email=config.service_email,
@@ -222,6 +222,12 @@ class ProductionApi:
             raise ProductionApiError("Production returned invalid available funds")
         return float(available)
 
+    def telegram_delivery_enabled(self) -> bool:
+        """Follow the account's Telegram signal switch; absent means enabled."""
+        with production_errors("autotrade settings read"):
+            settings = self.client.get_autotrade_settings()
+        return settings.telegram_signals is not False
+
     def open_entry(
         self, parameters: BotBase, expires_at: float, on_created: Callable[[UUID], None]
     ) -> BotModel:
@@ -312,7 +318,7 @@ class ProductionApi:
             )
 
     def panic_close(self, bot_id: UUID, symbol: str) -> BotModel:
-        """Deactivate this exact terminal bot once after a human Telegram command."""
+        """Deactivate this exact managed bot once after a human Telegram command."""
         bot = self.get_bot(bot_id)
         if (
             bot.pair != symbol
@@ -321,7 +327,7 @@ class ProductionApi:
             or bot.name not in MANAGED_MANUAL_BOT_NAMES
         ):
             raise ValueError(
-                "The selected bot is no longer an active terminal futures bot"
+                "The selected bot is no longer an active agent or terminal futures bot"
             )
         with production_errors("panic close"):
             response = self.client.deactivate_bot(str(bot_id), algorithmic_close=False)
@@ -363,6 +369,7 @@ class ProductionApi:
             raise ValueError("Bot parameters changed after this proposal was created")
         payload = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
         payload.update(changes)
+        payload["name"] = ENTRY_BOT_NAME
         with production_errors("bot edit"):
             response = self.client.edit_bot(str(bot.id), payload)
         checked_write(response, "bot edit")
@@ -371,14 +378,18 @@ class ProductionApi:
         # Terminal save and activation are separate HTTP operations.
         saved_bot = self.get_bot(bot.id)
         validate_manual_bot(saved_bot)
-        if any(getattr(saved_bot, key) != value for key, value in after.items()):
+        if saved_bot.name != ENTRY_BOT_NAME or any(
+            getattr(saved_bot, key) != value for key, value in after.items()
+        ):
             raise ValueError("Bot parameters changed while saving this update")
         with production_errors("Update deal"):
             response = self.client.activate_bot(str(bot.id))
         checked_write(response, "Update deal")
         updated_bot = self.get_bot(bot.id)
         validate_manual_bot(updated_bot)
-        if any(getattr(updated_bot, key) != value for key, value in after.items()):
+        if updated_bot.name != ENTRY_BOT_NAME or any(
+            getattr(updated_bot, key) != value for key, value in after.items()
+        ):
             raise ProductionApiError(
                 "The updated bot parameters could not be confirmed"
             )

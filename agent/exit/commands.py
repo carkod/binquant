@@ -9,8 +9,7 @@ from pybinbot import MarketType, Status
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from agent.shared.config import bot_dashboard_url
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config
 from agent.shared.production import MANAGED_MANUAL_BOT_NAMES, ProductionApi
 from agent.shared.store import WorkflowStore
 
@@ -21,7 +20,7 @@ COMMAND_MAX_AGE_SECONDS = 5 * 60
 
 class PanicCloseHandler:
     def __init__(
-        self, config: WorkflowConfig, store: WorkflowStore, api: ProductionApi
+        self, config: Config, store: WorkflowStore, api: ProductionApi
     ) -> None:
         self.config = config
         self.store = store
@@ -88,7 +87,7 @@ class PanicCloseHandler:
             )
             if not self.store.begin_panic_close(chat_id, message_id, bot.id):
                 self.store.finish_panic_command(chat_id, message_id, status="finished")
-                link = bot_dashboard_url(self.config.terminal_url, bot.id)
+                link = self.config.bot_dashboard_url(bot.id)
                 await message.reply_text(
                     f'<a href="{escape(link, quote=True)}">{escape(symbol)} bot</a> '
                     "has an in-flight or unconfirmed operation. Inspect it before "
@@ -119,7 +118,7 @@ class PanicCloseHandler:
                 bot.id,
                 "Panic close failed or is unconfirmed; inspect the bot before retrying",
             )
-            link = bot_dashboard_url(self.config.terminal_url, bot.id)
+            link = self.config.bot_dashboard_url(bot.id)
             result = (
                 f'Panic close for <a href="{escape(link, quote=True)}">'
                 f"{escape(symbol)} bot</a> could not be confirmed. "
@@ -130,7 +129,7 @@ class PanicCloseHandler:
             await to_thread(
                 self.api.log, bot.id, "Panic close confirmed; bot deactivated"
             )
-            link = bot_dashboard_url(self.config.terminal_url, bot.id)
+            link = self.config.bot_dashboard_url(bot.id)
             result = (
                 f'Panic close confirmed: <a href="{escape(link, quote=True)}">'
                 f"{escape(symbol)} bot</a> is deactivated with no remaining position."

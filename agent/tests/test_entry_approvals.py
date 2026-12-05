@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pybinbot import AutotradeSettingsSchema, BotResponse, Status
 from requests import Timeout
-from telegram.error import TimedOut
+from telegram.error import BadRequest, TimedOut
 
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_proposal
 from agent.exit.approvals import EntryApprovalHandler
@@ -62,6 +62,22 @@ def entry_proposal(entry_api, bot):
     )
 
 
+@pytest.mark.parametrize(
+    "enabled,expected", [(False, False), (True, True), (None, True)]
+)
+def test_telegram_delivery_defaults_on_unless_account_explicitly_disables_it(
+    enabled, expected
+):
+    api = ProductionApi.__new__(ProductionApi)
+    api.client = Mock()
+    api.client.get_autotrade_settings.return_value = SimpleNamespace(
+        telegram_signals=enabled
+    )
+
+    assert api.telegram_delivery_enabled() is expected
+    api.client.get_autotrade_settings.assert_called_once_with()
+
+
 def callback(proposal, action="approve", user=123, chat=123, message=42):
     return SimpleNamespace(
         callback_query=SimpleNamespace(
@@ -89,7 +105,7 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     assert p.stop_loss == 4
     assert p.trailing is True
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
-    assert p.name == "terminal" and p.market_type == "FUTURES"
+    assert p.name == "agent" and p.market_type == "FUTURES"
     assert p.dynamic_position_sizing is False
     assert entry_api.available_funds() == 100
     entry_api.client.get_available_fiat.assert_called_once_with("kucoin", fiat="USDT")
@@ -172,6 +188,22 @@ async def test_entry_approval_creates_and_activates_exact_payload_once(
     assert "Bot ID" not in reply["text"]
     assert ">Open bot dashboard</a>" in reply["text"]
     assert reply["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
+async def test_acknowledgement_failure_does_not_strand_entry_claim(
+    config, store, entry_proposal, entry_api
+):
+    pending(store, entry_proposal)
+    update = callback(entry_proposal)
+    update.callback_query.answer.side_effect = BadRequest("query is too old")
+
+    await EntryApprovalHandler(config, store, entry_api).handle(
+        update, Mock(bot=Mock(send_message=AsyncMock()))
+    )
+
+    entry_api.client.create_bot.assert_called_once()
+    assert store.recent_status()[0]["status"] == "applied"
 
 
 @pytest.mark.asyncio
@@ -303,6 +335,15 @@ def test_entry_creation_rechecks_available_funds(entry_api, entry_proposal):
         entry_api.open_entry(
             entry_proposal.parameters, entry_proposal.expires_at, Mock()
         )
+
+    entry_api.client.create_bot.assert_not_called()
+
+
+def test_entry_creation_requires_agent_name(entry_api, entry_proposal):
+    parameters = entry_proposal.parameters.model_copy(update={"name": "terminal"})
+
+    with pytest.raises(ValueError, match="agent USDT futures entries"):
+        entry_api.open_entry(parameters, entry_proposal.expires_at, Mock())
 
     entry_api.client.create_bot.assert_not_called()
 

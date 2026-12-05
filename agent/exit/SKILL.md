@@ -34,9 +34,10 @@ A normal invocation runs immediately in the background and every 15 minutes
 until stopped. Run `uv run python -m agent.exit.main watch` with no
 `--symbol` or `--bot-id`, so every active bot is assessed, even when the request
 names one bot or symbol. Use a filter only when the user explicitly asks to
-restrict the scope to it. Add `--notify` only when Telegram
-proposals are requested; otherwise assessments are recorded locally. With
-`--notify`, also start the approval listener if it is not already running.
+restrict the scope to it. Telegram delivery follows Binbot's
+`autotrade_settings.telegram_signals`: an explicit `false` disables it; any
+other value enables it. When delivery is enabled, also start the approval
+listener if it is not already running.
 
 Inspect `uv run python -m agent.exit.main watch-status` for the schedule and its
 latest result. Wait for the first result and summarize the actual decision or
@@ -79,7 +80,7 @@ The configured approver can send `/panic-close FOLKSUSDTM` or
 `/panic_close FOLKSUSDTM` in the configured chat while the exit listener is running.
 This command directly authorizes deactivation; it does not need a parameter
 proposal or a second Approve callback. It chooses the newest active futures
-`terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
+`agent` or legacy `terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
 it before calling binbot's existing `/bot/deactivate/{uuid}` panic-close flow.
 It does not fall back to an older bot if that selected bot closes meanwhile.
 Other strategies remain outside this command's scope.
@@ -117,12 +118,13 @@ this skill or chat is not authorization to close a live bot.
    [response.schema.json](response.schema.json) to your
    scratchpad. A HOLD must repeat the current parameters exactly.
 4. `uv run python -m agent.exit.main decide --bot-id UUID --decision-file PATH`.
-   Add `--notify` only when the user wants a Telegram proposal; it must be
+   Telegram delivery follows `autotrade_settings.telegram_signals`; it must be
    within three minutes of `prepare`, else run `prepare` again.
 
-Without `--notify`, `prepare` and `decide` are a dry run: they read production
-and write only the local SQLite file. Summarize the decision's values, methods,
-reasons and missing evidence. Never infer a successful update from a proposal.
+`decide` follows the same account setting for delivery; `prepare` only reads
+production and writes local SQLite state. Summarize the decision's values,
+methods, reasons and missing evidence. Never infer a successful update from a
+proposal.
 
 ## Production and approval boundaries
 
@@ -131,10 +133,14 @@ Temporary auto-approval is controlled by
 from local configuration. It affects only notified assessment decisions, expires
 automatically at that instant, and is disabled when unset or expired. Existing
 hard data, ownership, bot-type and write-safety checks remain in force.
+When an approved exit update is applied to a legacy `terminal` bot, the update
+renames it to `agent`; it is then managed under the same name as newly created
+entry bots.
 
-Configuration comes from binquant's `.env`, `.env.local` and `agent/.env`:
-`BINBOT_API_BASE`, `SERVICE_EMAIL`, `SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and
-`TELEGRAM_USER_ID`. Never print credentials or pass them to the model. See
+Configuration comes from binquant's `.env` and optional `.env.local`:
+`BINBOT_API_BASE`, optional `BINBOT_TERMINAL_URL`, `SERVICE_EMAIL`,
+`SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and `TELEGRAM_USER_ID`. Never print
+credentials or pass them to the model. See
 [human usage guide](../README.md) when needed.
 
 The primary market snapshot comes from Binbot's
@@ -204,10 +210,10 @@ temporary auto-approval window, notified UPDATE decisions are atomically claimed
 and applied without waiting for a callback. Telegram receives a result message
 marked `AUTO-APPROVED` after success; failed or uncertain updates are reported
 for inspection and never retried automatically. Deny, expiry and superseded
-messages cannot apply. An approved proposal applies to any
-active futures `terminal` bot with an open position, whatever its trailing or
-sizing settings. Bots of any other strategy (`name`) are assessed and recorded
-but never updated; streaming keeps control of them.
+messages cannot apply. An approved proposal applies to any active futures
+`agent` or legacy `terminal` bot with an open position, whatever its trailing or
+sizing settings. Bots of other strategy names are assessed and recorded but
+never updated; streaming keeps control of them.
 
 Approval uses the terminal's existing Update deal flow (`edit_bot`, then
 `activate_bot`), including its armed-trail reset. Every Telegram action is
@@ -220,7 +226,7 @@ command uses the separate deactivation flow described above.
 
 The existing listener also handles `entry:` callbacks for the separate entry
 workflow, using `entry.sqlite3`. These approve creation and activation of a new
-terminal futures bot with the exact displayed settings, not an exit update. User,
+`agent` futures bot with the exact displayed settings, not an exit update. User,
 chat, message binding, expiry and single-use claims apply to both callback types.
 Entry creation uses `ProductionApi.open_entry` and published `BinbotApi` methods.
 It records the created UUID before activation; failed or uncertain writes are not

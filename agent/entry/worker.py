@@ -33,8 +33,7 @@ from agent.entry.rules import (
     trend_quality,
     validate_ranking,
 )
-from agent.shared.config import ENTRY_RUNTIME_DIR as RUNTIME_DIR
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
@@ -49,13 +48,26 @@ def evidence_path(symbol: str):
 
 
 async def auto_approve_entry(
-    config: WorkflowConfig,
+    config: Config,
     api: ProductionApi,
     store: WorkflowStore,
     telegram_bot: Bot,
     proposal: EntryProposal,
     evidence: dict,
 ) -> str:
+    auto_deadline = config.auto_approve_until
+    now = time()
+    if auto_deadline is None or now >= auto_deadline:
+        await send_auto_entry_notice(
+            telegram_bot,
+            config,
+            proposal,
+            status_line="⚠️ AUTO-APPROVAL SKIPPED · approval window has expired",
+        )
+        return "auto-approval-skipped"
+    proposal = proposal.model_copy(
+        update={"expires_at": min(proposal.expires_at, auto_deadline)}
+    )
     payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
     store.create(payload, config.chat_id)
     if not store.begin_auto_approval(
@@ -78,13 +90,24 @@ async def auto_approve_entry(
         store.pin_created_entry(proposal.id, bot_id)
         created_ids.append(str(bot_id))
 
-    try:
-        opened = await asyncio.to_thread(
+    write_task = asyncio.create_task(
+        asyncio.to_thread(
             api.open_entry,
             proposal.parameters,
             proposal.expires_at,
             remember_created,
         )
+    )
+    try:
+        opened = await asyncio.shield(write_task)
+    except asyncio.CancelledError:
+        try:
+            opened = await asyncio.shield(write_task)
+        except Exception as error:
+            store.finish(proposal.id, applied=False, error=type(error).__name__)
+        else:
+            store.finish(proposal.id, applied=True)
+        raise
     except Exception as error:
         store.finish(proposal.id, applied=False, error=type(error).__name__)
         store.record_assessment(
@@ -358,7 +381,7 @@ async def prepare_entries(
 
 
 async def submit_entry(
-    config: WorkflowConfig,
+    config: Config,
     api: ProductionApi,
     store: WorkflowStore,
     telegram_bot: Bot | None,
@@ -371,6 +394,13 @@ async def submit_entry(
     evidence = json.loads(path.read_text())["evidence"]
     candidate = evidence["candidate"]
     link = f"{config.terminal_url}/bots/futures/new/{symbol}"
+    prepared_score = evidence.get("score")
+    if (
+        type(prepared_score) is not int
+        or not 0 <= prepared_score <= 100
+        or decision.score != prepared_score
+    ):
+        raise ValueError("Entry decision score differs from prepared evidence")
     if decision.action == "ENTER" and decision.score < MIN_ENTRY_SCORE:
         decision = decision.model_copy(
             update={

@@ -20,8 +20,7 @@ from agent.exit.proposals import (
     ExitProposal,
 )
 from agent.entry.proposals import EntryProposal
-from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, bot_dashboard_url
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, Config
 from agent.shared.production import ProductionApi, bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
@@ -35,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 async def send_proposal(
     bot: Bot,
-    config: WorkflowConfig,
+    config: Config,
     store: WorkflowStore,
     api: ProductionApi,
     proposal: ExitProposal,
@@ -44,7 +43,7 @@ async def send_proposal(
         raise ValueError("The proposal has expired")
     if store.awaiting_response(proposal.bot_id, time()):
         raise ValueError("This bot already has an update awaiting a response")
-    link = bot_dashboard_url(config.terminal_url, proposal.bot_id)
+    link = config.bot_dashboard_url(proposal.bot_id)
     lines = [
         f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
         "",
@@ -103,14 +102,14 @@ async def send_proposal(
 
 async def send_auto_approval_notice(
     bot: Bot,
-    config: WorkflowConfig,
+    config: Config,
     proposal: ExitProposal,
     *,
     success: bool,
     error: str | None = None,
 ) -> None:
     """Report the result of an authorized temporary automatic update."""
-    link = bot_dashboard_url(config.terminal_url, proposal.bot_id)
+    link = config.bot_dashboard_url(proposal.bot_id)
     status = (
         "✅ <b>AUTO-APPROVED · parameters updated</b>"
         if success
@@ -180,8 +179,7 @@ async def maintain_proposals(
     api: ProductionApi,
     entry_store: WorkflowStore | None = None,
     *,
-    chat_id: int,
-    terminal_url: str,
+    config: Config,
 ) -> None:
     last_status_poll = 0.0
     while True:
@@ -207,7 +205,7 @@ async def maintain_proposals(
                 entry_store.prune_completed(time())
             now = time()
             if now - last_status_poll >= BOT_STATUS_POLL_SECONDS:
-                await poll_bot_status_watches(bot, store, api, chat_id, terminal_url)
+                await poll_bot_status_watches(bot, store, api, config)
                 last_status_poll = now
         except Exception as error:
             logger.error("Proposal cleanup failed (%s)", type(error).__name__)
@@ -218,8 +216,7 @@ async def poll_bot_status_watches(
     bot: Bot,
     store: WorkflowStore,
     api: ProductionApi,
-    chat_id: int,
-    terminal_url: str,
+    config: Config,
 ) -> None:
     """Poll pinned bot UUIDs and deliver durable status-change notifications."""
     for watch in store.watched_bot_statuses():
@@ -235,10 +232,10 @@ async def poll_bot_status_watches(
                 type(error).__name__,
             )
     for event in store.pending_bot_status_events():
-        link = bot_dashboard_url(terminal_url, event["bot_id"])
+        link = config.bot_dashboard_url(event["bot_id"])
         try:
             await bot.send_message(
-                chat_id=chat_id,
+                chat_id=config.chat_id,
                 text=(
                     f'<a href="{escape(link, quote=True)}">'
                     f"{escape(event['symbol'])}</a> status: "
@@ -261,7 +258,7 @@ class ApprovalHandler:
     callback_pattern = CALLBACK_PATTERN
 
     def __init__(
-        self, config: WorkflowConfig, store: WorkflowStore, api: ProductionApi
+        self, config: Config, store: WorkflowStore, api: ProductionApi
     ) -> None:
         self.config = config
         self.store = store
@@ -309,7 +306,14 @@ class ApprovalHandler:
         query, payload, action = claimed
         message = query.message
         proposal = ExitProposal.model_validate(payload)
-        await query.answer("Updating bot…" if action == "approve" else "Denied.")
+        try:
+            await query.answer("Updating bot…" if action == "approve" else "Denied.")
+        except TelegramError as error:
+            logger.warning(
+                "Could not acknowledge proposal %s (%s)",
+                proposal.id,
+                type(error).__name__,
+            )
         await to_thread(
             self.api.log,
             proposal.bot_id,
@@ -371,7 +375,12 @@ class EntryApprovalHandler(ApprovalHandler):
             return
         query, payload, action = claimed
         proposal = EntryProposal.model_validate(payload)
-        await query.answer("Opening bot…" if action == "approve" else "Denied.")
+        try:
+            await query.answer("Opening bot…" if action == "approve" else "Denied.")
+        except TelegramError as error:
+            logger.warning(
+                "Could not acknowledge entry %s (%s)", proposal.id, type(error).__name__
+            )
         try:
             await query.edit_message_reply_markup(reply_markup=None)
         except TelegramError:
@@ -411,7 +420,7 @@ class EntryApprovalHandler(ApprovalHandler):
                 },
             )
             dashboard = (
-                bot_dashboard_url(self.config.terminal_url, created_ids[0])
+                self.config.bot_dashboard_url(created_ids[0])
                 if created_ids
                 else f"{self.config.terminal_url}/bots"
             )
@@ -434,7 +443,7 @@ class EntryApprovalHandler(ApprovalHandler):
                     "created_bot_id": str(opened.id),
                 },
             )
-            link = bot_dashboard_url(self.config.terminal_url, opened.id)
+            link = self.config.bot_dashboard_url(opened.id)
             result = (
                 f"Entry for {escape(proposal.symbol)}: "
                 f"{escape(str(getattr(opened.status, 'value', opened.status)))}. "

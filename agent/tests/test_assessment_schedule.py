@@ -29,7 +29,7 @@ def scheduled(tmp_path, monkeypatch, config):
         schedule, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
     )
     monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
-    monkeypatch.setattr(schedule, "load_config", lambda **_: config)
+    monkeypatch.setattr(schedule, "Config", lambda **_: config)
     return tmp_path
 
 
@@ -46,7 +46,7 @@ def test_watch_runs_immediately_every_15_minutes_and_retains_scope(
     launch = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(schedule.subprocess, "run", launch)
     monkeypatch.setenv("SERVICE_PASSWORD", "secret")
-    assert schedule.start_schedule(workflow, notify=True, **scope)["scheduled"]
+    assert schedule.start_schedule(workflow, **scope)["scheduled"]
     with (scheduled / f"{workflow}.plist").open("rb") as stream:
         job = plistlib.load(stream)
     assert job["RunAtLoad"] is True
@@ -61,7 +61,6 @@ def test_watch_runs_immediately_every_15_minutes_and_retains_scope(
     assert job["ProgramArguments"][4:] == [
         option,
         str(next(iter(scope.values()))),
-        "--notify",
     ]
     assert set(job["EnvironmentVariables"]) == {"PATH"}
     launch.assert_called_once()
@@ -134,7 +133,7 @@ def test_linux_watch_installs_persistent_systemd_user_timer(
         SimpleNamespace(platform="linux", executable=sys.executable),
     )
     monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
-    monkeypatch.setattr(schedule, "load_config", lambda **_: config)
+    monkeypatch.setattr(schedule, "Config", lambda **_: config)
     monkeypatch.setattr(
         schedule,
         "schedule_status",
@@ -408,7 +407,7 @@ async def test_model_timeout_terminates_the_process(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("workflow", ["entry", "exit"])
-async def test_background_cycle_uses_existing_submit_validation_without_default_delivery(
+async def test_background_cycle_respects_explicit_account_delivery_disable(
     tmp_path, monkeypatch, config, workflow
 ):
     path = prepared_file(tmp_path)
@@ -419,8 +418,10 @@ async def test_background_cycle_uses_existing_submit_validation_without_default_
         "status": "ready",
         "evidence_file": str(path),
     }
-    monkeypatch.setattr(decision_runner, "load_config", lambda: config)
-    monkeypatch.setattr(decision_runner, "ProductionApi", Mock())
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     prepare = AsyncMock(return_value=[row])
     submit = AsyncMock(return_value={"status": "recorded", "action": "HOLD"})
@@ -472,8 +473,10 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
         assert time() - json.loads(path.read_text())["evidence"]["captured_at"] < 5
         return hold(workflow)
 
-    monkeypatch.setattr(decision_runner, "load_config", lambda: config)
-    monkeypatch.setattr(decision_runner, "ProductionApi", Mock())
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
         decision_runner,
@@ -500,10 +503,11 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
     monkeypatch.setattr(decision_runner, "time", lambda: clock[0])
     monkeypatch.setattr(entry_worker, "time", lambda: clock[0])
     monkeypatch.setattr(entry_worker, "RUNTIME_DIR", tmp_path)
-    monkeypatch.setattr(decision_runner, "load_config", lambda: config)
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
     store = WorkflowStore(tmp_path / "entry.sqlite3")
     api = Mock()
     api.active_futures_bots.return_value = []
+    api.telegram_delivery_enabled.return_value = True
     api.available_funds.return_value = 100
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
@@ -556,7 +560,7 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
                         },
                         "entry_breadth": {"observed_at": clock[0]},
                         "blockers": [],
-                        "score": 100,
+                        "score": score,
                     }
                 }
             )
@@ -585,7 +589,7 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
         return decisions[evidence["symbol"]]
 
     monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
-    results = await decision_runner.assess_once("entry", notify=True)
+    results = await decision_runner.assess_once("entry", notify=False)
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
     assert [message.split('">')[1].split("</a>")[0] for message in messages] == [
         "HIGHUSDTM",
@@ -603,6 +607,47 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
     assert held is not None
     assert held["action"] == "HOLD"
     assert all(not Path(row["evidence_file"]).exists() for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_entry_submission_order_uses_prepared_score_not_decision_score(
+    tmp_path, config, store, monkeypatch
+):
+    rows = []
+    decisions = []
+    for symbol, prepared_score, decision_score in (
+        ("AUTHORITATIVEUSDTM", 90, 21),
+        ("UNVERIFIEDUSDTM", 30, 99),
+    ):
+        path = tmp_path / f"{symbol}.json"
+        path.write_text(
+            json.dumps({"evidence": {"symbol": symbol, "score": prepared_score}})
+        )
+        rows.append({"symbol": symbol, "evidence_file": str(path)})
+        decisions.append(
+            EntryDecision(
+                action="HOLD",
+                score=decision_score,
+                entry_price=None,
+                invalidation_price=None,
+                trailing_profit=None,
+                trailing_deviation=None,
+                methods=["trend"],
+                timeframes=["15m"],
+                reason="Observed momentum.",
+            )
+        )
+    submitted = []
+
+    async def submit(_config, _api, _store, _telegram, symbol, _decision):
+        submitted.append(symbol)
+        return {"status": "recorded"}
+
+    monkeypatch.setattr(decision_runner, "submit_entry", submit)
+    await decision_runner.submit_ranked_entries(
+        config, Mock(), store, None, list(zip(rows, decisions, strict=True))
+    )
+    assert submitted == ["AUTHORITATIVEUSDTM", "UNVERIFIEDUSDTM"]
 
 
 @pytest.mark.asyncio

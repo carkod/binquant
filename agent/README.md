@@ -4,7 +4,7 @@
 flowchart TD
     Entry["entry/main.py — recommendations"] --> Config["shared/config.py"]
     Exit["exit/main.py — exits and listener"] --> Config
-    Config --> Environment[".env files and process environment"]
+    Config --> Environment["binquant .env, optional .env.local and process environment"]
     Entry --> Shared["shared/production.py and shared/context.py"]
     Exit --> Shared
     Shared --> API["Binbot production API"]
@@ -45,8 +45,8 @@ explicitly, for example "only FOLKSUSDTM".
 Ask the agent to start, stop, or check the exit Telegram listener. While it is
 running, approve or deny entry and parameter proposals in Telegram, or send
 `/panic-close FOLKSUSDTM` (`/panic_close FOLKSUSDTM` also works) to immediately
-deactivate the newest active terminal bot for that symbol. Only the configured
-approver can authorize these actions.
+deactivate the newest active `agent` or legacy `terminal` bot for that symbol.
+Only the configured approver can authorize these actions.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
@@ -60,8 +60,9 @@ online. Linux timers can continue after logout when user lingering is enabled,
 and catch up one missed run after the host resumes. They cannot assess while
 the host is asleep. Both schedulers use the existing prompt, schema, production
 client and decision validation. Overlapping runs are skipped; expired evidence
-and failures wait for the next fresh assessment. Telegram delivery remains
-opt-in; local results include the decisions and reasons.
+and failures wait for the next fresh assessment. Telegram signal delivery follows
+Binbot's `autotrade_settings.telegram_signals`: only explicit `false` disables
+delivery; other values enable it. Local results include the decisions and reasons.
 
 | Operation | Entry | Exit |
 | --- | --- | --- |
@@ -71,7 +72,8 @@ opt-in; local results include the decisions and reasons.
 
 Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`,
 to restrict the scope; exit `watch` assesses all active bots without them.
-Use `--notify` for Telegram delivery; both entry and exit proposals need approval
+The legacy `--notify` option is accepted but does not override the account setting.
+When Telegram delivery is enabled, both entry and exit proposals need approval
 through the single listener (`agent.exit.main listen` supervised on Linux). Entry
 messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
@@ -81,7 +83,7 @@ and its activation/deviation percentages come from the skill decision, not globa
 autotrade defaults. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
 61–80 gives 3x and 81–100 gives 5x. Approve creates then
-activates a terminal futures bot using the displayed size and settings. Deny does
+activates an `agent` futures bot using the displayed size and settings. Deny does
 nothing to production. Entry approval expires with its original evidence; stale
 buttons cannot open a bot. Detailed rationale remains in local history. Logs, launchd files and latest results
 live in `agent/runtime/schedules/`. Explicit single assessments still use

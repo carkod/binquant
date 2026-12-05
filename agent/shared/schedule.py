@@ -15,7 +15,7 @@ from shutil import which
 from time import time
 from uuid import UUID
 
-from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, load_config
+from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config
 from agent.shared.decision_runner import Workflow, assess_once
 
 INTERVAL_SECONDS = 15 * 60
@@ -240,21 +240,18 @@ def start_schedule(
     *,
     symbol: str | None = None,
     bot_id: UUID | None = None,
-    notify: bool = False,
 ) -> dict:
     if which("codex") is None:
         raise RuntimeError("Install and log in to the Codex CLI first")
-    if load_config() != load_config(include_environment=False):
+    if Config() != Config(include_environment=False):
         raise RuntimeError(
-            "Background schedules read env files; save shell overrides in agent/.env first"
+            "Background schedules read binquant env files; save shell overrides in .env or .env.local first"
         )
     arguments = [sys.executable, "-m", "agent.shared.schedule", workflow]
     if symbol:
         arguments.extend(("--symbol", symbol))
     if bot_id:
         arguments.extend(("--bot-id", str(bot_id)))
-    if notify:
-        arguments.append("--notify")
     if sys.platform == "linux":
         return _start_linux_schedule(workflow, arguments)
     if sys.platform != "darwin":

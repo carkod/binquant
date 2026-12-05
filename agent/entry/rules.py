@@ -83,12 +83,18 @@ def market_trend_score_adjustment(
         else None
     )
     if btc_direction is not None:
-        btc_opposes = btc_direction != symbol_direction
+        expected_symbol_direction = (
+            -btc_direction
+            if high_beta and beta is not None and beta < 0
+            else btc_direction
+        )
+        btc_opposes = expected_symbol_direction != symbol_direction
         btc_penalty = 10 if high_beta else 5 if low_beta else 0
         if btc_opposes and btc_penalty:
             penalty += btc_penalty
         adjustments.append(
-            f"BTC {'opposes' if btc_opposes else 'supports'}"
+            f"BTC {'inverse-beta ' if high_beta and beta is not None and beta < 0 else ''}"
+            f"{'opposes' if btc_opposes else 'supports'}"
             + (
                 f" (-{btc_penalty} for opposition)"
                 if btc_penalty

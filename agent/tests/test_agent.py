@@ -1,7 +1,8 @@
+import asyncio
 from copy import deepcopy
 from dataclasses import replace
 import json
-from time import time
+from time import sleep, time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
@@ -18,8 +19,7 @@ from agent.exit.proposals import (
     exit_parameters,
 )
 from agent.exit import worker as exit_worker
-from agent.shared.config import load_config
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config
 from agent.shared.production import (
     ProductionApi,
     ProductionApiError,
@@ -36,16 +36,23 @@ def no_service_login():
 
 
 @pytest.fixture
-def config():
-    return WorkflowConfig(
-        api_base_url="https://api.production.example",
-        service_email="service@production.example",
-        service_password="private-service-password",
-        terminal_url="https://production.example",
-        telegram_token="private-telegram-token",
-        chat_id=123,
-        approver_id=123,
+def config(monkeypatch):
+    from agent.shared import config as config_module
+
+    monkeypatch.setattr(config_module, "dotenv_values", lambda _path: {})
+    monkeypatch.setattr(
+        config_module,
+        "environ",
+        {
+            "BINBOT_API_BASE": "https://api.production.example",
+            "BINBOT_TERMINAL_URL": "https://production.example",
+            "SERVICE_EMAIL": "service@production.example",
+            "SERVICE_PASSWORD": "private-service-password",
+            "TELEGRAM_AGENT_BOT_KEY": "private-telegram-token",
+            "TELEGRAM_USER_ID": "123",
+        },
     )
+    return Config()
 
 
 def test_auto_approval_expiry_is_loaded_as_timezone_aware_iso8601(monkeypatch):
@@ -65,7 +72,7 @@ def test_auto_approval_expiry_is_loaded_as_timezone_aware_iso8601(monkeypatch):
         },
     )
 
-    loaded = config_module.load_config()
+    loaded = config_module.Config()
 
     assert loaded.auto_approve_until is not None
     assert loaded.auto_approval_active(loaded.auto_approve_until - 1)
@@ -140,25 +147,29 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
     agent_dir = repository / "agent"
     agent_dir.mkdir(parents=True)
     (repository / ".env").write_text(
+        "BINBOT_API_BASE=https://api.binfile.example\n"
+        "BINBOT_TERMINAL_URL=https://dashboard.production.example\n"
         "TELEGRAM_AGENT_BOT_KEY=test-agent-token\n"
-        "TELEGRAM_BOT_KEY=test-signal-token\nTELEGRAM_USER_ID=123\n"
+        "TELEGRAM_USER_ID=123\n"
         "SERVICE_EMAIL=service@production.example\n"
-        "BACKEND_DOMAIN=http://localhost:8008\n"
+        "SERVICE_PASSWORD=base-password\n"
     )
     (repository / ".env.local").write_text(
         "BINBOT_API_BASE=https://api.production.example/\nSERVICE_PASSWORD=from-file\n"
     )
     monkeypatch.setattr(config_module, "REPOSITORY_DIR", repository)
-    monkeypatch.setattr(config_module, "AGENT_DIR", agent_dir)
+    (agent_dir / ".env").write_text("SERVICE_PASSWORD=wrong-agent-password\n")
     monkeypatch.setattr(config_module, "environ", {"SERVICE_PASSWORD": "shell-pass"})
-    loaded = load_config()
+    loaded = Config()
     assert loaded.api_base_url == "https://api.production.example"
     assert loaded.service_password == "shell-pass"
-    assert loaded.terminal_url == "https://production.example"
+    assert loaded.terminal_url == "https://dashboard.production.example"
     assert loaded.approver_id == 123
     assert loaded.telegram_token == "test-agent-token"
     assert "shell-pass" not in repr(loaded)
     assert "test-agent-token" not in repr(loaded)
+    monkeypatch.setattr(config_module, "environ", {})
+    assert Config().service_password == "from-file"
 
 
 @pytest.mark.parametrize("agent_token", [None, ""])
@@ -168,7 +179,7 @@ def test_configuration_requires_a_dedicated_agent_telegram_token(
     from agent.shared import config as config_module
 
     monkeypatch.setattr(config_module, "REPOSITORY_DIR", tmp_path)
-    monkeypatch.setattr(config_module, "AGENT_DIR", tmp_path / "agent")
+    monkeypatch.setattr(config_module, "dotenv_values", lambda _path: {})
     values = {
         "BINBOT_API_BASE": "https://api.production.example",
         "SERVICE_EMAIL": "service@production.example",
@@ -183,19 +194,13 @@ def test_configuration_requires_a_dedicated_agent_telegram_token(
     with pytest.raises(
         ValueError, match="Missing configuration: TELEGRAM_AGENT_BOT_KEY"
     ):
-        load_config()
+        Config()
 
 
-def test_dashboard_link_defaults_to_the_api_host_without_its_api_prefix():
-    from agent.shared.config import bot_dashboard_url, dashboard_url
-
+def test_config_builds_bot_dashboard_link_from_its_terminal_url(config):
     assert (
-        dashboard_url("https://api.terminal.binbot.in") == "https://terminal.binbot.in"
-    )
-    assert dashboard_url("http://localhost:8008") == "http://localhost:8008"
-    assert (
-        bot_dashboard_url("https://terminal.binbot.in/", "bot-123")
-        == "https://terminal.binbot.in/bots/futures/edit/bot-123"
+        config.bot_dashboard_url("bot-123")
+        == "https://production.example/bots/futures/edit/bot-123"
     )
 
 
@@ -381,7 +386,7 @@ def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
     config, bot, proposal
 ):
     original = deepcopy(bot)
-    saved = bot.model_copy(update=proposal.after.model_dump())
+    saved = bot.model_copy(update={**proposal.after.model_dump(), "name": "agent"})
     api = production(config, [bot, saved, saved])
     api.update_deal(
         bot_id=proposal.bot_id,
@@ -404,12 +409,13 @@ def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
     assert body["fiat_order_size"] == original.fiat_order_size
     assert body["futures_leverage"] == original.futures_leverage
     assert body["dynamic_position_sizing"] == original.dynamic_position_sizing
+    assert body["name"] == "agent"
     api.client.activate_bot.assert_called_once_with(str(bot.id))
     assert bot == original
 
 
 def test_rejected_update_deal_is_reported_as_a_failure(config, bot, proposal):
-    saved = bot.model_copy(update=proposal.after.model_dump())
+    saved = bot.model_copy(update={**proposal.after.model_dump(), "name": "agent"})
     api = production(config, [bot, saved, saved])
     api.client.activate_bot.return_value = BotResponse(
         message="Conditional entry closed", error=1
@@ -478,9 +484,13 @@ def test_bot_that_closes_between_save_and_activation_is_not_reactivated(
         {"orders": []},
     ],
 )
-def test_parameter_updates_require_an_open_terminal_futures_bot(bot, changes):
+def test_parameter_updates_require_an_open_managed_futures_bot(bot, changes):
     with pytest.raises(ValueError):
         validate_manual_bot(bot.model_copy(update=changes))
+
+
+def test_agent_created_bot_is_eligible_for_approved_exit_updates(bot):
+    validate_manual_bot(bot.model_copy(update={"name": "agent"}))
 
 
 @pytest.mark.parametrize(
@@ -678,7 +688,7 @@ async def test_temporary_auto_approval_updates_and_reports_without_buttons(
     api = Mock()
     api.get_bot.return_value = bot
     telegram = Mock(send_message=AsyncMock())
-    temporary_config = replace(config, auto_approve_until=now + 3600)
+    temporary_config = replace(config, auto_approve_until=now + 30)
     decision = ExitDecision(
         action="UPDATE",
         parameters=ExitParameters(
@@ -697,7 +707,54 @@ async def test_temporary_auto_approval_updates_and_reports_without_buttons(
 
     assert result["status"] == "auto-approved"
     api.update_deal.assert_called_once()
+    assert api.update_deal.call_args.kwargs["expires_at"] <= now + 30
     message = telegram.send_message.await_args.kwargs
     assert "AUTO-APPROVED" in message["text"]
     assert f"/bots/futures/edit/{bot.id}" in message["text"]
     assert message["reply_markup"] is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_auto_exit_waits_for_write_and_settles_claim(
+    tmp_path, config, bot, store, monkeypatch
+):
+    now = time()
+    monkeypatch.setattr(exit_worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(exit_worker, "time", lambda: now)
+    exit_worker.evidence_path(bot.id).write_text(
+        json.dumps(
+            {
+                "evidence": {"captured_at": now},
+                "parameters": exit_parameters(bot).model_dump(),
+            }
+        )
+    )
+    api = Mock()
+    api.get_bot.return_value = bot
+    api.update_deal.side_effect = lambda **_kwargs: sleep(0.05)
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(
+            stop_loss=bot.stop_loss,
+            trailing_profit=bot.trailing_profit,
+            trailing_deviation=1.5,
+        ),
+        methods=["structure"],
+        timeframes=["15m"],
+        reason="Tighten the trailing deviation.",
+    )
+    task = asyncio.create_task(
+        exit_worker.submit_decision(
+            replace(config, auto_approve_until=now + 30),
+            api,
+            store,
+            Mock(send_message=AsyncMock()),
+            bot.id,
+            decision,
+        )
+    )
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store.recent_status()[0]["status"] == "applied"

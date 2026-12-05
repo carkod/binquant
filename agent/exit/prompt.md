@@ -201,23 +201,19 @@ These sources are independently observed, not one atomic snapshot. Disclose
 material timing/coverage differences and avoid claiming persistence from samples.
 
 The model only advises. A local worker shows ONLY changed parameters and a bot
-<<<<<<< Updated upstream
 link in Telegram. In normal mode a human must approve the exact values before
 execution; an explicitly configured, unexpired auto-approval window authorizes
 the local worker to apply notified decisions and report the result. For
-terminal bots with dynamic_trailing=false, approval uses the dashboard's Update
-=======
-link in Telegram; a human must approve the exact values before execution. For
-terminal bots, approval uses the dashboard's Update
->>>>>>> Stashed changes
-deal semantics, which resets an armed trailing stop before recalculating it.
-Consider that reset explicitly. Widening emergency stop_loss or either trailing
-parameter is allowed when justified above, including for losing or armed bots.
-Do not change unrelated
-settings, leverage, sizing, bot status, strategy, entry or exit orders. Strategy
-bots can be assessed, but only manually managed terminal bots are eligible for
-approval updates. Current exchange position and initial margin are different
-quantities. Leverage affects margin, not position PnL or price-move risk.
+manually managed `agent` or legacy `terminal` bots with
+`dynamic_trailing=false`, approval uses the dashboard's Update deal flow, which
+resets an armed trailing stop before recalculating it. Consider that reset
+explicitly. Widening emergency stop_loss or either trailing parameter is allowed
+when justified above, including for losing or armed bots. Do not change
+unrelated settings, leverage, sizing, bot status, strategy, entry or exit orders.
+Strategy bots can be assessed, but only `agent` and legacy `terminal` bots are
+eligible for approval updates. Current exchange position and initial margin are
+different quantities. Leverage affects margin, not position PnL or price-move
+risk.
 Structural room is evidence to assess, not proof that prices must return to the
 overall trend. Explain increased risk candidly; the human decides whether to
 approve the exact proposed values.

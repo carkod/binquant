@@ -46,11 +46,9 @@ from agent.shared.config import (
     AGENT_DIR,
     APPROVAL_TIMEOUT_SECONDS,
     ENTRY_DATABASE_PATH,
-    bot_dashboard_url,
     configure_logging,
-    load_config,
+    Config,
 )
-from agent.shared.models import WorkflowConfig
 from agent.shared.production import ProductionApi, bot_status_value, validate_manual_bot
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
@@ -67,7 +65,7 @@ def listener_lock() -> Generator[None]:
         yield
 
 
-async def check_telegram(config: WorkflowConfig) -> None:
+async def check_telegram(config: Config) -> None:
     async with Bot(config.telegram_token) as bot:
         info = await bot.get_webhook_info()
         if info.url:
@@ -76,7 +74,7 @@ async def check_telegram(config: WorkflowConfig) -> None:
             )
 
 
-async def propose(config: WorkflowConfig, args: argparse.Namespace) -> None:
+async def propose(config: Config, args: argparse.Namespace) -> None:
     api = ProductionApi(config)
     bot = await asyncio.to_thread(api.get_bot, args.bot_id)
     validate_manual_bot(bot)
@@ -102,7 +100,7 @@ async def propose(config: WorkflowConfig, args: argparse.Namespace) -> None:
 class WorkflowRuntime:
     def __init__(
         self,
-        config: WorkflowConfig,
+        config: Config,
         api: ProductionApi,
         store: WorkflowStore,
         entry_store: WorkflowStore | None = None,
@@ -120,8 +118,7 @@ class WorkflowRuntime:
                 self.store,
                 self.api,
                 self.entry_store,
-                chat_id=self.config.chat_id,
-                terminal_url=self.config.terminal_url,
+                config=self.config,
             )
         )
 
@@ -139,7 +136,7 @@ class WorkflowRuntime:
         application.stop_running()
 
 
-def run_worker(config: WorkflowConfig) -> None:
+def run_worker(config: Config) -> None:
     api = ProductionApi(config)
     with listener_lock(), asyncio.Runner() as runner:
         runner.run(check_telegram(config))
@@ -182,7 +179,7 @@ def run_worker(config: WorkflowConfig) -> None:
         )
 
 
-async def run_prepare(config: WorkflowConfig, args: argparse.Namespace) -> None:
+async def run_prepare(config: Config, args: argparse.Namespace) -> None:
     api = ProductionApi(config)
     results = await prepare_assessments(
         api, WorkflowStore(), symbol=args.symbol, bot_id=args.bot_id
@@ -190,11 +187,11 @@ async def run_prepare(config: WorkflowConfig, args: argparse.Namespace) -> None:
     print(json.dumps(results, indent=2))
 
 
-async def run_decide(config: WorkflowConfig, args: argparse.Namespace) -> None:
+async def run_decide(config: Config, args: argparse.Namespace) -> None:
     decision = ExitDecision.model_validate_json(args.decision_file.read_text())
     api = ProductionApi(config)
     store = WorkflowStore()
-    if args.notify:
+    if api.telegram_delivery_enabled():
         async with Bot(config.telegram_token) as bot:
             result = await submit_decision(
                 config, api, store, bot, args.bot_id, decision
@@ -204,13 +201,13 @@ async def run_decide(config: WorkflowConfig, args: argparse.Namespace) -> None:
     print(json.dumps(result, indent=2))
 
 
-async def track_bot_status(config: WorkflowConfig, bot_id: UUID) -> None:
+async def track_bot_status(config: Config, bot_id: UUID) -> None:
     api = ProductionApi(config)
     bot = await asyncio.to_thread(api.get_bot, bot_id)
     store = WorkflowStore()
     current_status = bot_status_value(bot.status)
     added = store.watch_bot_status(bot.id, bot.pair, current_status, time())
-    link = bot_dashboard_url(config.terminal_url, bot.id)
+    link = config.bot_dashboard_url(bot.id)
     async with Bot(config.telegram_token) as telegram:
         await telegram.send_message(
             chat_id=config.chat_id,
@@ -243,7 +240,11 @@ def main() -> None:
     scope = watch.add_mutually_exclusive_group()
     scope.add_argument("--symbol", type=str.upper)
     scope.add_argument("--bot-id", type=UUID)
-    watch.add_argument("--notify", action="store_true")
+    watch.add_argument(
+        "--notify",
+        action="store_true",
+        help="Legacy compatibility; delivery follows Binbot autotrade settings",
+    )
     commands.add_parser(
         "unwatch", help="Stop recurring exit assessments; keep the approval listener"
     )
@@ -269,15 +270,17 @@ def main() -> None:
     prepare.add_argument("--symbol", type=str)
     prepare.add_argument("--bot-id", type=UUID)
     decide = commands.add_parser(
-        "decide", help="Record an agent decision; --notify sends a proposal"
+        "decide", help="Record an agent decision; delivery follows account settings"
     )
     decide.add_argument("--bot-id", type=UUID, required=True)
     decide.add_argument("--decision-file", type=Path, required=True)
     decide.add_argument(
-        "--notify", action="store_true", help="Send proposals to Telegram for approval"
+        "--notify",
+        action="store_true",
+        help="Legacy compatibility; delivery follows Binbot autotrade settings",
     )
     proposal_command = commands.add_parser(
-        "propose", help="Send a proposal for one active terminal bot"
+        "propose", help="Send a proposal for one active agent or terminal bot"
     )
     proposal_command.add_argument("--bot-id", type=UUID, required=True)
     for field in ExitParameters.model_fields:
@@ -286,9 +289,7 @@ def main() -> None:
     if args.command == "watch":
         print(
             json.dumps(
-                start_schedule(
-                    "exit", symbol=args.symbol, bot_id=args.bot_id, notify=args.notify
-                ),
+                start_schedule("exit", symbol=args.symbol, bot_id=args.bot_id),
                 indent=2,
             )
         )
@@ -313,7 +314,7 @@ def main() -> None:
         status["bot_status_watches"] = store.watched_bot_statuses() if store else []
         print(json.dumps(status, indent=2))
         return
-    config = load_config()
+    config = Config()
     configure_logging()
     if args.command == "propose":
         asyncio.run(propose(config, args))
@@ -330,9 +331,9 @@ def main() -> None:
         if service_status()["running"]:
             print(json.dumps(service_status(), indent=2))
             return
-        if config != load_config(include_environment=False):
+        if config != Config(include_environment=False):
             raise RuntimeError(
-                "Background jobs read env files. Put shell overrides in agent/.env or use 'listen'."
+                "Background jobs read binquant env files. Put shell overrides in .env or .env.local, or use 'listen'."
             )
         asyncio.run(check_telegram(config))
         print(json.dumps(start_service(), indent=2))

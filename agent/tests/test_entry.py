@@ -1,7 +1,9 @@
+import asyncio
 import json
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from time import sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -270,7 +272,8 @@ def test_leaderboard_adjustment_is_smaller_than_other_soft_gates():
         ("long", 1.2, "down", Position.short, -20),
         ("long", 1.2, "down", Position.long, -10),
         ("long", 1.2, "up", Position.long, 0),
-        ("long", -1.2, "down", Position.short, -20),
+        ("long", -1.2, "down", Position.short, -10),
+        ("long", -1.2, "up", Position.short, -20),
         ("long", 0.2, "down", Position.short, -15),
         ("long", 0.2, "up", Position.long, 0),
         ("long", 0.2, "down", Position.long, -5),
@@ -560,6 +563,20 @@ def test_one_hour_trend_includes_first_candle_wicks_and_reversals(
     assert any(penalty in reason for reason in quality["soft_penalties"])
 
 
+def test_one_hour_30m_path_uses_first_open_for_directional_return():
+    rows = [
+        [(STAMP - 3600) * 1000, 100, 100, 99.1, 99.1, 1],
+        [(STAMP - 1800) * 1000, 99.1, 99.9, 99.1, 99.9, 1],
+    ]
+    quality = trend_quality(
+        {"30": {"last_closed_at": STAMP, "recent_candles": rows}},
+        "long",
+        STAMP,
+    )
+    assert quality["directional_efficiency_1h"] < 0
+    assert quality["directional_efficiency_1h"] == pytest.approx(-0.1 / 1.7)
+
+
 @pytest.mark.parametrize("position", ["long", "short"])
 def test_one_hour_path_ignores_longer_96_bar_regimes(position):
     candles = trends(position)
@@ -710,6 +727,7 @@ def prepared(tmp_path, monkeypatch):
     evidence = {
         "symbol": SYMBOL,
         "captured_at": STAMP,
+        "score": 80,
         "source_times": dict.fromkeys(("contract", "book", "trades"), STAMP),
         "symbol_cvd": {"updated_at": (NOW - timedelta(seconds=20)).isoformat()},
         "liquidity": {"book": {"exchange_at": STAMP}, "tape": {"newest_at": STAMP}},
@@ -878,7 +896,9 @@ async def test_hold_records_reason_with_null_prices(config, prepared):
 async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
     config, prepared
 ):
-    api, store, _ = prepared
+    api, store, evidence = prepared
+    evidence["score"] = 19
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
     telegram = Mock(send_message=AsyncMock())
     low_score = decision().model_copy(update={"score": 19})
 
@@ -900,7 +920,7 @@ async def test_temporary_auto_approval_creates_bot_and_reports_status(
     api, store, evidence = prepared
     api.open_entry.return_value = SimpleNamespace(id=uuid4())
     monkeypatch.setattr(worker, "time", lambda: STAMP)
-    temporary_config = replace(config, auto_approve_until=STAMP + 3600)
+    temporary_config = replace(config, auto_approve_until=STAMP + 60)
     parameters = api.entry_parameters(
         SYMBOL,
         "long",
@@ -927,10 +947,49 @@ async def test_temporary_auto_approval_creates_bot_and_reports_status(
 
     assert status == "auto-approved"
     api.open_entry.assert_called_once()
+    assert api.open_entry.call_args.args[1] == STAMP + 60
     message = telegram.send_message.await_args.kwargs
     assert "AUTO-APPROVED · bot activated" in message["text"]
     assert message["reply_markup"] is None
     assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, prepared):
+    api, store, evidence = prepared
+    opened = SimpleNamespace(id=uuid4())
+
+    def slow_open(*_args):
+        sleep(0.05)
+        return opened
+
+    api.open_entry.side_effect = slow_open
+    proposal = EntryProposal(
+        symbol=SYMBOL,
+        parameters=api.entry_parameters(
+            SYMBOL, "long", 100, 95, trailing_profit=3.6, trailing_deviation=1.2
+        ),
+        score=80,
+        available_funds=100,
+        entry_price=100,
+        invalidation_price=95,
+        expires_at=STAMP + 120,
+    )
+    task = asyncio.create_task(
+        worker.auto_approve_entry(
+            replace(config, auto_approve_until=STAMP + 60),
+            api,
+            store,
+            Mock(send_message=AsyncMock()),
+            proposal,
+            evidence,
+        )
+    )
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store.recent_status()[0]["status"] == "applied"
 
 
 @pytest.mark.asyncio
@@ -963,7 +1022,9 @@ async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
 async def test_telegram_proposal_uses_score_selected_leverage(
     config, prepared, score, leverage
 ):
-    api, store, _ = prepared
+    api, store, evidence = prepared
+    evidence["score"] = score
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
     choice = decision().model_copy(update={"score": score})
 
@@ -971,6 +1032,23 @@ async def test_telegram_proposal_uses_score_selected_leverage(
 
     assert api.entry_parameters.call_args.kwargs["futures_leverage"] == leverage
     assert f"<b>{leverage}x</b>" in telegram.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_entry_rejects_score_that_differs_from_prepared_evidence(
+    config, prepared
+):
+    api, store, _ = prepared
+    with pytest.raises(ValueError, match="differs from prepared evidence"):
+        await worker.submit_entry(
+            config,
+            api,
+            store,
+            None,
+            SYMBOL,
+            decision().model_copy(update={"score": 81}),
+        )
+    api.entry_parameters.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1336,7 +1414,9 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         store,
         telegram,
         SYMBOL,
-        decision(invalidation=95 if position == Position.long else 105),
+        decision(invalidation=95 if position == Position.long else 105).model_copy(
+            update={"score": evidence["score"]}
+        ),
     )
     assert submitted["action"] == "ENTER"
     assert submitted["notified"] is True

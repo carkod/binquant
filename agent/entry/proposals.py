@@ -9,8 +9,7 @@ from pybinbot import BotBase, Position
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 
-from agent.shared.config import bot_dashboard_url
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config
 from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
 
@@ -107,7 +106,7 @@ def gate_description(evidence: dict) -> list[str]:
 
 async def send_entry_proposal(
     bot: Bot,
-    config: WorkflowConfig,
+    config: Config,
     store: WorkflowStore,
     proposal: EntryProposal,
     *,
@@ -153,7 +152,7 @@ async def send_entry_proposal(
 
 
 def entry_message_text(
-    config: WorkflowConfig,
+    config: Config,
     proposal: EntryProposal,
     *,
     status_line: str | None = None,
@@ -161,7 +160,7 @@ def entry_message_text(
 ) -> str:
     p = proposal.parameters
     link = (
-        bot_dashboard_url(config.terminal_url, bot_id)
+        config.bot_dashboard_url(bot_id)
         if bot_id is not None
         else f"{config.terminal_url}/bots/futures/new/{proposal.symbol}"
     )
@@ -204,7 +203,7 @@ def entry_message_text(
 
 async def send_auto_entry_notice(
     bot: Bot,
-    config: WorkflowConfig,
+    config: Config,
     proposal: EntryProposal,
     *,
     status_line: str,

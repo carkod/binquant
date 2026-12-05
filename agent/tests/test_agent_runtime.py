@@ -17,7 +17,7 @@ from agent.exit.main import WorkflowRuntime
 from agent.exit.proposals import ExitDecision, ExitParameters
 from agent.exit.worker import decision_proposal, prepare_assessments, submit_decision
 from agent.shared import context as market_context
-from agent.shared.config import AGENT_DIR, load_config
+from agent.shared.config import AGENT_DIR, Config
 from agent.shared.context import (
     build_market_context,
     candle_context,
@@ -793,7 +793,7 @@ def test_production_api_uses_binquant_service_login_not_backend_domain(
             "TELEGRAM_USER_ID": "42",
         },
     )
-    loaded = load_config()
+    loaded = Config()
     api = ProductionApi(loaded)
     assert api.client.bb_bot_url == "https://api.terminal.example.test/bot"
     assert loaded.terminal_url == "https://terminal.example.test"

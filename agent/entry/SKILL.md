@@ -17,9 +17,10 @@ proposal.
 
 A normal invocation starts an immediate background assessment and repeats every
 15 minutes until explicitly stopped. Run `uv run python -m agent.entry.main watch`,
-preserving an optional `--symbol SYMBOL`. Add `--notify` only when Telegram
-delivery is requested; otherwise decisions and dashboard links are saved locally.
-With delivery enabled, ensure the existing Telegram listener is running so its
+preserving an optional `--symbol SYMBOL`. Telegram delivery follows Binbot's
+`autotrade_settings.telegram_signals`: an explicit `false` disables it; any
+other value enables it. With delivery enabled, ensure the existing Telegram
+listener is running so its
 entry callbacks can handle Approve/Deny. Do not start a second poller.
 Use `uv run python -m agent.entry.main status` to inspect scheduling and the
 latest result. Wait for the first result and summarize its actual outcome;
@@ -64,8 +65,8 @@ steps; the background worker uses the same preparation and decision functions.
    delivery and omit expired entries rather than sending stale prices. The
    background worker applies this ordering within each assessment cycle.
    Run `uv run python -m agent.entry.main decide --symbol SYMBOL
-   --decision-file PATH`. Add `--notify` only when the user requests Telegram
-   delivery. Decide within three minutes of preparation and before the evidence's
+   --decision-file PATH`. Telegram delivery follows the same account setting.
+   Decide within three minutes of preparation and before the evidence's
    `eligible_until` timestamp; stale evidence needs
    a fresh `prepare`. Summarize the side, prices, rationale, unavailable context
    and returned dashboard link. Telegram approval creates and activates the bot;
@@ -127,7 +128,7 @@ dashboard link and exactly two styled Approve/Deny buttons. These local rules do
 
 Common API, market context, `WorkflowStore`, configuration and Telegram sending
 live in `agent/shared/`; entry selection policy stays in `entry/rules.py`.
-Load the existing `.env`, `.env.local` and `agent/.env` through
+Load the existing binquant root `.env` and optional `.env.local` through
 `agent/shared/config.py`; use the published pybinbot dependency and production
 `/charts/futures-market` endpoint. Binbot candles are primary. If a symbol's 1m,
 3m, 5m, 15m, 30m or 1h candles are missing, stale or incomplete, `prepare` fills
@@ -139,8 +140,9 @@ supplies candles only: mover rankings, breadth, positions, order book, tape and
 other evidence still come from Binbot. Other missing inputs remain unknown and
 must not be treated as zero or fabricated. The [human usage guide]
 (../README.md) lists the skill commands; never expose credentials. `prepare`
-and ordinary `decide` write local entry state only. `--notify` sends a
-compact proposal with a linked symbol, direction, score, entry, invalidation,
+writes local entry state only. `decide` sends a compact proposal when
+`autotrade_settings.telegram_signals` is not explicitly `false`, with a linked
+symbol, direction, score, entry, invalidation,
 USDT margin, leverage, stop/trailing parameters and an explicit Open dashboard
 link. Include each mandatory gate, confirmation vote, liquidity assessment and
 optional score deduction as brief bullet points; omit prose rationale from
@@ -149,7 +151,7 @@ funds through `BinbotApi.get_available_fiat` and show `available funds: … USDT
 above the Score line. Compare it with the proposal's required margin
 (`fiat_order_size`); send no Approve/Deny buttons when required margin is greater
 than available funds or the funds read is unavailable. The approval flow checks
-available funds again before creating the bot. Approval callbacks live in
+available funds again before creating an `agent` bot. Approval callbacks live in
 `exit/approvals.py` and use the existing listener, with no separate entry poller. Parameters reuse Binbot
 autotrade size through published pybinbot models. Scores below 20 are blocked
 without a Telegram message. Map eligible scores to leverage: 20–40 → 1x,

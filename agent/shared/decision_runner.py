@@ -20,17 +20,28 @@ from agent.shared.config import (
     AGENT_DIR,
     DATABASE_PATH,
     ENTRY_DATABASE_PATH,
-    load_config,
+    Config,
 )
 from agent.shared.production import ProductionApi
 from agent.shared.store import WorkflowStore
-from agent.shared.models import WorkflowConfig
 
 Workflow = Literal["entry", "exit"]
 
 
+def _prepared_entry_score(row: dict) -> int:
+    """Return the persisted assessment score; model output is not authoritative."""
+    try:
+        evidence = json.loads(Path(row["evidence_file"]).read_text())["evidence"]
+        score = evidence["score"]
+        if evidence["symbol"] != row["symbol"] or type(score) is not int:
+            return -1
+        return score
+    except OSError, KeyError, TypeError, json.JSONDecodeError:
+        return -1
+
+
 async def submit_ranked_entries(
-    config: WorkflowConfig,
+    config: Config,
     api: ProductionApi,
     store: WorkflowStore,
     telegram_bot: Bot | None,
@@ -39,7 +50,7 @@ async def submit_ranked_entries(
     """Publish the cycle's decisions by final score; recheck validity at delivery."""
     results = []
     for row, decision in sorted(
-        assessments, key=lambda item: item[1].score, reverse=True
+        assessments, key=lambda item: _prepared_entry_score(item[0]), reverse=True
     ):
         path = Path(row["evidence_file"])
         try:
@@ -161,8 +172,11 @@ async def assess_once(
     bot_id: UUID | None = None,
     notify: bool = False,
 ) -> list[dict]:
-    config = load_config()
+    config = Config()
     api = ProductionApi(config)
+    # The account switch is authoritative for both scheduled and one-off cycles.
+    # A missing value defaults to enabled; only explicit False disables delivery.
+    notify = api.telegram_delivery_enabled()
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)
     if workflow == "entry":
         prepared = await prepare_entries(api, store, symbol=symbol)
