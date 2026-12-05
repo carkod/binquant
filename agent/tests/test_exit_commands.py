@@ -8,10 +8,11 @@ import pytest
 from pybinbot import BotResponse, MarketType, Status
 from requests import Timeout
 from telegram import Chat, Message, Update, User
+from telegram.error import NetworkError
 from telegram.ext import MessageHandler
 
 from agent.exit import main
-from agent.exit.approvals import ApprovalHandler
+from agent.exit.approvals import ApprovalHandler, poll_bot_status_watches
 from agent.exit.commands import PanicCloseHandler
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
@@ -40,14 +41,73 @@ def command(text="/panic-close XBTUSDTM", *, user_id=123, chat_id=123, message_i
 
 
 @pytest.mark.asyncio
+async def test_bot_status_watcher_notifies_pending_active_and_completed(
+    bot, store, config
+):
+    store.watch_bot_status(bot.id, bot.pair, Status.pending.value, 100)
+    api = Mock()
+    telegram = Mock(send_message=AsyncMock())
+    active = bot.model_copy(update={"status": Status.active})
+    completed = bot.model_copy(update={"status": Status.completed})
+
+    api.get_bot.side_effect = [active, completed]
+    await poll_bot_status_watches(telegram, store, api, config)
+    await poll_bot_status_watches(telegram, store, api, config)
+
+    messages = [call.kwargs for call in telegram.send_message.await_args_list]
+    assert messages == [
+        {
+            "chat_id": 123,
+            "text": (
+                '<a href="https://production.example/bots/futures/edit/'
+                f'{bot.id}">{bot.pair}</a> status: pending → active'
+            ),
+            "parse_mode": "HTML",
+        },
+        {
+            "chat_id": 123,
+            "text": (
+                '<a href="https://production.example/bots/futures/edit/'
+                f'{bot.id}">{bot.pair}</a> status: active → completed'
+            ),
+            "parse_mode": "HTML",
+        },
+    ]
+    assert all("Bot ID" not in message["text"] for message in messages)
+    assert store.watched_bot_statuses() == [
+        {"bot_id": str(bot.id), "symbol": bot.pair, "status": "completed"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bot_status_notification_retries_after_telegram_failure(
+    bot, store, config
+):
+    store.watch_bot_status(bot.id, bot.pair, Status.pending.value, 100)
+    api = Mock()
+    api.get_bot.return_value = bot.model_copy(update={"status": Status.active})
+    telegram = Mock(send_message=AsyncMock(side_effect=[NetworkError("offline"), None]))
+
+    await poll_bot_status_watches(telegram, store, api, config)
+    assert len(store.pending_bot_status_events()) == 1
+    await poll_bot_status_watches(telegram, store, api, config)
+
+    assert telegram.send_message.await_count == 2
+    assert store.pending_bot_status_events() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "text", ["/panic-close xbtusdtm", "/panic_close@ExitBot XBTUSDTM"]
 )
-async def test_panic_command_closes_only_the_newest_active_terminal_bot(
+async def test_panic_command_closes_newest_agent_or_legacy_terminal_bot(
     config, bot, store, text
 ):
     old = bot.model_copy(update={"id": uuid4(), "created_at": 10})
     newest = bot.model_copy(update={"created_at": 20})
+    newest_agent = bot.model_copy(
+        update={"id": uuid4(), "created_at": 30, "name": "agent"}
+    )
     completed = bot.model_copy(
         update={"id": uuid4(), "created_at": 40, "status": Status.completed}
     )
@@ -61,6 +121,7 @@ async def test_panic_command_closes_only_the_newest_active_terminal_bot(
     api.active_futures_bots.return_value = [
         completed,
         strategy,
+        newest_agent,
         newest,
         other_symbol,
         old,
@@ -71,11 +132,14 @@ async def test_panic_command_closes_only_the_newest_active_terminal_bot(
         update, Mock(bot=Mock(username="ExitBot"))
     )
 
-    api.panic_close.assert_called_once_with(newest.id, newest.pair)
-    assert str(newest.id) in update.message.reply_text.await_args.args[0]
-    assert "confirmed" in update.message.reply_text.await_args.args[0]
+    api.panic_close.assert_called_once_with(newest_agent.id, newest_agent.pair)
+    reply = update.message.reply_text.await_args
+    assert f"/bots/futures/edit/{newest_agent.id}" in reply.args[0]
+    assert "Bot ID" not in reply.args[0]
+    assert "confirmed" in reply.args[0]
+    assert reply.kwargs["parse_mode"] == "HTML"
     record = store.recent_panic_commands()[0]
-    assert record["bot_id"] == str(newest.id)
+    assert record["bot_id"] == str(newest_agent.id)
     assert record["status"] == "completed"
     assert api.log.call_count == 2
 
@@ -147,7 +211,7 @@ async def test_no_active_bot_is_reported_without_a_close(config, store):
     update = command()
     await PanicCloseHandler(config, store, api).handle(update, Mock())
     api.panic_close.assert_not_called()
-    assert "No active terminal" in update.message.reply_text.await_args.args[0]
+    assert "No active agent or terminal" in update.message.reply_text.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -235,13 +299,16 @@ async def test_interrupted_close_remains_blocked_after_restart(config, bot, stor
 
 
 @pytest.mark.parametrize("status", [Status.completed, Status.closed, Status.inactive])
+@pytest.mark.parametrize("name", ["terminal", "agent"])
 def test_panic_close_posts_the_dashboard_deactivation_and_verifies_zero_position(
-    config, bot, status
+    config, bot, status, name
 ):
     api = ProductionApi(config)
     api.client = Mock()
     closed = bot.model_copy(deep=True, update={"status": status})
     closed.deal.current_position_qty = 0
+    bot = bot.model_copy(update={"name": name})
+    closed = closed.model_copy(update={"name": name})
     api.client.get_bot.side_effect = [bot, closed]
     api.client.deactivate_bot.return_value = BotResponse(message="Deactivated", error=0)
     assert api.panic_close(bot.id, bot.pair) == closed
@@ -296,7 +363,7 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
     monkeypatch.setattr(main, "listener_lock", nullcontext)
     monkeypatch.setattr(main, "check_telegram", Mock())
     monkeypatch.setattr(main, "ProductionApi", Mock())
-    monkeypatch.setattr(main, "WorkflowStore", lambda: store)
+    monkeypatch.setattr(main, "WorkflowStore", lambda *_args: store)
     monkeypatch.setattr(main.asyncio, "Runner", MagicMock())
     application = Mock()
     builder = Mock()
@@ -305,6 +372,13 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
     builder.build.return_value = application
     monkeypatch.setattr(main, "ApplicationBuilder", Mock(return_value=builder))
     main.run_worker(config)
+    patterns = [
+        getattr(call.args[0].pattern, "pattern", None)
+        for call in application.add_handler.call_args_list
+        if isinstance(call.args[0], main.CallbackQueryHandler)
+    ]
+    assert main.CALLBACK_PATTERN in patterns
+    assert main.ENTRY_CALLBACK_PATTERN in patterns
     application.run_polling.assert_called_once_with(
         allowed_updates=["callback_query", "message"],
         close_loop=False,

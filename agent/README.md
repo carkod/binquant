@@ -4,7 +4,7 @@
 flowchart TD
     Entry["entry/main.py — recommendations"] --> Config["shared/config.py"]
     Exit["exit/main.py — exits and listener"] --> Config
-    Config --> Environment[".env files and process environment"]
+    Config --> Environment["binquant .env, optional .env.local and process environment"]
     Entry --> Shared["shared/production.py and shared/context.py"]
     Exit --> Shared
     Shared --> API["Binbot production API"]
@@ -15,11 +15,12 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Telegram -->|approvals| Approvals["exit/approvals.py"]
+    Telegram -->|entry and exit callbacks| Approvals["exit/approvals.py"]
+    Approvals -->|approved or timed auto-approved entry| Shared
     Approvals --> Exit
     Telegram -->|panic-close command| Commands["exit/commands.py"]
     Commands -->|deactivate bot| Shared
-    Exit -->|approved Update deal| Shared
+    Exit -->|approved or timed auto-approved Update deal| Shared
 ```
 
 Read [entry/SKILL.md](entry/SKILL.md) for `/entry-strategies` and
@@ -33,7 +34,7 @@ Ask your coding agent to run either skill:
 
 | Command | What it does |
 | --- | --- |
-| `/entry-strategies` | Finds potential long or short entries from fresh market evidence and provides dashboard links for manual bot creation. |
+| `/entry-strategies` | Finds potential long or short entries from fresh market evidence and sends compact Telegram proposals; Approve creates the proposed bot, Deny dismisses it. |
 | `/exit-params` | Assesses active futures bots and sends proposed exit-parameter changes to Telegram for your approval. |
 
 `/entry-strategies` can be narrowed to a symbol, for example
@@ -42,10 +43,10 @@ symbol or bot UUID in the request does not narrow it. To restrict it, say so
 explicitly, for example "only FOLKSUSDTM".
 
 Ask the agent to start, stop, or check the exit Telegram listener. While it is
-running, approve or deny parameter proposals in Telegram, or send
+running, approve or deny entry and parameter proposals in Telegram, or send
 `/panic-close FOLKSUSDTM` (`/panic_close FOLKSUSDTM` also works) to immediately
-deactivate the newest active terminal bot for that symbol. Only the configured
-approver can authorize these actions.
+deactivate the newest active `agent` or legacy `terminal` bot for that symbol.
+Only the configured approver can authorize these actions.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
@@ -53,11 +54,15 @@ filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop bo
 skills" to stop the corresponding schedules. The Telegram approval listener
 remains separate so existing proposals can still be approved or denied.
 
-Scheduled assessments require macOS, the installed Codex CLI logged in with
-`codex login`, and this computer awake and online. They use the existing prompt,
-schema, production client and decision validation. Overlapping runs are skipped;
-expired evidence and failures wait for the next fresh assessment. Telegram
-delivery remains opt-in; local results include the decisions and reasons.
+Scheduled assessments use macOS launchd or a Linux systemd user timer, the
+installed Codex CLI logged in with `codex login`, and this computer awake and
+online. Linux timers can continue after logout when user lingering is enabled,
+and catch up one missed run after the host resumes. They cannot assess while
+the host is asleep. Both schedulers use the existing prompt, schema, production
+client and decision validation. Overlapping runs are skipped; expired evidence
+and failures wait for the next fresh assessment. Telegram signal delivery follows
+Binbot's `autotrade_settings.telegram_signals`: only explicit `false` disables
+delivery; other values enable it. Local results include the decisions and reasons.
 
 | Operation | Entry | Exit |
 | --- | --- | --- |
@@ -67,15 +72,33 @@ delivery remains opt-in; local results include the decisions and reasons.
 
 Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`,
 to restrict the scope; exit `watch` assesses all active bots without them.
-Use `--notify` for Telegram delivery; exit proposals still need approval through
-the listener (`agent.exit.main start`). Logs, launchd files and latest results
+The legacy `--notify` option is accepted but does not override the account setting.
+When Telegram delivery is enabled, both entry and exit proposals need approval
+through the single listener (`agent.exit.main listen` supervised on Linux). Entry
+messages contain a linked symbol, direction, score, prices, margin, leverage and
+protection parameters, an explicit dashboard link and brief gate-analysis bullets,
+with available USDT funds above the score and Approve/Deny buttons when required
+margin fits available funds. Trailing is always on for new entry bots,
+and its activation/deviation percentages come from the skill decision, not global
+autotrade defaults. Scores below 20 are held without a Telegram message. Eligible
+leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
+61–80 gives 3x and 81–100 gives 5x. Approve creates then
+activates an `agent` futures bot using the displayed size and settings. Deny does
+nothing to production. Entry approval expires with its original evidence; stale
+buttons cannot open a bot. Detailed rationale remains in local history. Logs, launchd files and latest results
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
 Entry assessments inspect both Rising longs and Falling shorts. Market breadth
 sets priority and risk context; 24h leaderboard membership supports leadership
-instead of excluding a symbol. The local tool confirms volatility-scaled 15m
-swings and a stable three-hour trend. These recommendation rules are separate
+instead of excluding a symbol. Ranks 4–10 get a small early-opportunity score
+bonus, ranks 1–3 are neutral, and missing top-ten membership gets a smaller
+penalty. BTC and market breadth are scored independently: strong beta gives a
+10-point BTC-conflict penalty, low beta gives 5 points, and breadth conflict
+costs 10 regardless of beta. Low beta weakens BTC's information; it does not
+reverse BTC direction. Missing beta does not suppress a breadth penalty.
+Entry requires completed-candle directional momentum and two agreeing observations
+from book pressure, recent tape and symbol CVD. Other factors affect its score. These recommendation rules are separate
 from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling
 membership is available only for locally observed snapshots; candles cannot
 establish an exact historical rank or list-entry time.

@@ -2,8 +2,8 @@
 
 import asyncio
 import json
+import logging
 import re
-from html import escape
 from math import isfinite
 from time import time
 
@@ -11,31 +11,161 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_
     GetPositionDetailsResp,
 )
 from pybinbot import MarketObservation, Position
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import TelegramError
+from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
+from agent.entry.proposals import (
+    EntryProposal,
+    gate_description,
+    send_auto_entry_notice,
+    send_entry_proposal,
+)
 from agent.entry.rules import (
+    MIN_ENTRY_SCORE,
     entry_breadth,
+    entry_confirmation,
     entry_eligibility_deadline,
+    entry_leverage_for_score,
     entry_structure,
-    momentum_matches_any_timeframe,
+    flow_liquidity_quality,
+    market_trend_score_adjustment,
     ranked_candidates,
     trend_quality,
     validate_ranking,
 )
-from agent.shared.config import ENTRY_RUNTIME_DIR as RUNTIME_DIR
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
-from agent.shared.telegram_notifications import send_html_message
+
+logger = logging.getLogger(__name__)
 
 
 def evidence_path(symbol: str):
     if not re.fullmatch(r"[A-Z0-9]+USDTM", symbol):
         raise ValueError("A KuCoin USDT futures symbol is required")
     return RUNTIME_DIR / f"evidence-{symbol}.json"
+
+
+async def auto_approve_entry(
+    config: Config,
+    api: ProductionApi,
+    store: WorkflowStore,
+    telegram_bot: Bot,
+    proposal: EntryProposal,
+    evidence: dict,
+) -> str:
+    auto_deadline = config.auto_approve_until
+    now = time()
+    if auto_deadline is None or now >= auto_deadline:
+        await send_auto_entry_notice(
+            telegram_bot,
+            config,
+            proposal,
+            status_line="⚠️ AUTO-APPROVAL SKIPPED · approval window has expired",
+        )
+        return "auto-approval-skipped"
+    proposal = proposal.model_copy(
+        update={"expires_at": min(proposal.expires_at, auto_deadline)}
+    )
+    payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
+    store.create(payload, config.chat_id)
+    if not store.begin_auto_approval(
+        proposal.id,
+        chat_id=config.chat_id,
+        user_id=config.approver_id,
+        now=time(),
+    ):
+        store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
+        await send_auto_entry_notice(
+            telegram_bot,
+            config,
+            proposal,
+            status_line="⚠️ AUTO-APPROVAL SKIPPED · proposal could not be claimed safely",
+        )
+        return "auto-approval-skipped"
+    created_ids = []
+
+    def remember_created(bot_id):
+        store.pin_created_entry(proposal.id, bot_id)
+        created_ids.append(str(bot_id))
+
+    write_task = asyncio.create_task(
+        asyncio.to_thread(
+            api.open_entry,
+            proposal.parameters,
+            proposal.expires_at,
+            remember_created,
+        )
+    )
+    try:
+        opened = await asyncio.shield(write_task)
+    except asyncio.CancelledError:
+        try:
+            opened = await asyncio.shield(write_task)
+        except Exception as error:
+            store.finish(proposal.id, applied=False, error=type(error).__name__)
+        else:
+            store.finish(proposal.id, applied=True)
+        raise
+    except Exception as error:
+        store.finish(proposal.id, applied=False, error=type(error).__name__)
+        store.record_assessment(
+            proposal.symbol,
+            evidence,
+            {
+                "action": "AUTO_APPROVAL_FAILED",
+                "proposal_id": proposal.id,
+                "created_bot_id": created_ids[0] if created_ids else None,
+                "error": type(error).__name__,
+            },
+        )
+        try:
+            await send_auto_entry_notice(
+                telegram_bot,
+                config,
+                proposal,
+                status_line=(
+                    "⚠️ AUTO-APPROVAL FAILED · inspect before retrying "
+                    f"({type(error).__name__})"
+                ),
+                bot_id=created_ids[0] if created_ids else None,
+            )
+        except Exception as delivery_error:
+            logger.warning(
+                "Auto-approval failure notice delivery failed (%s)",
+                type(delivery_error).__name__,
+            )
+        return "auto-approval-failed"
+    store.finish(proposal.id, applied=True)
+    store.record_assessment(
+        proposal.symbol,
+        evidence,
+        {
+            "action": "AUTO_APPROVED",
+            "proposal_id": proposal.id,
+            "created_bot_id": str(opened.id),
+        },
+    )
+    await asyncio.to_thread(
+        api.log,
+        opened.id,
+        f"Entry proposal {proposal.id} auto-approved until "
+        f"{config.auto_approve_until}; bot activated",
+    )
+    try:
+        await send_auto_entry_notice(
+            telegram_bot,
+            config,
+            proposal,
+            status_line="✅ AUTO-APPROVED · bot activated",
+            bot_id=str(opened.id),
+        )
+    except Exception as error:
+        logger.warning(
+            "Auto-approved entry message delivery failed (%s)", type(error).__name__
+        )
+    return "auto-approved"
 
 
 async def prepare_entries(
@@ -89,7 +219,7 @@ async def prepare_entries(
                 market = await asyncio.to_thread(api.market_snapshot, pair)
                 fallback_intervals = {
                     minutes
-                    for minutes in (5, 15, 60, 1440)
+                    for minutes in (1, 3, 5, 15, 30, 60)
                     if not has_recent_candles(market, minutes, time())
                 }
                 candle_fallbacks = {}
@@ -163,16 +293,44 @@ async def prepare_entries(
                         evidence["candles"], candidate["position"], time()
                     )
                     evidence["trend_quality"] = quality
-                    soft_gates.extend(quality["blockers"])
-                    score -= 10 * len(quality["blockers"])
-                    if not momentum_matches_any_timeframe(
-                        evidence["candles"], candidate["position"]
-                    ):
-                        soft_gates.append(
-                            "No available timeframe aligns with entry momentum"
+                    soft_gates.extend(quality["soft_penalties"])
+                    score -= 10 * len(quality["soft_penalties"])
+                    flow_quality = flow_liquidity_quality(
+                        evidence, candidate["position"]
+                    )
+                    evidence["flow_liquidity_quality"] = flow_quality
+                    soft_gates.extend(flow_quality["soft_penalties"])
+                    score -= (
+                        flow_quality["flow_penalty_points"]
+                        + flow_quality["liquidity_penalty_points"]
+                    )
+                    confirmation = entry_confirmation(evidence, candidate["position"])
+                    evidence["entry_confirmation"] = confirmation
+                    if not confirmation["trend_aligned"]:
+                        blockers.append(
+                            "No completed-candle timeframe aligns with entry trend"
                         )
-                        score -= 15
-                    score = max(0, score)
+                    if confirmation["agreeing"] < confirmation["required"]:
+                        blockers.append(
+                            "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
+                        )
+                    if not blockers:
+                        market_adjustment, market_context = (
+                            market_trend_score_adjustment(
+                                candidate["position"],
+                                evidence.get("btc_risk", {}),
+                                breadth,
+                            )
+                        )
+                        evidence["market_trend_adjustment"] = market_adjustment
+                        evidence["market_trend_context"] = market_context
+                        score += market_adjustment
+                        score += candidate["leader_score_adjustment"]
+                    score = min(100, max(0, score))
+                    if score < MIN_ENTRY_SCORE:
+                        blockers.append(
+                            f"Entry score below minimum recommendation score ({MIN_ENTRY_SCORE})"
+                        )
                     if not blockers:
                         evidence["eligible_until"] = entry_eligibility_deadline(
                             evidence
@@ -183,7 +341,7 @@ async def prepare_entries(
                             )
             evidence["blockers"] = blockers
             evidence["soft_gates"] = soft_gates
-            evidence["score"] = max(0, score)
+            evidence["score"] = min(100, max(0, score))
             if blockers:
                 store.record_assessment(
                     pair, evidence, {"action": "HOLD", "reason": blockers}
@@ -223,7 +381,7 @@ async def prepare_entries(
 
 
 async def submit_entry(
-    config: WorkflowConfig,
+    config: Config,
     api: ProductionApi,
     store: WorkflowStore,
     telegram_bot: Bot | None,
@@ -236,6 +394,37 @@ async def submit_entry(
     evidence = json.loads(path.read_text())["evidence"]
     candidate = evidence["candidate"]
     link = f"{config.terminal_url}/bots/futures/new/{symbol}"
+    prepared_score = evidence.get("score")
+    if (
+        type(prepared_score) is not int
+        or not 0 <= prepared_score <= 100
+        or decision.score != prepared_score
+    ):
+        raise ValueError("Entry decision score differs from prepared evidence")
+    if decision.action == "ENTER" and decision.score < MIN_ENTRY_SCORE:
+        decision = decision.model_copy(
+            update={
+                "action": "HOLD",
+                "entry_price": None,
+                "invalidation_price": None,
+                "trailing_profit": None,
+                "trailing_deviation": None,
+                "reason": (
+                    f"Score {decision.score} is below the minimum recommendation "
+                    f"score ({MIN_ENTRY_SCORE}); no Telegram proposal was sent."
+                ),
+            }
+        )
+        store.record_assessment(symbol, evidence, decision.model_dump(mode="json"))
+        path.unlink()
+        return {
+            "status": "held",
+            "action": "HOLD",
+            "symbol": symbol,
+            "position": candidate["position"],
+            "reason": decision.reason,
+            "notified": False,
+        }
     if decision.action == "ENTER":
         now = time()
         eligible_until = evidence.get("eligible_until")
@@ -252,7 +441,10 @@ async def submit_entry(
         ):
             raise ValueError("Entry evidence is blocked or stale; prepare again")
         assert (
-            decision.entry_price is not None and decision.invalidation_price is not None
+            decision.entry_price is not None
+            and decision.invalidation_price is not None
+            and decision.trailing_profit is not None
+            and decision.trailing_deviation is not None
         )
         direction = -1 if Position(candidate["position"]) == Position.short else 1
         if (decision.entry_price - decision.invalidation_price) * direction <= 0:
@@ -273,26 +465,54 @@ async def submit_entry(
     path.unlink()
     notified = False
     if telegram_bot is not None and decision.action == "ENTER":
-        message = (
-            f"<b>{escape(symbol)} — {candidate['position'].upper()} entry recommendation</b>\n"
-            f"Strategy: {candidate['strategy']} · {candidate['side']} #{candidate['rank']}\n"
-            f"Setup score: {decision.score}/100\n"
-            f"Entry: <b>{decision.entry_price}</b>\nInvalidation: <b>{decision.invalidation_price}</b>\n"
-            f"{escape(decision.reason)}\nManual creation through the dashboard."
+        assert (
+            decision.entry_price is not None
+            and decision.invalidation_price is not None
+            and decision.trailing_profit is not None
+            and decision.trailing_deviation is not None
+        )
+        parameters = await asyncio.to_thread(
+            api.entry_parameters,
+            symbol,
+            candidate["position"],
+            decision.entry_price,
+            decision.invalidation_price,
+            trailing_profit=decision.trailing_profit,
+            trailing_deviation=decision.trailing_deviation,
+            futures_leverage=entry_leverage_for_score(decision.score),
         )
         try:
-            await send_html_message(
-                telegram_bot,
-                chat_id=config.chat_id,
-                text=message,
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("Open dashboard", url=link)]]
-                ),
+            available_funds = await asyncio.to_thread(api.available_funds)
+        except ProductionApiError:
+            available_funds = None
+        proposal = EntryProposal(
+            symbol=symbol,
+            parameters=parameters,
+            score=decision.score,
+            available_funds=available_funds,
+            entry_price=decision.entry_price,
+            invalidation_price=decision.invalidation_price,
+            expires_at=evidence["eligible_until"],
+            gate_analysis=gate_description(evidence),
+        )
+        if config.auto_approval_active(time()) and proposal.has_sufficient_funds:
+            status = await auto_approve_entry(
+                config, api, store, telegram_bot, proposal, evidence
             )
-        except TelegramError as error:
-            raise RuntimeError(
-                f"Entry recorded; Telegram delivery failed or is uncertain ({type(error).__name__}). Inspect before sending again."
-            ) from None
+            if status != "auto-approved":
+                logger.warning(
+                    "Entry proposal auto-approval did not complete (%s)", status
+                )
+        elif config.auto_approval_active(time()):
+            await send_entry_proposal(
+                telegram_bot,
+                config,
+                store,
+                proposal,
+                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
+            )
+        else:
+            await send_entry_proposal(telegram_bot, config, store, proposal)
         notified = True
     return {
         "status": "recorded",

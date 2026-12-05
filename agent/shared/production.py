@@ -1,8 +1,9 @@
 """Production API reads, bot logs and approved Update deal writes for local skills."""
 
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from math import isfinite
 from time import time
 from uuid import UUID
 
@@ -12,16 +13,22 @@ from pybinbot import (
     BotModel,
     BotResponse,
     FuturesMarketSnapshot,
+    ExchangeId,
     KucoinFutures,
     KucoinKlineIntervals,
     MarketType,
+    Position,
+    QuoteAssets,
     Status,
 )
 from requests import HTTPError
 
-from agent.shared.models import WorkflowConfig
+from agent.shared.config import Config
 
 logger = logging.getLogger(__name__)
+
+ENTRY_BOT_NAME = "agent"
+MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
 
 
 class ProductionApiError(RuntimeError):
@@ -42,15 +49,16 @@ def production_errors(action: str) -> Generator[None]:
 
 
 def validate_manual_bot(bot: BotModel) -> None:
-    """Only manual terminal bots with an open position can take an approved update.
+    """Only manually managed bots with an open position can take an approved update.
 
     Activating a bot without a filled entry would open a new deal instead of
     updating protection, so the position checks stay alongside the name gate.
+    Agent-created bots and legacy terminal bots are managed by this workflow.
     """
     if bot.status != Status.active or bot.market_type != MarketType.FUTURES:
         raise ValueError("Only active futures bots can be updated")
-    if bot.name != "terminal":
-        raise ValueError("Only terminal bots can be updated")
+    if bot.name not in MANAGED_MANUAL_BOT_NAMES:
+        raise ValueError("Only agent or terminal bots can be updated")
     if bot.deal.opening_price <= 0 or not bot.orders:
         raise ValueError("The bot must have a filled position and existing orders")
 
@@ -61,8 +69,13 @@ def checked_write(response: BotResponse, action: str) -> None:
         raise ProductionApiError(f"Production rejected the {action}")
 
 
+def bot_status_value(status: Status | str) -> str:
+    """Persist a Pydantic str-enum's value, while accepting raw status strings."""
+    return str(getattr(status, "value", status))
+
+
 class ProductionApi:
-    def __init__(self, config: WorkflowConfig) -> None:
+    def __init__(self, config: Config) -> None:
         self.client = BinbotApi(
             base_url=config.api_base_url,
             service_email=config.service_email,
@@ -79,13 +92,7 @@ class ProductionApi:
     def market_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
         """Read missing native futures candle intervals from KuCoin's public API."""
         result = {}
-        for interval in (
-            KucoinKlineIntervals.THREE_MINUTES,
-            KucoinKlineIntervals.FIVE_MINUTES,
-            KucoinKlineIntervals.FIFTEEN_MINUTES,
-            KucoinKlineIntervals.ONE_HOUR,
-            KucoinKlineIntervals.ONE_DAY,
-        ):
+        for interval in KucoinKlineIntervals:
             minutes = interval.to_minutes()
             if minutes not in intervals:
                 continue
@@ -157,6 +164,150 @@ class ProductionApi:
             raise ProductionApiError("Production returned a different market symbol")
         return snapshot
 
+    def entry_parameters(
+        self,
+        symbol: str,
+        position: str,
+        entry: float,
+        invalidation: float,
+        *,
+        futures_leverage: int | None = None,
+        trailing_profit: float,
+        trailing_deviation: float,
+    ) -> BotBase:
+        """Reuse account sizing and leverage; protection comes from the skill."""
+        if not 0 < trailing_deviation < trailing_profit <= 100:
+            raise ValueError(
+                "Trailing deviation must be positive and below trailing profit"
+            )
+        with production_errors("entry settings read"):
+            settings = self.client.get_autotrade_settings()
+            metadata = self.client.get_single_symbol(symbol)
+        if settings.fiat != "USDT" or settings.exchange_id != "kucoin":
+            raise ValueError("Entry approvals require KuCoin USDT settings")
+        if futures_leverage is not None and not 1 <= futures_leverage <= 5:
+            raise ValueError("Entry leverage must be between 1x and 5x")
+        if settings.base_order_size <= 0 or entry <= 0:
+            raise ValueError("Entry margin and price must be positive")
+        direction = -1 if position == Position.short else 1
+        if (entry - invalidation) * direction <= 0:
+            raise ValueError("Entry invalidation is on the wrong side")
+        return BotBase(
+            pair=symbol,
+            name=ENTRY_BOT_NAME,
+            mode="manual",
+            market_type=MarketType.FUTURES,
+            position=Position(position),
+            fiat="USDT",
+            quote_asset=QuoteAssets.USDT,
+            fiat_order_size=settings.base_order_size,
+            futures_leverage=futures_leverage or metadata.futures_leverage,
+            stop_loss=abs(entry - invalidation) / entry * 100,
+            take_profit=trailing_profit,
+            trailing=True,
+            trailing_profit=trailing_profit,
+            trailing_deviation=trailing_deviation,
+            close_condition=settings.close_condition,
+            dynamic_trailing=True,
+            dynamic_position_sizing=False,
+        )
+
+    def available_funds(self) -> float:
+        """Read available KuCoin USDT through Binbot's authenticated account API."""
+        with production_errors("KuCoin USDT available funds read"):
+            available = self.client.get_available_fiat(
+                ExchangeId.KUCOIN.value, fiat="USDT"
+            )
+        if not isfinite(available) or available < 0:
+            raise ProductionApiError("Production returned invalid available funds")
+        return float(available)
+
+    def telegram_delivery_enabled(self) -> bool:
+        """Follow the account's Telegram signal switch; absent means enabled."""
+        with production_errors("autotrade settings read"):
+            settings = self.client.get_autotrade_settings()
+        return settings.telegram_signals is not False
+
+    def open_entry(
+        self, parameters: BotBase, expires_at: float, on_created: Callable[[UUID], None]
+    ) -> BotModel:
+        """Create then activate the exact approved payload once through BinbotApi."""
+        if (
+            parameters.name != ENTRY_BOT_NAME
+            or parameters.market_type != MarketType.FUTURES
+            or not parameters.pair.endswith("USDTM")
+        ):
+            raise ValueError("Only agent USDT futures entries can be approved")
+        if expires_at <= time():
+            raise ValueError("The entry proposal has expired")
+        if (
+            not parameters.trailing
+            or not 0 < parameters.trailing_deviation < parameters.trailing_profit
+        ):
+            raise ValueError(
+                "Approved entries require enabled trailing with valid protection parameters"
+            )
+        if parameters.fiat_order_size > self.available_funds():
+            raise ValueError("Available USDT funds are below the required entry margin")
+        with production_errors("entry exposure read"):
+            bots = self.client.get_bots(status=Status.all)
+            position = self.client.get_futures_position(parameters.pair)
+        if any(
+            b.pair == parameters.pair and b.status in {Status.active, Status.pending}
+            for b in bots
+        ):
+            raise ValueError("This symbol already has an active or pending bot")
+        if position.current_qty is None or position.current_qty != 0:
+            raise ValueError("A confirmed flat exchange position is required")
+        if expires_at <= time():
+            raise ValueError("The entry proposal has expired")
+        with production_errors("bot creation"):
+            response = self.client.create_bot(parameters.model_dump(mode="json"))
+        checked_write(response, "bot creation")
+        if (
+            not isinstance(response.data, BotModel)
+            or response.data.pair != parameters.pair
+        ):
+            raise ProductionApiError("Created bot identity could not be confirmed")
+        bot_id = response.data.id
+        on_created(bot_id)
+        for field in (
+            "pair",
+            "position",
+            "name",
+            "market_type",
+            "fiat_order_size",
+            "futures_leverage",
+            "stop_loss",
+            "trailing",
+            "trailing_profit",
+            "trailing_deviation",
+        ):
+            if getattr(response.data, field) != getattr(parameters, field):
+                raise ProductionApiError(
+                    "Created bot terms differ from approval; inactive bot retained for inspection"
+                )
+        if expires_at <= time():
+            raise ValueError(
+                "Entry expired after creation; inactive bot retained for inspection"
+            )
+        with production_errors("entry activation"):
+            response = self.client.activate_bot(str(bot_id))
+        checked_write(response, "entry activation")
+        opened = self.get_bot(bot_id)
+        if (
+            opened.pair != parameters.pair
+            or opened.position != parameters.position
+            or opened.status not in {Status.active, Status.pending}
+            or not opened.trailing
+            or opened.trailing_profit != parameters.trailing_profit
+            or opened.trailing_deviation != parameters.trailing_deviation
+        ):
+            raise ProductionApiError(
+                "Entry activation could not be confirmed; inspect the created bot"
+            )
+        return opened
+
     def log(self, bot_id: UUID, message: str) -> None:
         """Record an agent action in the bot's own logs; never block the action on it."""
         try:
@@ -167,16 +318,16 @@ class ProductionApi:
             )
 
     def panic_close(self, bot_id: UUID, symbol: str) -> BotModel:
-        """Deactivate this exact terminal bot once after a human Telegram command."""
+        """Deactivate this exact managed bot once after a human Telegram command."""
         bot = self.get_bot(bot_id)
         if (
             bot.pair != symbol
             or bot.status != Status.active
             or bot.market_type != MarketType.FUTURES
-            or bot.name != "terminal"
+            or bot.name not in MANAGED_MANUAL_BOT_NAMES
         ):
             raise ValueError(
-                "The selected bot is no longer an active terminal futures bot"
+                "The selected bot is no longer an active agent or terminal futures bot"
             )
         with production_errors("panic close"):
             response = self.client.deactivate_bot(str(bot_id), algorithmic_close=False)
@@ -218,6 +369,7 @@ class ProductionApi:
             raise ValueError("Bot parameters changed after this proposal was created")
         payload = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
         payload.update(changes)
+        payload["name"] = ENTRY_BOT_NAME
         with production_errors("bot edit"):
             response = self.client.edit_bot(str(bot.id), payload)
         checked_write(response, "bot edit")
@@ -226,14 +378,18 @@ class ProductionApi:
         # Terminal save and activation are separate HTTP operations.
         saved_bot = self.get_bot(bot.id)
         validate_manual_bot(saved_bot)
-        if any(getattr(saved_bot, key) != value for key, value in after.items()):
+        if saved_bot.name != ENTRY_BOT_NAME or any(
+            getattr(saved_bot, key) != value for key, value in after.items()
+        ):
             raise ValueError("Bot parameters changed while saving this update")
         with production_errors("Update deal"):
             response = self.client.activate_bot(str(bot.id))
         checked_write(response, "Update deal")
         updated_bot = self.get_bot(bot.id)
         validate_manual_bot(updated_bot)
-        if any(getattr(updated_bot, key) != value for key, value in after.items()):
+        if updated_bot.name != ENTRY_BOT_NAME or any(
+            getattr(updated_bot, key) != value for key, value in after.items()
+        ):
             raise ProductionApiError(
                 "The updated bot parameters could not be confirmed"
             )

@@ -21,14 +21,13 @@ def credential_files(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     binquant_env = tmp_path / "binquant.env"
     binquant_local = tmp_path / "binquant.env.local"
-    agent_env = tmp_path / "agent.env"
+    selected_env = tmp_path / "selected.env"
     monkeypatch.setattr(analyze, "BINQUANT_ENV_PATHS", (binquant_env, binquant_local))
-    monkeypatch.setattr(analyze, "DEFAULT_ENV_PATH", agent_env)
-    return binquant_env, binquant_local, agent_env
+    return binquant_env, binquant_local, selected_env
 
 
 def test_live_analysis_credentials_load_from_binquant_env_local(credential_files):
-    binquant_env, binquant_local, agent_env = credential_files
+    binquant_env, binquant_local, selected_env = credential_files
     binquant_env.write_text(
         "BINBOT_TERMINAL_API_BASE_URL=https://old.example.com\n"
         "BINBOT_TERMINAL_API_TOKEN=old-token\n"
@@ -37,22 +36,22 @@ def test_live_analysis_credentials_load_from_binquant_env_local(credential_files
         'BINBOT_TERMINAL_API_BASE_URL="https://live.example.com/"\n'
         "BINBOT_TERMINAL_API_TOKEN='live-token'\n"
     )
-    agent_env.write_text("BACKEND_DOMAIN=http://localhost:8008\n")
+    selected_env.write_text("BACKEND_DOMAIN=http://localhost:8008\n")
 
     assert analyze.load_credentials() == ("https://live.example.com", "live-token")
 
 
-def test_agent_env_overrides_repository_env(credential_files):
-    _, binquant_local, agent_env = credential_files
-    binquant_local.write_text(
-        "BINBOT_TERMINAL_API_BASE_URL=https://live.example.com\n"
-        "BINBOT_TERMINAL_API_TOKEN=live-token\n"
+def test_nested_agent_env_is_not_a_configuration_source(credential_files):
+    binquant_env, _, selected_env = credential_files
+    binquant_env.write_text(
+        "BINBOT_TERMINAL_API_BASE_URL=https://root.example.com\n"
+        "BINBOT_TERMINAL_API_TOKEN=root-token\n"
     )
-    agent_env.write_text(
+    selected_env.write_text(
         "BINBOT_API_BASE=https://binbot.example.com\nBINBOT_API_TOKEN=binbot-token\n"
     )
 
-    assert analyze.load_credentials() == ("https://binbot.example.com", "binbot-token")
+    assert analyze.load_credentials() == ("https://root.example.com", "root-token")
 
 
 @pytest.mark.parametrize(
@@ -65,8 +64,8 @@ def test_agent_env_overrides_repository_env(credential_files):
 def test_environment_credentials_override_file_aliases(
     credential_files, monkeypatch, base_key, token_key
 ):
-    _, _, agent_env = credential_files
-    agent_env.write_text(
+    _, _, selected_env = credential_files
+    selected_env.write_text(
         "BINBOT_API_BASE=https://file.example.com\nBINBOT_API_TOKEN=file-token\n"
     )
     monkeypatch.setenv(base_key, "https://override.example.com/")
@@ -76,16 +75,16 @@ def test_environment_credentials_override_file_aliases(
 
 
 def test_explicit_env_file_selects_only_that_file(credential_files, monkeypatch):
-    _, binquant_local, agent_env = credential_files
+    _, binquant_local, selected_env = credential_files
     binquant_local.write_text(
         "BINBOT_TERMINAL_API_BASE_URL=https://live.example.com\n"
         "BINBOT_TERMINAL_API_TOKEN=live-token\n"
     )
-    agent_env.write_text(
+    selected_env.write_text(
         "BINBOT_API_BASE=https://selected.example.com\nBINBOT_API_TOKEN=selected-token\n"
     )
-    monkeypatch.setenv("HOME", str(agent_env.parent))
-    monkeypatch.setenv("BINBOT_ENV_FILE", "~/agent.env")
+    monkeypatch.setenv("HOME", str(selected_env.parent))
+    monkeypatch.setenv("BINBOT_ENV_FILE", "~/selected.env")
 
     assert analyze.load_credentials() == (
         "https://selected.example.com",
@@ -96,13 +95,15 @@ def test_explicit_env_file_selects_only_that_file(credential_files, monkeypatch)
 def test_incomplete_explicit_env_file_requires_its_own_credentials(
     credential_files, monkeypatch
 ):
-    _, binquant_local, agent_env = credential_files
+    _, binquant_local, selected_env = credential_files
     binquant_local.write_text(
         "BINBOT_TERMINAL_API_BASE_URL=https://live.example.com\n"
         "BINBOT_TERMINAL_API_TOKEN=live-token\n"
     )
-    agent_env.write_text("BINBOT_TERMINAL_API_BASE_URL=https://selected.example.com\n")
-    monkeypatch.setenv("BINBOT_ENV_FILE", str(agent_env))
+    selected_env.write_text(
+        "BINBOT_TERMINAL_API_BASE_URL=https://selected.example.com\n"
+    )
+    monkeypatch.setenv("BINBOT_ENV_FILE", str(selected_env))
 
     with pytest.raises(SystemExit, match="Missing API credentials"):
         analyze.load_credentials()

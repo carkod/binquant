@@ -156,11 +156,26 @@ def candle_context(
         else None,
         "regime": regime_measures([row[4] for row in candles]),
         "structure": structure(candles, position),
-        "recent_candles": candles[-(40 if minutes <= 15 else 12) :],
+        "recent_candles": candles[-max(40, 60 // minutes + 1) :],
+        "short_momentum": short_momentum(candles, minutes),
         "volume_ratio_last_vs_20": candles[-1][5] / frame["volume"].tail(20).mean()
         if frame["volume"].tail(20).mean() > 0
         else None,
     }
+
+
+def short_momentum(candles: list, minutes: int) -> str | None:
+    """Return the direction across the latest complete one-hour native window."""
+    count = max(1, 60 // minutes)
+    rows = candles[-count:]
+    if len(rows) != count:
+        return None
+    interval_ms = minutes * 60_000
+    if any(right[0] - left[0] != interval_ms for left, right in pairwise(rows)):
+        return None
+    first = rows[0][1]
+    last = rows[-1][4]
+    return "UP" if last > first else "DOWN" if last < first else "NONE"
 
 
 def cvd_context(
@@ -325,7 +340,7 @@ async def build_market_context(
     if not -10 <= now - market.captured_at <= 180:
         blockers.append("Market snapshot is stale or future-dated")
     candles = {}
-    for minutes in (3, 5, 15, 60, 1440) if bot is not None else (5, 15, 60, 1440):
+    for minutes in (3, 5, 15, 60, 1440) if bot is not None else (1, 3, 5, 15, 30, 60):
         try:
             source = market.sources[f"candles_{minutes}"]
             if source.error or source.observed_at > now + 10:

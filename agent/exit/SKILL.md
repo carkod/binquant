@@ -34,9 +34,10 @@ A normal invocation runs immediately in the background and every 15 minutes
 until stopped. Run `uv run python -m agent.exit.main watch` with no
 `--symbol` or `--bot-id`, so every active bot is assessed, even when the request
 names one bot or symbol. Use a filter only when the user explicitly asks to
-restrict the scope to it. Add `--notify` only when Telegram
-proposals are requested; otherwise assessments are recorded locally. With
-`--notify`, also start the approval listener if it is not already running.
+restrict the scope to it. Telegram delivery follows Binbot's
+`autotrade_settings.telegram_signals`: an explicit `false` disables it; any
+other value enables it. When delivery is enabled, also start the approval
+listener if it is not already running.
 
 Inspect `uv run python -m agent.exit.main watch-status` for the schedule and its
 latest result. Wait for the first result and summarize the actual decision or
@@ -44,18 +45,34 @@ hold/error reason. Starting the schedule alone is not an assessment result.
 Repeated starts with identical options are idempotent; stop before changing
 scope or delivery. Exit and entry schedules are independent.
 
+## Track bot lifecycle status
+
+When the user requests status-change notifications, register the exact bot UUID
+with `uv run python -m agent.exit.main track-status --bot-id UUID`. This reads
+the current status as a baseline and confirms tracking in Telegram. The running
+exit listener polls tracked UUIDs every 15 seconds and sends a Telegram message
+for each observed transition, including `pending → active` and `active →
+completed`. Watches persist across listener and machine restarts in the exit
+SQLite database. Inspect them with `uv run python -m agent.exit.main status`;
+stop one with `uv run python -m agent.exit.main untrack-status --bot-id UUID`.
+Telegram status messages link the symbol to that bot's dashboard. The active-bot
+assessment schedule does not monitor pending bots, so use this watch for
+lifecycle changes.
+
 For "stop exit-params" or "stop running this skill", run
 `uv run python -m agent.exit.main unwatch`. This stops recurring assessments
 and any in-progress assessment, while leaving the approval listener available
 for existing proposals. An explicit request to stop the approval listener uses
 the existing `stop` command. A request to stop both skills stops both schedules.
 
-The macOS launchd job requires this computer awake and online and the Codex CLI
-logged in. It skips overlapping runs, declines expired evidence and records
-failures for inspection; the next interval starts with fresh production reads.
-Missed intervals during sleep are not replayed. State and logs live under
-`agent/runtime/schedules/`. Avoid a simultaneous manual preparation for this
-workflow while the background assessment is in progress.
+The local scheduler uses a macOS launchd job or a Linux systemd user timer and
+requires this computer awake and online and the Codex CLI logged in. On Linux,
+enable user lingering if the timer must continue after logout. It skips
+overlapping runs, declines expired evidence and records failures for inspection;
+the next interval starts with fresh production reads. A systemd timer catches up
+a missed interval after the host resumes, but cannot run while the host is asleep.
+State and logs live under `agent/runtime/schedules/`. Avoid a simultaneous manual
+preparation for this workflow while the background assessment is in progress.
 
 ## Telegram panic close
 
@@ -63,7 +80,7 @@ The configured approver can send `/panic-close FOLKSUSDTM` or
 `/panic_close FOLKSUSDTM` in the configured chat while the exit listener is running.
 This command directly authorizes deactivation; it does not need a parameter
 proposal or a second Approve callback. It chooses the newest active futures
-`terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
+`agent` or legacy `terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
 it before calling binbot's existing `/bot/deactivate/{uuid}` panic-close flow.
 It does not fall back to an older bot if that selected bot closes meanwhile.
 Other strategies remain outside this command's scope.
@@ -101,18 +118,29 @@ this skill or chat is not authorization to close a live bot.
    [response.schema.json](response.schema.json) to your
    scratchpad. A HOLD must repeat the current parameters exactly.
 4. `uv run python -m agent.exit.main decide --bot-id UUID --decision-file PATH`.
-   Add `--notify` only when the user wants a Telegram proposal; it must be
+   Telegram delivery follows `autotrade_settings.telegram_signals`; it must be
    within three minutes of `prepare`, else run `prepare` again.
 
-Without `--notify`, `prepare` and `decide` are a dry run: they read production
-and write only the local SQLite file. Summarize the decision's values, methods,
-reasons and missing evidence. Never infer a successful update from a proposal.
+`decide` follows the same account setting for delivery; `prepare` only reads
+production and writes local SQLite state. Summarize the decision's values,
+methods, reasons and missing evidence. Never infer a successful update from a
+proposal.
 
 ## Production and approval boundaries
 
-Configuration comes from binquant's `.env`, `.env.local` and `agent/.env`:
-`BINBOT_API_BASE`, `SERVICE_EMAIL`, `SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and
-`TELEGRAM_USER_ID`. Never print credentials or pass them to the model. See
+Temporary auto-approval is controlled by
+`AI_WORKFLOW_AUTO_APPROVE_UNTIL`, a timezone-aware ISO 8601 timestamp loaded
+from local configuration. It affects only notified assessment decisions, expires
+automatically at that instant, and is disabled when unset or expired. Existing
+hard data, ownership, bot-type and write-safety checks remain in force.
+When an approved exit update is applied to a legacy `terminal` bot, the update
+renames it to `agent`; it is then managed under the same name as newly created
+entry bots.
+
+Configuration comes from binquant's `.env` and optional `.env.local`:
+`BINBOT_API_BASE`, optional `BINBOT_TERMINAL_URL`, `SERVICE_EMAIL`,
+`SERVICE_PASSWORD`, `TELEGRAM_AGENT_BOT_KEY` and `TELEGRAM_USER_ID`. Never print
+credentials or pass them to the model. See
 [human usage guide](../README.md) when needed.
 
 The primary market snapshot comes from Binbot's
@@ -145,6 +173,27 @@ tightening trailing profit and deviation together to preserve profit. Prefer
 more aggressive tightening in high/rising volatility and moderate tightening
 in low volatility, guided by actual candle swings and existing armed protection.
 This is a preference, not a blanket ban on evidence-backed widening.
+Also review an unarmed trail before it reaches its current activation price.
+When completed short-timeframe momentum or structure is weakening and fresh
+broader-market evidence conflicts with the position, consider lowering
+`trailing_profit` so a plausible recovery can arm protection sooner. Use BTC as
+a directional driver only when `btc_risk.consider_btc` is true, reversing its
+implication for inverse beta; weak beta means BTC should carry less weight, not
+that its direction should be inverted. Assess breadth and market CVD separately.
+Keep the activation threshold meaningfully beyond entry to preserve the user's
+initial room and avoid arming on ordinary spread, fees or measured candle noise.
+Use supplied ATR, pullbacks, wicks and precision to choose that buffer; do not
+apply a fixed percentage. Explain entry/current distance to the proposed
+activation and the earlier-exit/wick risk. Market conflict alone does not
+justify lowering it, and do not lower activation through break-even merely to
+force a trail.
+Begin an explicit trailing-deviation profit-protection review around 3%
+unleveraged directional return. When evidence supports it, recommend a tighter
+deviation so the recalculated `deal.trailing_stop_loss` can exit on a pullback
+before the broader structure breaks. Treat 3% as a review point, not an
+automatic market-close instruction; explain the implied retracement trigger,
+likely profit retained, ordinary-wick risk, and any armed-trail reset effect.
+See the profit-preservation policy in [prompt.md](prompt.md).
 Missing or stale core data keeps existing parameters.
 
 Check the independent `btc_risk`, `leadership` and `derivatives` evidence blocks
@@ -155,12 +204,16 @@ timestamps, and live contract data. Missing fresh signal evidence is unavailable
 not permission to fetch another local feed or assume zero liquidations. These
 sources have independent observation times; disclose material inconsistencies.
 
-Only an authorized Telegram Approve callback permits a parameter update, for the exact
-persisted proposal. Do not directly apply a recommendation from this chat. Deny,
-expiry and superseded messages cannot apply. An approved proposal applies to any
-active futures `terminal` bot with an open position, whatever its trailing or
-sizing settings. Bots of any other strategy (`name`) are assessed and recorded
-but never updated; streaming keeps control of them.
+Normally, only an authorized Telegram Approve callback permits a parameter
+update, for the exact persisted proposal. During an explicitly configured
+temporary auto-approval window, notified UPDATE decisions are atomically claimed
+and applied without waiting for a callback. Telegram receives a result message
+marked `AUTO-APPROVED` after success; failed or uncertain updates are reported
+for inspection and never retried automatically. Deny, expiry and superseded
+messages cannot apply. An approved proposal applies to any active futures
+`agent` or legacy `terminal` bot with an open position, whatever its trailing or
+sizing settings. Bots of other strategy names are assessed and recorded but
+never updated; streaming keeps control of them.
 
 Approval uses the terminal's existing Update deal flow (`edit_bot`, then
 `activate_bot`), including its armed-trail reset. Every Telegram action is
@@ -168,3 +221,13 @@ written to the bot's own logs with an `[exit-params]` prefix. Streaming continue
 managing exchange orders and protective exits. Report failed or uncertain writes
 for inspection; do not retry them automatically. A direct authorized panic-close
 command uses the separate deactivation flow described above.
+
+## Entry approval callbacks
+
+The existing listener also handles `entry:` callbacks for the separate entry
+workflow, using `entry.sqlite3`. These approve creation and activation of a new
+`agent` futures bot with the exact displayed settings, not an exit update. User,
+chat, message binding, expiry and single-use claims apply to both callback types.
+Entry creation uses `ProductionApi.open_entry` and published `BinbotApi` methods.
+It records the created UUID before activation; failed or uncertain writes are not
+retried automatically. Starting this listener does not start entry assessments.

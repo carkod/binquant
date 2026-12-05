@@ -9,7 +9,7 @@ Reads only. It never writes to the binbot API or to KuCoin.
 
 Credentials (never printed): BINBOT_TERMINAL_API_BASE_URL and
 BINBOT_TERMINAL_API_TOKEN, or BINBOT_API_BASE and BINBOT_API_TOKEN.
-Load the binquant repository's .env, then .env.local, then agent/.env.
+Load the binquant repository's .env, then optional .env.local.
 BINBOT_ENV_FILE selects a single file instead. Environment variables win.
 The KuCoin endpoints used here are public and need no credentials.
 
@@ -27,7 +27,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-DEFAULT_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
 BINQUANT_ENV_PATHS = (
     Path(__file__).resolve().parents[2] / ".env",
     Path(__file__).resolve().parents[2] / ".env.local",
@@ -63,11 +62,7 @@ def load_env(path: Path) -> dict[str, str]:
 
 def load_credentials() -> tuple[str, str]:
     env_override = os.environ.get("BINBOT_ENV_FILE")
-    paths = (
-        (Path(env_override).expanduser(),)
-        if env_override
-        else (*BINQUANT_ENV_PATHS, DEFAULT_ENV_PATH)
-    )
+    paths = (Path(env_override).expanduser(),) if env_override else BINQUANT_ENV_PATHS
     sources = [load_env(path) for path in paths if path.is_file()]
     sources.append(dict(os.environ))
     base, token = "", ""
@@ -86,7 +81,7 @@ def load_credentials() -> tuple[str, str]:
         sys.exit(
             "Missing API credentials. Set BINBOT_TERMINAL_API_BASE_URL and "
             "BINBOT_TERMINAL_API_TOKEN (or BINBOT_API_BASE and BINBOT_API_TOKEN) "
-            "in the environment, binquant .env, .env.local or agent/.env. "
+            "in the environment, binquant .env or .env.local. "
             "BINBOT_ENV_FILE selects a different file."
         )
     return base.rstrip("/"), token
@@ -498,7 +493,6 @@ def main() -> int:
                 "entry_price",
                 "entry_mode",
                 "dynamic_position_sizing",
-                "dynamic_trailing",
                 "fiat_order_size",
                 "futures_leverage",
             )

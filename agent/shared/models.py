@@ -1,18 +1,7 @@
 """Models shared by the local entry and exit workflows."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pydantic import BaseModel, Field
-
-
-@dataclass(frozen=True)
-class WorkflowConfig:
-    api_base_url: str
-    service_email: str = field(repr=False)
-    service_password: str = field(repr=False)
-    terminal_url: str
-    telegram_token: str = field(repr=False)
-    chat_id: int
-    approver_id: int
 
 
 @dataclass(frozen=True)

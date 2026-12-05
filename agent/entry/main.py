@@ -9,14 +9,14 @@ from telegram.error import TelegramError
 
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import prepare_entries, submit_entry
-from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, load_config
+from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
 from agent.shared.production import ProductionApi
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
 
 async def run(args: Namespace) -> None:
-    config = load_config()
+    config = Config()
     api = ProductionApi(config)
     store = WorkflowStore(ENTRY_DATABASE_PATH)
     result: list[dict] | dict
@@ -24,7 +24,7 @@ async def run(args: Namespace) -> None:
         result = await prepare_entries(api, store, symbol=args.symbol)
     else:
         decision = EntryDecision.model_validate_json(args.decision_file.read_text())
-        if args.notify:
+        if api.telegram_delivery_enabled():
             async with Bot(config.telegram_token) as bot:
                 result = await submit_entry(
                     config, api, store, bot, args.symbol, decision
@@ -41,7 +41,11 @@ def main() -> None:
         "watch", help="Assess now and every 15 minutes in the background"
     )
     watch.add_argument("--symbol", type=str.upper)
-    watch.add_argument("--notify", action="store_true")
+    watch.add_argument(
+        "--notify",
+        action="store_true",
+        help="Legacy compatibility; delivery follows Binbot autotrade settings",
+    )
     commands.add_parser("stop", help="Stop recurring entry assessments")
     commands.add_parser("status", help="Inspect recurring entry assessments")
     prepare = commands.add_parser(
@@ -49,16 +53,20 @@ def main() -> None:
     )
     prepare.add_argument("--symbol", type=str.upper)
     decide = commands.add_parser(
-        "decide", help="Record a recommendation; optionally notify Telegram"
+        "decide", help="Record a recommendation; delivery follows account settings"
     )
     decide.add_argument("--symbol", required=True, type=str.upper)
     decide.add_argument("--decision-file", required=True, type=Path)
-    decide.add_argument("--notify", action="store_true")
+    decide.add_argument(
+        "--notify",
+        action="store_true",
+        help="Legacy compatibility; delivery follows Binbot autotrade settings",
+    )
     args = parser.parse_args()
     if args.command == "watch":
         print(
             json.dumps(
-                start_schedule("entry", symbol=args.symbol, notify=args.notify),
+                start_schedule("entry", symbol=args.symbol),
                 indent=2,
             )
         )

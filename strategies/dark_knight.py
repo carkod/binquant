@@ -502,7 +502,6 @@ class DarkKnight:
                 cooldown=60,
                 stop_loss=stop_pct,
                 dynamic_position_sizing=True,
-                dynamic_trailing=False,
                 take_profit=self.TRAILING_PROFIT_PCT,
                 trailing=True,
                 trailing_profit=self.TRAILING_PROFIT_PCT,

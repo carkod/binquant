@@ -573,7 +573,6 @@ class TopGainerShort:
                 created_at=int(now_seconds * 1000),
                 entry_expires_at=protection.swing_open_time_ms + PROTECTION_LOOKBACK_MS,
                 cooldown=self.ENTRY_COOLDOWN_MINUTES,
-                dynamic_trailing=False,
                 dynamic_position_sizing=False,
                 fiat_order_size=fiat_order_size,
                 futures_leverage=futures_leverage,

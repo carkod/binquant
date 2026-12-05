@@ -4,7 +4,6 @@ from pybinbot import (
     EntryMode,
     BotModel,
     BotResponse,
-    CloseConditions,
     MarketType,
     ExchangeId,
     BinanceApi,
@@ -79,8 +78,6 @@ class Autotrade:
             trailing_deviation=settings.trailing_deviation,
             trailing_profit=settings.trailing_profit,
             recovery_params=RecoveryParams() if settings.autoswitch else None,
-            close_condition=CloseConditions.dynamic_trailing,
-            dynamic_trailing=True,  # not added to settings yet
         )
         self.bot_override_fields: set[str] = set()
         # restart streams after bot activation

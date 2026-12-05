@@ -2,14 +2,15 @@
 
 import re
 from asyncio import to_thread
+from html import escape
 from time import time
 
 from pybinbot import MarketType, Status
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from agent.shared.models import WorkflowConfig
-from agent.shared.production import ProductionApi
+from agent.shared.config import Config
+from agent.shared.production import MANAGED_MANUAL_BOT_NAMES, ProductionApi
 from agent.shared.store import WorkflowStore
 
 # Telegram command entities do not include hyphens, so also accept plain text.
@@ -19,7 +20,7 @@ COMMAND_MAX_AGE_SECONDS = 5 * 60
 
 class PanicCloseHandler:
     def __init__(
-        self, config: WorkflowConfig, store: WorkflowStore, api: ProductionApi
+        self, config: Config, store: WorkflowStore, api: ProductionApi
     ) -> None:
         self.config = config
         self.store = store
@@ -70,14 +71,14 @@ class PanicCloseHandler:
                 bot
                 for bot in bots
                 if bot.pair == symbol
-                and bot.name == "terminal"
+                and bot.name in MANAGED_MANUAL_BOT_NAMES
                 and bot.status == Status.active
                 and bot.market_type == MarketType.FUTURES
             ]
             if not candidates:
                 self.store.finish_panic_command(chat_id, message_id, status="finished")
                 await message.reply_text(
-                    f"No active terminal futures bot found for {symbol}."
+                    f"No active agent or terminal futures bot found for {symbol}."
                 )
                 return
             bot = max(
@@ -86,9 +87,12 @@ class PanicCloseHandler:
             )
             if not self.store.begin_panic_close(chat_id, message_id, bot.id):
                 self.store.finish_panic_command(chat_id, message_id, status="finished")
+                link = self.config.bot_dashboard_url(bot.id)
                 await message.reply_text(
-                    f"{symbol} bot {bot.id} has an in-flight or unconfirmed operation. "
-                    "Inspect it before sending another close."
+                    f'<a href="{escape(link, quote=True)}">{escape(symbol)} bot</a> '
+                    "has an in-flight or unconfirmed operation. Inspect it before "
+                    "sending another close.",
+                    parse_mode="HTML",
                 )
                 return
         except Exception as error:
@@ -114,11 +118,20 @@ class PanicCloseHandler:
                 bot.id,
                 "Panic close failed or is unconfirmed; inspect the bot before retrying",
             )
-            result = f"Panic close for {symbol} bot {bot.id} could not be confirmed. Inspect the bot before retrying."
+            link = self.config.bot_dashboard_url(bot.id)
+            result = (
+                f'Panic close for <a href="{escape(link, quote=True)}">'
+                f"{escape(symbol)} bot</a> could not be confirmed. "
+                "Inspect the bot before retrying."
+            )
         else:
             self.store.finish_panic_command(chat_id, message_id, status="completed")
             await to_thread(
                 self.api.log, bot.id, "Panic close confirmed; bot deactivated"
             )
-            result = f"Panic close confirmed: {symbol} bot {bot.id} is deactivated with no remaining position."
-        await message.reply_text(result)
+            link = self.config.bot_dashboard_url(bot.id)
+            result = (
+                f'Panic close confirmed: <a href="{escape(link, quote=True)}">'
+                f"{escape(symbol)} bot</a> is deactivated with no remaining position."
+            )
+        await message.reply_text(result, parse_mode="HTML")
