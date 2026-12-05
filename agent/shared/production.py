@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from decimal import ROUND_FLOOR, Decimal
 from math import isfinite
 from time import time
 from uuid import UUID
@@ -215,8 +216,14 @@ class ProductionApi:
         else:
             entry = floor_price_to_tick(entry, tick_size)
             invalidation = ceil_price_to_tick(invalidation, tick_size)
-        stop_loss = round_numbers(
-            abs(entry - invalidation) / entry * 100, PERCENT_DECIMALS
+        # Exact decimal arithmetic: as floats, a stop that is exactly 2% away can
+        # come out as 1.9999999999999998 and floor to 1.99.
+        stop_loss = float(
+            (
+                abs(Decimal(str(entry)) - Decimal(str(invalidation)))
+                / Decimal(str(entry))
+                * 100
+            ).quantize(Decimal(1).scaleb(-PERCENT_DECIMALS), rounding=ROUND_FLOOR)
         )
         if stop_loss <= 0:
             raise ValueError("Entry and invalidation are too close for the exchange")
