@@ -5,6 +5,9 @@ from math import isfinite
 from statistics import median
 from typing import Any
 
+from pandas import DataFrame
+from pybinbot.strategy.price_crossings import price_crossings_six_hours
+
 from pybinbot import (
     FastestMoversSnapshot,
     GainersLosersSnapshot,
@@ -28,6 +31,69 @@ ENTRY_SIDE_DEPTH_SOFT_MIN_USDT = 100
 MIN_ENTRY_SCORE = 20
 LEADERBOARD_EARLY_OPPORTUNITY_BONUS = 5
 LEADERBOARD_NOT_TOP_TEN_PENALTY = 5
+PRICE_CROSSING_LIMIT = 3
+PRICE_CROSSING_PENALTY_CAP = 20
+
+
+def price_crossing_quality(
+    raw_candles: dict[int, list], price: float, now: float
+) -> dict:
+    """Assess repeated crossings of one fixed price using native completed bars.
+
+    Permissive by design: where history is missing, stale or has gaps, the count
+    is unknown (`None`) and nothing is enforced for that interval. Only a known
+    15m count at the limit blocks; known 5m and 3m counts only cost score.
+    """
+    counts: dict[str, int | None] = {}
+    analysis = []
+    blockers = []
+    soft_penalties = []
+    penalty = 0
+    for minutes in (15, 5, 3):
+        try:
+            rows = completed_candles(raw_candles.get(minutes, []), minutes, now)
+            frame = DataFrame(
+                rows, columns=["open_time", "open", "high", "low", "close", "volume"]
+            )
+            frame["close_time"] = frame["open_time"] + minutes * 60_000 - 1
+            count = price_crossings_six_hours(
+                frame, price, now_ms=now * 1000, interval_ms=minutes * 60_000
+            )
+        except TypeError, ValueError, OverflowError:
+            count = None
+        counts[str(minutes)] = count
+        label = f"{minutes}m six-hour price crossings"
+        if count is None:
+            analysis.append(f"{label}: unavailable (incomplete history; not enforced)")
+        elif minutes == 15:
+            analysis.append(f"{label}: {count} (block at {PRICE_CROSSING_LIMIT})")
+            if count >= PRICE_CROSSING_LIMIT:
+                blockers.append(
+                    f"{label}: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
+                )
+        else:
+            points = (
+                min(
+                    PRICE_CROSSING_PENALTY_CAP,
+                    2 ** min(count - PRICE_CROSSING_LIMIT, 5),
+                )
+                if count >= PRICE_CROSSING_LIMIT
+                else 0
+            )
+            analysis.append(f"{label}: {count} (-{points} score)")
+            if points:
+                soft_penalties.append(f"{label}: {count} (-{points} score)")
+                penalty += points
+    return {
+        "price": price,
+        "lookback_hours": 6,
+        "counts": counts,
+        "blocked": bool(blockers),
+        "blockers": blockers,
+        "soft_penalties": soft_penalties,
+        "penalty_points": penalty,
+        "analysis": analysis,
+    }
 
 
 def leaderboard_score_adjustment(rank: int | None) -> tuple[int, str]:

@@ -12,6 +12,18 @@ of three confirmations in `entry_confirmation.votes`:
 - `recent_tape`: buyer/seller-aggressed notional imbalance in returned trades.
 - `symbol_cvd`: the freshest covered 15m CVD window, falling back to 1h.
 
+The worker also requires fewer than three six-hour crossings of the fixed
+current contract price on completed native 15m candles. Three or more crossings
+block entry. Where six-hour 15m history is missing, stale or has gaps, the check
+is not enforced and the count stays unknown. Wicks crossing the price and gaps
+across it count, at most once per candle; exact touches do not.
+The `price_crossings` evidence contains counts for 15m, 5m and 3m. On 5m and 3m,
+counts below three cost nothing; otherwise the penalty is 2^(count - 3), capped
+at 20 points per interval (six crossings costs 8 points). These deductions are
+already included in the supplied score; never apply them twice. Missing shorter
+history remains unknown and is disclosed, with no invented zero count. Include
+the counts and deductions in the brief reasoning.
+
 Positive values support longs; negative values support shorts; zero or unknown
 has no vote. Book pressure and tape are distinct observations. Do not count
 market CVD or multiple symbol CVD windows as additional votes. Recent tape is a

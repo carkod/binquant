@@ -122,3 +122,9 @@ The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
+
+Crossing rejections follow the decision policy in `prompt.md`. A candidate that
+fails the 15m crossing threshold is held with the six-hour counts in its reason
+and no Telegram message is sent for it. Missing, stale or gappy candle history is
+not enforced: that interval's count is unknown and costs nothing. `prepare`
+remains read-only against production and returns the rejection reason.

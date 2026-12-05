@@ -154,6 +154,34 @@ def test_levels_already_on_the_tick_are_unchanged(entry_api):
     assert p.trailing_profit == 2.3 and p.trailing_deviation == 1.1
 
 
+@pytest.mark.parametrize(
+    "position,entry,invalidation,expected",
+    [
+        # Exactly 2%, 3% and 5% away. As floats, (1.2346 - 1.209908) / 1.2346 * 100
+        # is 1.9999999999999998 and would floor to 1.99.
+        ("long", 1.2346, 1.209908, 2.0),
+        ("long", 1.2346, 1.197562, 3.0),
+        ("short", 1.2346, 1.296330, 5.0),
+        ("long", 0.14, 0.133, 5.0),
+    ],
+)
+def test_stop_loss_percentage_is_exact_when_the_levels_are_exactly_aligned(
+    entry_api, position, entry, invalidation, expected
+):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(6)
+
+    p = entry_api.entry_parameters(
+        "SOLUSDTM",
+        position,
+        entry,
+        invalidation,
+        trailing_profit=3.0,
+        trailing_deviation=1.0,
+    )
+
+    assert p.stop_loss == expected
+
+
 def test_invalidation_below_one_tick_is_rejected(entry_api):
     entry_api.client.get_single_symbol.return_value = symbol_with_precision(0)
     with pytest.raises(ValueError, match="below one exchange tick"):

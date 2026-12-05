@@ -29,6 +29,7 @@ from agent.entry.rules import (
     entry_structure,
     flow_liquidity_quality,
     market_trend_score_adjustment,
+    price_crossing_quality,
     ranked_candidates,
     trend_quality,
     validate_ranking,
@@ -231,6 +232,20 @@ async def prepare_entries(
                     for minutes in (1, 3, 5, 15, 30, 60)
                     if not has_recent_candles(market, minutes, time())
                 }
+                contract = market.sources.get("contract")
+                if contract is not None and isinstance(contract.data, dict):
+                    # Only decides which intervals to refetch; the assessment
+                    # that gates and scores runs on the final candles below.
+                    crossing_history = price_crossing_quality(
+                        crossing_candles(market),
+                        contract.data.get("lastTradePrice", 0),
+                        time(),
+                    )
+                    fallback_intervals.update(
+                        int(minutes)
+                        for minutes, count in crossing_history["counts"].items()
+                        if count is None
+                    )
                 candle_fallbacks = {}
                 if fallback_intervals and isinstance(api, ProductionApi):
                     try:
@@ -300,6 +315,19 @@ async def prepare_entries(
                         blockers.append(
                             "A confirmed flat exchange position is required"
                         )
+                    # Assess crossings once, on the final candle set (after any
+                    # fallback) and the validated contract price. Unknown history
+                    # is not enforced; a known 15m count at the limit blocks and
+                    # known 5m/3m counts cost score.
+                    crossings = price_crossing_quality(
+                        crossing_candles(market),
+                        evidence.get("contract", {}).get("lastTradePrice", 0),
+                        time(),
+                    )
+                    evidence["price_crossings"] = crossings
+                    blockers.extend(crossings["blockers"])
+                    soft_gates.extend(crossings["soft_penalties"])
+                    score -= crossings["penalty_points"]
                     pattern = entry_structure(
                         market.sources["candles_15"].data, candidate["position"], time()
                     )
@@ -398,6 +426,16 @@ async def prepare_entries(
             )
             results.append({"symbol": pair, "status": "error", "reason": reason})
     return results
+
+
+def crossing_candles(market) -> dict[int, list]:
+    """Raw candles per interval for the crossing check, skipping failed sources."""
+    return {
+        minutes: market.sources[f"candles_{minutes}"].data
+        for minutes in (15, 5, 3)
+        if f"candles_{minutes}" in market.sources
+        and not market.sources[f"candles_{minutes}"].error
+    }
 
 
 def failure_reason(error: Exception) -> str:

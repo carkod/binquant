@@ -117,13 +117,21 @@ def gate_description(evidence: dict) -> list[str]:
         lines.append(str(leader_context))
     if market_context := evidence.get("market_trend_context"):
         lines.append(str(market_context))
+    crossings = _mapping(evidence.get("price_crossings"))
+    if isinstance(crossings.get("analysis"), list):
+        lines.extend(str(line) for line in crossings["analysis"])
     breadth = _mapping(evidence.get("entry_breadth"))
     gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
     if gainers is not None and losers is not None:
         lines.append(f"Breadth: {gainers:g} rising / {losers:g} falling (optional)")
     soft_gates = evidence.get("soft_gates")
     soft_gates = soft_gates if isinstance(soft_gates, list) else []
-    lines.extend(f"Score deduction: {gate}" for gate in soft_gates)
+    crossing_penalties = crossings.get("soft_penalties", [])
+    lines.extend(
+        f"Score deduction: {gate}"
+        for gate in soft_gates
+        if gate not in crossing_penalties
+    )
     if not soft_gates:
         lines.append("Optional score gates: no deductions")
     return lines

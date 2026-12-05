@@ -1,0 +1,273 @@
+from copy import deepcopy
+from datetime import timedelta
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from pybinbot import GainersLosersSnapshot, MarketBreadthSeries
+
+from agent.entry import worker
+from agent.entry.proposals import gate_description
+from agent.entry.rules import price_crossing_quality
+from agent.shared import decision_runner
+from agent.shared.store import WorkflowStore
+from agent.tests.test_agent import config as config
+from agent.tests.test_agent_runtime import candle_rows, market_snapshot, mock_production
+from agent.tests.test_entry import NOW, STAMP, SYMBOL, breadth, leader, snapshot
+from agent.tests.test_entry import prepared as prepared
+from agent.tests.test_entry import decision, mock_entry_parameters
+
+
+def candles(minutes, count):
+    rows = candle_rows(STAMP, minutes, count=360 // minutes)
+    for row in rows[:count]:
+        row[1:5] = [110, 111, 109, 110]
+    return rows
+
+
+@pytest.mark.parametrize(
+    "count,blocked", [(0, False), (2, False), (3, True), (4, True)]
+)
+def test_fifteen_minute_threshold(count, blocked):
+    result = price_crossing_quality({15: candles(15, count)}, 110, STAMP)
+    assert result["counts"]["15"] == count
+    assert result["blocked"] is blocked
+
+
+@pytest.mark.parametrize(
+    "count,points",
+    [(2, 0), (3, 1), (4, 2), (5, 4), (6, 8), (7, 16), (8, 20), (120, 20)],
+)
+def test_short_interval_penalties_are_exponential_and_capped(count, points):
+    result = price_crossing_quality(
+        {15: candles(15, 2), 5: candles(5, min(count, 72)), 3: candles(3, count)},
+        110,
+        STAMP,
+    )
+    assert not result["blocked"]
+    assert result["penalty_points"] == points * 2
+
+
+@pytest.mark.parametrize("missing", ["gap", "stale", "empty"])
+def test_missing_fifteen_minute_history_is_not_enforced(missing):
+    rows = candles(15, 0)
+    if missing == "gap":
+        del rows[10]
+    elif missing == "stale":
+        rows = [[row[0] - 900_000, *row[1:]] for row in rows]
+    else:
+        rows = []
+    result = price_crossing_quality({15: rows}, 110, STAMP)
+    assert result["counts"]["15"] is None
+    assert not result["blocked"] and result["blockers"] == []
+    assert result["penalty_points"] == 0
+    assert "not enforced" in result["analysis"][0]
+
+
+def test_unknown_short_intervals_cost_nothing():
+    result = price_crossing_quality({15: candles(15, 2)}, 110, STAMP)
+    assert result["counts"] == {"15": 2, "5": None, "3": None}
+    assert result["penalty_points"] == 0 and not result["blocked"]
+
+
+def test_a_gap_that_closes_on_the_price_is_undercounted_never_overcounted():
+    """An open-aware count would see one crossing here; the helper sees none.
+
+    The history sits at 98, then a candle opens at 101 (across the 100
+    reference), peaks at 102 and closes exactly at its low of 100. The wick does
+    not straddle 100 and a close on the price has no side, so nothing counts.
+    The error is towards permissive, which is the intended policy.
+    """
+    rows = candles(15, 0)
+    for row in rows:
+        row[1:5] = [98, 98.5, 97.5, 98]
+    rows[-1][1:5] = [101, 102, 100, 100]
+
+    result = price_crossing_quality({15: rows}, 100, STAMP)
+
+    assert result["counts"]["15"] == 0
+    assert not result["blocked"]
+
+
+def test_forming_candles_are_excluded_and_input_is_preserved():
+    rows = candles(15, 2)
+    rows.append([STAMP * 1000, 110, 111, 109, 110, 20])
+    original = deepcopy(rows)
+    result = price_crossing_quality({15: rows}, 110, STAMP)
+    assert result["counts"]["15"] == 2
+    assert not result["blocked"]
+    assert rows == original
+
+
+def preparation(tmp_path, monkeypatch, counts, *, remove=()):
+    """An API whose final six hours hold `counts` crossings per interval."""
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
+    api = Mock()
+    api.active_futures_bots.return_value = []
+    mock_entry_parameters(api)
+    api.open_entry.return_value = SimpleNamespace(id="bot")
+    market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
+    market.sources["contract"].data["symbol"] = SYMBOL
+    # Keep the 100-bar preparation minimum and replace the final six hours.
+    for minutes, count in counts.items():
+        rows = market.sources[f"candles_{minutes}"].data
+        rows[-360 // minutes :] = candles(minutes, count)
+    for minutes, index in remove:
+        del market.sources[f"candles_{minutes}"].data[index]
+    api.market_snapshot.return_value = market
+    mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
+    api.client.get_futures_position.return_value.current_qty = 0
+    api.client.get_fastest_movers.return_value = snapshot(rising=(SYMBOL,))
+    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
+        breadth(30, 20)
+    )
+    api.client.get_gainers_losers_series.return_value = [
+        GainersLosersSnapshot.model_validate(leader())
+    ]
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15)))
+    return api, store
+
+
+def saved_evidence():
+    return json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
+
+
+@pytest.mark.asyncio
+async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitted(
+    config, tmp_path, monkeypatch
+):
+    """Prepare then submit: the saved result must not block a healthy entry."""
+    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 0, 3: 0})
+
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "ready"
+    crossings = saved_evidence()["price_crossings"]
+    assert crossings["counts"]["15"] == 2
+    assert crossings["blocked"] is False and crossings["penalty_points"] == 0
+    chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
+    outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
+    assert outcome["status"] == "recorded" and outcome["action"] == "ENTER"
+
+
+@pytest.mark.asyncio
+async def test_the_fifteen_minute_threshold_holds_the_candidate_without_a_notice(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(tmp_path, monkeypatch, {15: 3, 5: 0, 3: 0})
+
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "held"
+    assert any("3 >= 3" in reason for reason in result[0]["reason"])
+    assert "crossing_notice" not in result[0]
+    assert not worker.evidence_path(SYMBOL).exists()
+    recorded = store.previous_decision(SYMBOL)
+    assert recorded is not None and recorded["action"] == "HOLD"
+
+
+@pytest.mark.asyncio
+async def test_short_interval_crossings_lower_the_score_and_are_saved(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 0, 3: 0})
+    await worker.prepare_entries(api, store)
+    baseline = saved_evidence()["score"]
+
+    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 6, 3: 0})
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "ready"
+    evidence = saved_evidence()
+    crossings = evidence["price_crossings"]
+    assert crossings["penalty_points"] == 8  # six 5m crossings: 2 ** 3
+    assert evidence["score"] == baseline - 8
+    assert "5m six-hour price crossings: 6 (-8 score)" in evidence["soft_gates"]
+
+
+@pytest.mark.asyncio
+async def test_a_gap_in_the_fifteen_minute_history_is_not_enforced(
+    config, tmp_path, monkeypatch
+):
+    """Missing data must not block: the entry still prepares and submits."""
+    api, store = preparation(
+        tmp_path, monkeypatch, {15: 0, 5: 0, 3: 0}, remove=[(15, -10)]
+    )
+
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "ready"
+    crossings = saved_evidence()["price_crossings"]
+    assert crossings["counts"]["15"] is None
+    assert crossings["blocked"] is False
+    chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
+    outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
+    assert outcome["status"] == "recorded"
+
+
+def test_crossing_analysis_appears_in_the_proposal_text():
+    quality = price_crossing_quality(
+        {15: candles(15, 2), 5: candles(5, 6), 3: candles(3, 7)}, 110, STAMP
+    )
+    lines = gate_description({"price_crossings": quality})
+    assert all(line in lines for line in quality["analysis"])
+
+
+@pytest.mark.asyncio
+async def test_submission_does_not_depend_on_a_separate_crossing_result(
+    config, prepared
+):
+    """Crossing blockers already live in evidence["blockers"], which submit checks."""
+    api, store, evidence = prepared
+    evidence.pop("price_crossings")
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    outcome = await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+
+    assert outcome["status"] == "recorded"
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_candidate_is_still_rejected_at_submission(config, prepared):
+    api, store, evidence = prepared
+    evidence["blockers"] = ["15m six-hour price crossings: 3 >= 3"]
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    with pytest.raises(ValueError, match="blocked or stale"):
+        await worker.submit_entry(config, api, store, Mock(), SYMBOL, decision())
+    api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_runner_sends_no_telegram_notice_for_a_crossing_hold(
+    config, monkeypatch, enabled
+):
+    row = {
+        "symbol": SYMBOL,
+        "status": "held",
+        "reason": ["15m six-hour price crossings: 3 >= 3"],
+    }
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = enabled
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    monkeypatch.setattr(
+        decision_runner, "prepare_entries", AsyncMock(return_value=[row])
+    )
+    telegram = AsyncMock()
+    telegram.__aenter__.return_value = telegram
+    monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
+    decide = AsyncMock()
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+
+    results = await decision_runner.assess_once("entry")
+
+    assert results == [row]
+    telegram.send_message.assert_not_awaited()
+    decide.assert_not_awaited()
