@@ -135,28 +135,8 @@ async def maintain_proposals(
     config: Config,
 ) -> None:
     last_status_poll = 0.0
-    legacy_approvals_disabled = False
     while True:
         try:
-            if not legacy_approvals_disabled:
-                for proposal_store in (store, entry_store):
-                    if proposal_store is None:
-                        continue
-                    for message in proposal_store.disable_pending_approvals():
-                        try:
-                            await bot.edit_message_reply_markup(
-                                chat_id=message.chat_id,
-                                message_id=message.message_id,
-                                reply_markup=None,
-                            )
-                        except TelegramError as error:
-                            logger.warning(
-                                "Could not disable legacy approval buttons (%s)",
-                                type(error).__name__,
-                            )
-                        else:
-                            proposal_store.mark_buttons_removed(message.proposal_id)
-                legacy_approvals_disabled = True
             await cleanup_proposals(bot, store, api, time())
             if entry_store is not None:
                 for message in entry_store.completed_messages(time()):

@@ -67,8 +67,8 @@ the available short intervals, allowing normal asset volatility. Explain the
 chosen values in a brief bullet. These are unleveraged price-move percentages;
 do not multiply by leverage or copy global autotrade trailing defaults. Your
 exact values will be displayed in Telegram and sent to the bot. Stop loss is
-derived from your entry/invalidation distance. Account settings supply size and
-symbol leverage only.
+derived from your entry/invalidation distance. Account settings supply size;
+the worker derives leverage from the prepared score.
 
 HOLD only for a failed mandatory gate, stale evidence, or inability to derive
 valid prices from the supplied data. HOLD must use null entry/invalidation and

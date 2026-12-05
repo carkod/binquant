@@ -375,19 +375,6 @@ class WorkflowStore:
             ).fetchall()
         return [ProposalMessage(*row) for row in rows]
 
-    def disable_pending_approvals(self) -> list[ProposalMessage]:
-        """Supersede legacy callback proposals and return their Telegram messages."""
-        with closing(connect(self.path)) as db, db:
-            rows = db.execute(
-                "SELECT id, bot_id, chat_id, message_id, status FROM proposals "
-                "WHERE status = 'pending' AND buttons_removed = 0 "
-                "AND message_id IS NOT NULL"
-            ).fetchall()
-            db.execute(
-                "UPDATE proposals SET status = 'superseded' WHERE status = 'pending'"
-            )
-        return [ProposalMessage(*row) for row in rows]
-
     def mark_buttons_removed(self, proposal_id: str) -> None:
         with closing(connect(self.path)) as db, db:
             db.execute(
