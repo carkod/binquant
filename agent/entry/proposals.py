@@ -1,4 +1,4 @@
-"""Compact entry proposals; the shared listener alone executes approvals."""
+"""Compact entry notices and validated entry parameters."""
 
 from html import escape
 from time import time
@@ -6,11 +6,10 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 from pybinbot import BotBase, Position
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot
 from telegram.error import TelegramError
 
 from agent.shared.config import Config
-from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
 
 
@@ -104,51 +103,22 @@ def gate_description(evidence: dict) -> list[str]:
     return lines
 
 
-async def send_entry_proposal(
+async def send_entry_notice(
     bot: Bot,
     config: Config,
-    store: WorkflowStore,
     proposal: EntryProposal,
     *,
     status_line: str | None = None,
 ) -> None:
     if proposal.expires_at <= time():
         raise ValueError("The entry proposal has expired")
-    if store.awaiting_response(proposal.symbol, time()):
-        raise ValueError("This symbol already has an entry awaiting a response")
     text = entry_message_text(config, proposal, status_line=status_line)
-    buttons = None
-    if proposal.has_sufficient_funds:
-        buttons = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "✅ Approve",
-                        callback_data=f"entry:{proposal.id}:approve",
-                        style="success",
-                    ),
-                    InlineKeyboardButton(
-                        "❌ Deny",
-                        callback_data=f"entry:{proposal.id}:deny",
-                        style="danger",
-                    ),
-                ]
-            ]
-        )
-    # Entry and exit share WorkflowStore's proposal transitions but use separate DBs.
-    payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
-    if buttons is not None:
-        store.create(payload, config.chat_id)
     try:
-        message = await send_html_message(bot, config.chat_id, text, buttons)
-    except TelegramError as error:
-        if buttons is not None:
-            store.finish(proposal.id, applied=False, error=type(error).__name__)
+        await send_html_message(bot, config.chat_id, text, None)
+    except TelegramError:
         raise RuntimeError(
-            "Entry delivery failed or is uncertain; inspect before retrying"
+            "Entry notice delivery failed or is uncertain; inspect before retrying"
         ) from None
-    if buttons is not None:
-        store.attach_message(payload, message.message_id)
 
 
 def entry_message_text(
@@ -177,7 +147,7 @@ def entry_message_text(
         ),
         *(
             [
-                f"⚠️ Required margin {p.fiat_order_size:g} USDT exceeds available funds; approval disabled."
+                f"⚠️ Required margin {p.fiat_order_size:g} USDT exceeds available funds; auto-approval skipped."
             ]
             if proposal.available_funds is not None
             and p.fiat_order_size > proposal.available_funds

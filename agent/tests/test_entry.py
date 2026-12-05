@@ -993,9 +993,7 @@ async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, pr
 
 
 @pytest.mark.asyncio
-async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
-    config, prepared
-):
+async def test_optional_telegram_recommendation_has_no_action_buttons(config, prepared):
     api, store, _ = prepared
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
     result = await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
@@ -1009,10 +1007,7 @@ async def test_optional_telegram_recommendation_uses_compact_approval_buttons(
     assert "<b>3x</b>" in message["text"]
     assert api.entry_parameters.call_args.kwargs["futures_leverage"] == 3
     assert decision().reason not in message["text"]
-    assert [b.text for b in message["reply_markup"].inline_keyboard[0]] == [
-        "✅ Approve",
-        "❌ Deny",
-    ]
+    assert message["reply_markup"] is None
 
 
 @pytest.mark.asyncio

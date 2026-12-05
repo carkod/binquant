@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from sqlite3 import connect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
@@ -12,13 +13,12 @@ from telegram.error import NetworkError
 from telegram.ext import MessageHandler
 
 from agent.exit import main
-from agent.exit.approvals import ApprovalHandler, poll_bot_status_watches
+from agent.exit.notifications import poll_bot_status_watches
 from agent.exit.commands import PanicCloseHandler
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import (
     bot as bot,
-    callback,
     config as config,
     no_service_login as no_service_login,
     proposal as proposal,
@@ -228,8 +228,8 @@ async def test_read_failure_does_not_send_a_close_or_expose_request_details(
 
 
 @pytest.mark.asyncio
-async def test_uncertain_close_is_persisted_and_blocks_retry_and_parameter_approval(
-    config, bot, store, proposal
+async def test_uncertain_close_is_persisted_and_blocks_retry_and_parameter_writes(
+    config, bot, store
 ):
     api = Mock()
     api.active_futures_bots.return_value = [bot]
@@ -245,10 +245,7 @@ async def test_uncertain_close_is_persisted_and_blocks_retry_and_parameter_appro
         command(message_id=82), Mock()
     )
     api.panic_close.assert_called_once()
-    # An externally prepared proposal must not bypass the uncertain-close guard.
-    reloaded.create(proposal.model_dump(mode="json"), config.chat_id)
-    reloaded.attach_message(proposal.model_dump(mode="json"), 42)
-    await ApprovalHandler(config, reloaded, api).handle(callback(proposal), Mock())
+    # An automatic parameter write cannot bypass the uncertain-close guard.
     api.update_deal.assert_not_called()
 
 
@@ -257,13 +254,17 @@ async def test_panic_close_supersedes_pending_parameter_proposals(
     config, bot, store, proposal
 ):
     store.create(proposal.model_dump(mode="json"), config.chat_id)
-    store.attach_message(proposal.model_dump(mode="json"), 42)
+    with connect(store.path) as db:
+        db.execute(
+            "UPDATE proposals SET status = 'pending', message_id = 42 WHERE id = ?",
+            (proposal.id,),
+        )
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     await PanicCloseHandler(config, store, api).handle(command(), Mock())
-    await ApprovalHandler(config, store, api).handle(callback(proposal), Mock())
     api.panic_close.assert_called_once()
     api.update_deal.assert_not_called()
+    assert store.recent_status()[0]["status"] == "superseded"
 
 
 @pytest.mark.asyncio
@@ -271,12 +272,9 @@ async def test_in_flight_parameter_write_prevents_overlapping_close(
     config, bot, store, proposal
 ):
     store.create(proposal.model_dump(mode="json"), config.chat_id)
-    store.attach_message(proposal.model_dump(mode="json"), 42)
-    store.decide(
+    assert store.begin_auto_approval(
         proposal.id,
-        approve=True,
         chat_id=123,
-        message_id=42,
         user_id=123,
         now=proposal.created_at,
     )
@@ -361,7 +359,7 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
     config, store, monkeypatch
 ):
     monkeypatch.setattr(main, "listener_lock", nullcontext)
-    monkeypatch.setattr(main, "check_telegram", Mock())
+    monkeypatch.setattr(main.Config, "check_telegram", Mock())
     monkeypatch.setattr(main, "ProductionApi", Mock())
     monkeypatch.setattr(main, "WorkflowStore", lambda *_args: store)
     monkeypatch.setattr(main.asyncio, "Runner", MagicMock())
@@ -372,15 +370,12 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
     builder.build.return_value = application
     monkeypatch.setattr(main, "ApplicationBuilder", Mock(return_value=builder))
     main.run_worker(config)
-    patterns = [
-        getattr(call.args[0].pattern, "pattern", None)
+    assert all(
+        not isinstance(call.args[0], getattr(main, "CallbackQueryHandler", ()))
         for call in application.add_handler.call_args_list
-        if isinstance(call.args[0], main.CallbackQueryHandler)
-    ]
-    assert main.CALLBACK_PATTERN in patterns
-    assert main.ENTRY_CALLBACK_PATTERN in patterns
+    )
     application.run_polling.assert_called_once_with(
-        allowed_updates=["callback_query", "message"],
+        allowed_updates=["message"],
         close_loop=False,
         stop_signals=None,
     )

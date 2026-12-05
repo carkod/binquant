@@ -243,7 +243,7 @@ def start_schedule(
 ) -> dict:
     if which("codex") is None:
         raise RuntimeError("Install and log in to the Codex CLI first")
-    if Config() != Config(include_environment=False):
+    if Config().has_environment_overrides:
         raise RuntimeError(
             "Background schedules read binquant env files; save shell overrides in .env or .env.local first"
         )

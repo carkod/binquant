@@ -54,17 +54,19 @@ buffer. A confirmed 15m pattern is optional: use recent completed-candle lows fo
 long invalidation or highs for short invalidation when no confirmed swing exists.
 Long invalidation must be below entry; short invalidation above it. A distant
 invalidation lowers conviction; it is not an additional exclusion. Never fabricate
-structure or use forming candles. The model supplies recommendations only. A separate Telegram approval creates
-the proposed bot using saved account sizing; do not invent sizing or submit orders.
+structure or use forming candles. The model supplies a recommendation; the
+worker applies it only during the configured auto-approval window, after its
+production checks. Outside that window the Telegram notice is informational.
+Do not invent sizing or submit orders from the model decision.
 
-Trailing is always enabled for approved entries. For ENTER provide positive
+Trailing is always enabled for automatically opened entries. For ENTER provide positive
 `trailing_profit` (activation percentage) and `trailing_deviation` (giveback
 percentage), with deviation strictly below profit and both at most 100. Choose
 these from the supplied completed-candle swings and ATR/range percentages on
 the available short intervals, allowing normal asset volatility. Explain the
 chosen values in a brief bullet. These are unleveraged price-move percentages;
 do not multiply by leverage or copy global autotrade trailing defaults. Your
-exact values will be displayed for approval and sent to the bot. Stop loss is
+exact values will be displayed in Telegram and sent to the bot. Stop loss is
 derived from your entry/invalidation distance. Account settings supply size and
 symbol leverage only.
 

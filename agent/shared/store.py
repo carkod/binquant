@@ -1,7 +1,7 @@
-"""Ephemeral SQLite state for entry observations, decisions and exit proposals.
+"""Ephemeral SQLite state for entry observations, decisions and automatic writes.
 
 Only database transitions live here. Workflow code validates decision payloads
-and owns Telegram delivery, approval authorization and production execution.
+and owns Telegram delivery and production execution.
 """
 
 import json
@@ -375,6 +375,19 @@ class WorkflowStore:
             ).fetchall()
         return [ProposalMessage(*row) for row in rows]
 
+    def disable_pending_approvals(self) -> list[ProposalMessage]:
+        """Supersede legacy callback proposals and return their Telegram messages."""
+        with closing(connect(self.path)) as db, db:
+            rows = db.execute(
+                "SELECT id, bot_id, chat_id, message_id, status FROM proposals "
+                "WHERE status = 'pending' AND buttons_removed = 0 "
+                "AND message_id IS NOT NULL"
+            ).fetchall()
+            db.execute(
+                "UPDATE proposals SET status = 'superseded' WHERE status = 'pending'"
+            )
+        return [ProposalMessage(*row) for row in rows]
+
     def mark_buttons_removed(self, proposal_id: str) -> None:
         with closing(connect(self.path)) as db, db:
             db.execute(
@@ -416,74 +429,6 @@ class WorkflowStore:
                     chat_id,
                 ),
             )
-
-    def attach_message(self, proposal: dict, message_id: int) -> None:
-        with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE proposals SET status = 'expired' "
-                "WHERE bot_id = ? AND id != ? AND status = 'pending' AND expires_at <= ?",
-                (str(proposal["bot_id"]), proposal["id"], time()),
-            )
-            db.execute(
-                "UPDATE proposals SET status = 'superseded' "
-                "WHERE bot_id = ? AND id != ? AND status = 'pending'",
-                (str(proposal["bot_id"]), proposal["id"]),
-            )
-            db.execute(
-                "UPDATE proposals SET status = 'pending', message_id = ?, payload = ?, expires_at = ? "
-                "WHERE id = ? AND status = 'sending'",
-                (
-                    message_id,
-                    json.dumps(proposal, allow_nan=False),
-                    proposal["expires_at"],
-                    proposal["id"],
-                ),
-            )
-
-    def decide(
-        self,
-        proposal_id: str,
-        *,
-        approve: bool,
-        chat_id: int,
-        message_id: int,
-        user_id: int,
-        now: float,
-    ) -> dict | None:
-        with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE proposals SET status = 'expired' "
-                "WHERE id = ? AND status = 'pending' AND expires_at <= ?",
-                (proposal_id, now),
-            )
-            result = db.execute(
-                "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ? "
-                "WHERE id = ? AND status = 'pending' AND expires_at > ? "
-                "AND chat_id = ? AND message_id = ? "
-                "AND NOT EXISTS (SELECT 1 FROM proposals other "
-                "WHERE other.bot_id = proposals.bot_id AND other.id != proposals.id "
-                "AND other.status = 'applying') "
-                "AND NOT EXISTS (SELECT 1 FROM panic_commands "
-                "WHERE panic_commands.bot_id = proposals.bot_id "
-                "AND panic_commands.status IN ('applying', 'uncertain'))",
-                (
-                    "applying" if approve else "denied",
-                    user_id,
-                    now,
-                    proposal_id,
-                    now,
-                    chat_id,
-                    message_id,
-                ),
-            )
-            if result.rowcount != 1:
-                return None
-            payload = db.execute(
-                "SELECT payload FROM proposals WHERE id = ?", (proposal_id,)
-            ).fetchone()[0]
-            if not approve:
-                db.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
-        return json.loads(payload)
 
     def begin_auto_approval(
         self, proposal_id: str, *, chat_id: int, user_id: int, now: float

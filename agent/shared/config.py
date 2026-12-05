@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from dotenv import dotenv_values
+from telegram import Bot
 
 AGENT_DIR = Path(__file__).resolve().parents[1]
 REPOSITORY_DIR = AGENT_DIR.parent
@@ -38,6 +39,9 @@ class Config:
     chat_id: int
     approver_id: int
     auto_approve_until: float | None = None
+    has_environment_overrides: bool = field(
+        init=False, default=False, repr=False, compare=False
+    )
 
     def __init__(
         self,
@@ -61,6 +65,21 @@ class Config:
                     if value is not None
                 }
             )
+        file_values = values.copy()
+        override_keys = {
+            "BINBOT_API_BASE",
+            "SERVICE_EMAIL",
+            "SERVICE_PASSWORD",
+            "BINBOT_TERMINAL_URL",
+            "TELEGRAM_AGENT_BOT_KEY",
+            "TELEGRAM_USER_ID",
+            "AI_WORKFLOW_TELEGRAM_APPROVER_ID",
+            "AI_WORKFLOW_AUTO_APPROVE_UNTIL",
+        }
+        has_environment_overrides = include_environment and any(
+            key in override_keys and value != file_values.get(key)
+            for key, value in environ.items()
+        )
         if include_environment:
             values.update(environ)
 
@@ -134,8 +153,18 @@ class Config:
             ("chat_id", chat_id),
             ("approver_id", approver_id),
             ("auto_approve_until", parsed_auto_approve_until),
+            ("has_environment_overrides", has_environment_overrides),
         ):
             object.__setattr__(self, name, value)
+
+    async def check_telegram(self) -> None:
+        """Verify the configured Telegram bot can use long polling."""
+        async with Bot(self.telegram_token) as bot:
+            info = await bot.get_webhook_info()
+            if info.url:
+                raise RuntimeError(
+                    "This Telegram bot already has a webhook; use a separate bot"
+                )
 
     @staticmethod
     def _validate_url(value: str, name: str) -> str:

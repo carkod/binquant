@@ -9,7 +9,7 @@ from uuid import UUID
 from pybinbot import BotModel, FuturesMarketSnapshot, MarketObservation
 from telegram import Bot
 
-from agent.exit.approvals import send_auto_approval_notice, send_proposal
+from agent.exit.notifications import send_auto_approval_notice, send_exit_notice
 from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
@@ -82,7 +82,7 @@ async def prepare_assessments(
     for bot in bots:
         result: dict = {"bot_id": str(bot.id), "symbol": bot.pair}
         if store.awaiting_response(bot.id, time()):
-            results.append({**result, "status": "awaiting-approval"})
+            results.append({**result, "status": "write-in-progress"})
             continue
         evidence: dict = {"symbol": bot.pair}
         try:
@@ -303,5 +303,10 @@ async def submit_decision(
                 type(error).__name__,
             )
         return {"status": "auto-approved", "proposal": proposal.id}
-    await send_proposal(telegram_bot, config, store, api, proposal)
-    return {"status": "recorded", "action": "UPDATE", "proposal": proposal.id}
+    await send_exit_notice(
+        telegram_bot,
+        config,
+        proposal,
+        status_line="AUTO-APPROVAL INACTIVE · parameters not updated",
+    )
+    return {"status": "recorded", "action": "UPDATE", "proposal": None}
