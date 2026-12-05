@@ -31,7 +31,10 @@ Telegram command listener alone. A request to stop both skills stops both schedu
 
 The local scheduler uses a macOS launchd job or a Linux systemd user timer. Each
 run uses the installed, logged-in Codex CLI to decide from fresh prepared
-evidence. Candidates are taken in descending prepared score, and each one is
+evidence. Preparation first reads Binbot's active symbols; a ranked candidate
+that is not one (inactive, delisted, scheduled for delisting, pre-market or in
+cooldown) is held before any market data is read for it. Candidates are taken
+in descending prepared score, and each one is
 decided and submitted before the next, so funds go to the best candidate
 without any entry waiting on the others. It skips overlapping runs and expired
 evidence, records failures and tries again at the next interval. The computer must be awake and online; on

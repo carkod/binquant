@@ -185,14 +185,19 @@ async def prepare_entries(
         # Independent reads run together; validation still precedes persistence.
         # The shared cache keeps recent copies so a refresh or the candidates of
         # this cycle do not read the same market-wide data again.
-        current, series, history_rows = await asyncio.gather(
+        # Binbot's active symbols are the ones that can take new trades: not
+        # delisted, scheduled for delisting, pre-market, blacklisted or in
+        # cooldown. Read them first; an unreadable list stops the cycle.
+        current, series, history_rows, tradeable_symbols = await asyncio.gather(
             shared.get(FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)),
             shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
             shared.get(
                 GAINERS_LOSERS,
                 lambda: api.client.get_gainers_losers_series(limit=48),
             ),
+            asyncio.to_thread(api.client.get_symbols, active=True),
         )
+        tradeable = {symbol.id for symbol in tradeable_symbols}
         validate_ranking(current, time())
         previous = store.observe(current)
         if series is None:
@@ -222,7 +227,12 @@ async def prepare_entries(
         soft_gates = list(candidate["soft_gates"])
         score = 100 - 15 * len(soft_gates)
         blockers = []
-        if pair in active:
+        if pair not in tradeable:
+            blockers.append(
+                "Not an active Binbot symbol (inactive, delisted, scheduled for "
+                "delisting, pre-market or in cooldown)"
+            )
+        elif pair in active:
             blockers.append("An active futures bot already uses this symbol")
         try:
             if not blockers:

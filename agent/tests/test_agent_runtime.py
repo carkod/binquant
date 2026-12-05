@@ -159,6 +159,8 @@ def mock_production(api, now, bot):
         current_qty=2, symbol=bot.pair
     )
     api.client.get_signals.return_value = []
+    # The candidate is a tradeable Binbot symbol unless a test says otherwise.
+    api.client.get_symbols.return_value = [SimpleNamespace(id=bot.pair)]
 
 
 @pytest.mark.parametrize("minutes", [3, 5, 15])

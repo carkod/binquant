@@ -1276,7 +1276,9 @@ def test_two_of_three_entry_confirmations_count_distinct_sources(
 @pytest.mark.parametrize("position", [Position.long, Position.short])
 @pytest.mark.parametrize("counter_breadth", [False, True])
 @pytest.mark.parametrize("opposing_flow_and_thin_book", [False, True])
-@pytest.mark.parametrize("failed_gate", [None, "trend", "votes", "position"])
+@pytest.mark.parametrize(
+    "failed_gate", [None, "trend", "votes", "position", "inactive"]
+)
 async def test_prepare_entry_combines_production_context_with_directional_gates(
     tmp_path,
     monkeypatch,
@@ -1382,15 +1384,25 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
             trade["side"] = "sell" if position == Position.long else "buy"
     elif failed_gate == "position":
         api.client.get_futures_position.side_effect = RuntimeError("down")
+    elif failed_gate == "inactive":
+        # Delisted, scheduled, pre-market, blacklisted or in cooldown in Binbot.
+        api.client.get_symbols.return_value = []
     result = await worker.prepare_entries(api, store)
+    api.client.get_symbols.assert_called_once_with(active=True)
     if failed_gate:
         assert result[0]["status"] == "held"
         expected = {
             "trend": "completed-candle",
             "votes": "At least two",
             "position": "Exchange position unavailable",
+            "inactive": "Not an active Binbot symbol",
         }[failed_gate]
         assert any(expected in reason for reason in result[0]["reason"])
+        if failed_gate == "inactive":
+            # Held before any market data is read for it.
+            assert all(
+                call.args != (SYMBOL,) for call in api.market_snapshot.call_args_list
+            )
         assert not worker.evidence_path(SYMBOL).exists()
         return
     assert result[0]["status"] == "ready"
@@ -1457,6 +1469,7 @@ async def test_prepare_warmup_persists_snapshot_and_holds_for_next_observation(
     api.client.get_gainers_losers_series = AsyncMock(
         return_value=[GainersLosersSnapshot.model_validate(leader())]
     )
+    api.client.get_symbols.return_value = [SimpleNamespace(id=SYMBOL)]
     store = WorkflowStore(tmp_path / "state.sqlite3")
     result = await worker.prepare_entries(api, store)
     assert result[0]["status"] == "held"
