@@ -80,7 +80,6 @@ def bot():
         market_type=MarketType.FUTURES,
         name="terminal",
         status="active",
-        dynamic_trailing=False,
         stop_loss=3,
         trailing_profit=4,
         trailing_deviation=2,
@@ -487,7 +486,6 @@ def test_parameter_updates_require_an_open_terminal_futures_bot(bot, changes):
 @pytest.mark.parametrize(
     "changes",
     [
-        {"dynamic_trailing": True},
         {"dynamic_position_sizing": True, "take_profit": 5},
     ],
 )

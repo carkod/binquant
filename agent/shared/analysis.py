@@ -498,7 +498,6 @@ def main() -> int:
                 "entry_price",
                 "entry_mode",
                 "dynamic_position_sizing",
-                "dynamic_trailing",
                 "fiat_order_size",
                 "futures_leverage",
             )

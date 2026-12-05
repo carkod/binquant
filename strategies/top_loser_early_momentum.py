@@ -547,7 +547,6 @@ class TopLoserEarlyMomentum:
                 position=Position.short,
                 market_type=MarketType.FUTURES,
                 cooldown=self.ENTRY_COOLDOWN_MINUTES,
-                dynamic_trailing=True,
                 fiat_order_size=fiat_order_size,
                 stop_loss=stop_loss,
                 trailing=True,

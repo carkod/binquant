@@ -201,10 +201,15 @@ These sources are independently observed, not one atomic snapshot. Disclose
 material timing/coverage differences and avoid claiming persistence from samples.
 
 The model only advises. A local worker shows ONLY changed parameters and a bot
+<<<<<<< Updated upstream
 link in Telegram. In normal mode a human must approve the exact values before
 execution; an explicitly configured, unexpired auto-approval window authorizes
 the local worker to apply notified decisions and report the result. For
 terminal bots with dynamic_trailing=false, approval uses the dashboard's Update
+=======
+link in Telegram; a human must approve the exact values before execution. For
+terminal bots, approval uses the dashboard's Update
+>>>>>>> Stashed changes
 deal semantics, which resets an armed trailing stop before recalculating it.
 Consider that reset explicitly. Widening emergency stop_loss or either trailing
 parameter is allowed when justified above, including for losing or armed bots.
