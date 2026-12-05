@@ -18,7 +18,7 @@ from agent.entry.proposals import (
     EntryProposal,
     gate_description,
     send_auto_entry_notice,
-    send_entry_proposal,
+    send_entry_notice,
 )
 from agent.entry.rules import (
     MIN_ENTRY_SCORE,
@@ -504,15 +504,19 @@ async def submit_entry(
                     "Entry proposal auto-approval did not complete (%s)", status
                 )
         elif config.auto_approval_active(time()):
-            await send_entry_proposal(
+            await send_entry_notice(
                 telegram_bot,
                 config,
-                store,
                 proposal,
                 status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
             )
         else:
-            await send_entry_proposal(telegram_bot, config, store, proposal)
+            await send_entry_notice(
+                telegram_bot,
+                config,
+                proposal,
+                status_line="AUTO-APPROVAL INACTIVE · recommendation not executed",
+            )
         notified = True
     return {
         "status": "recorded",

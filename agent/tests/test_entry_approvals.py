@@ -5,10 +5,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pybinbot import AutotradeSettingsSchema, BotResponse, Status
 from requests import Timeout
-from telegram.error import BadRequest, TimedOut
 
-from agent.entry.proposals import EntryProposal, gate_description, send_entry_proposal
-from agent.exit.approvals import EntryApprovalHandler
+from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.tests.test_agent import bot as bot, config as config, store as store
 
@@ -78,24 +76,6 @@ def test_telegram_delivery_defaults_on_unless_account_explicitly_disables_it(
     api.client.get_autotrade_settings.assert_called_once_with()
 
 
-def callback(proposal, action="approve", user=123, chat=123, message=42):
-    return SimpleNamespace(
-        callback_query=SimpleNamespace(
-            data=f"entry:{proposal.id}:{action}",
-            from_user=SimpleNamespace(id=user),
-            message=SimpleNamespace(chat=SimpleNamespace(id=chat), message_id=message),
-            answer=AsyncMock(),
-            edit_message_reply_markup=AsyncMock(),
-        )
-    )
-
-
-def pending(store, proposal):
-    payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
-    store.create(payload, 123)
-    store.attach_message(payload, 42)
-
-
 def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     p = entry_api.entry_parameters(
         "SOLUSDTM", "short", 100, 104, trailing_profit=3.6, trailing_deviation=1.2
@@ -123,11 +103,11 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
 
 
 @pytest.mark.asyncio
-async def test_compact_entry_message_has_only_terms_and_two_buttons(
-    config, store, entry_proposal
+async def test_compact_entry_message_has_terms_without_action_buttons(
+    config, entry_proposal
 ):
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
-    await send_entry_proposal(telegram, config, store, entry_proposal)
+    await send_entry_notice(telegram, config, entry_proposal)
     message = telegram.send_message.await_args.kwargs
     assert message["text"] == (
         '<b>🔔 <a href="https://production.example/bots/futures/new/XBTUSDTM">XBTUSDTM</a> · LONG</b>\n\n'
@@ -136,10 +116,7 @@ async def test_compact_entry_message_has_only_terms_and_two_buttons(
         "<b>trailing_profit</b>: 3.6%\n<b>trailing_deviation</b>: 1.2%\n"
         '<a href="https://production.example/bots/futures/new/XBTUSDTM">Open dashboard</a>'
     )
-    buttons = message["reply_markup"].inline_keyboard[0]
-    assert [b.text for b in buttons] == ["✅ Approve", "❌ Deny"]
-    assert [b.style for b in buttons] == ["success", "danger"]
-    assert buttons[0].callback_data == f"entry:{entry_proposal.id}:approve"
+    assert message["reply_markup"] is None
     assert message["link_preview_options"].is_disabled
 
 
@@ -150,109 +127,15 @@ async def test_insufficient_funds_message_has_no_approval_buttons(
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
     proposal = entry_proposal.model_copy(update={"available_funds": 9})
 
-    await send_entry_proposal(telegram, config, store, proposal)
+    await send_entry_notice(telegram, config, proposal)
 
     message = telegram.send_message.await_args.kwargs
     assert "<b>available funds</b>: 9 USDT" in message["text"]
     assert "<b>Score</b>" in message["text"]
     assert message["text"].index("available funds") < message["text"].index("Score")
-    assert "exceeds available funds; approval disabled" in message["text"]
+    assert "exceeds available funds; auto-approval skipped" in message["text"]
     assert message["reply_markup"] is None
     assert not store.awaiting_response(proposal.symbol, time())
-
-
-@pytest.mark.asyncio
-async def test_entry_approval_creates_and_activates_exact_payload_once(
-    config, store, entry_proposal, entry_api
-):
-    pending(store, entry_proposal)
-    handler = EntryApprovalHandler(config, store, entry_api)
-    context = Mock(bot=Mock(send_message=AsyncMock()))
-    await handler.handle(callback(entry_proposal), context)
-    # A duplicate delivered to a fresh handler still cannot repeat either write.
-    await EntryApprovalHandler(config, store, entry_api).handle(
-        callback(entry_proposal), context
-    )
-    entry_api.client.create_bot.assert_called_once_with(
-        entry_proposal.parameters.model_dump(mode="json")
-    )
-    entry_api.client.activate_bot.assert_called_once_with(
-        str(entry_api.client.get_bot.return_value.id)
-    )
-    context.bot.send_message.assert_awaited_once()
-    reply = context.bot.send_message.await_args.kwargs
-    assert (
-        f"/bots/futures/edit/{entry_api.client.get_bot.return_value.id}"
-        in reply["text"]
-    )
-    assert "Bot ID" not in reply["text"]
-    assert ">Open bot dashboard</a>" in reply["text"]
-    assert reply["parse_mode"] == "HTML"
-
-
-@pytest.mark.asyncio
-async def test_acknowledgement_failure_does_not_strand_entry_claim(
-    config, store, entry_proposal, entry_api
-):
-    pending(store, entry_proposal)
-    update = callback(entry_proposal)
-    update.callback_query.answer.side_effect = BadRequest("query is too old")
-
-    await EntryApprovalHandler(config, store, entry_api).handle(
-        update, Mock(bot=Mock(send_message=AsyncMock()))
-    )
-
-    entry_api.client.create_bot.assert_called_once()
-    assert store.recent_status()[0]["status"] == "applied"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "action,user,chat,message",
-    [
-        ("deny", 123, 123, 42),
-        ("approve", 999, 123, 42),
-        ("approve", 123, 999, 42),
-        ("approve", 123, 123, 99),
-    ],
-)
-async def test_denied_or_unbound_entry_cannot_open(
-    config, store, entry_proposal, entry_api, action, user, chat, message
-):
-    pending(store, entry_proposal)
-    handler = EntryApprovalHandler(config, store, entry_api)
-    context = Mock(bot=Mock(send_message=AsyncMock()))
-    await handler.handle(callback(entry_proposal, action, user, chat, message), context)
-    entry_api.client.create_bot.assert_not_called()
-    entry_api.client.activate_bot.assert_not_called()
-    if action == "deny":
-        await handler.handle(callback(entry_proposal), context)
-        entry_api.client.create_bot.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_expired_entry_callback_cannot_open(
-    config, store, entry_proposal, entry_api, monkeypatch
-):
-    pending(store, entry_proposal)
-    monkeypatch.setattr(
-        "agent.exit.approvals.time", lambda: entry_proposal.expires_at + 1
-    )
-    await EntryApprovalHandler(config, store, entry_api).handle(
-        callback(entry_proposal), Mock()
-    )
-    entry_api.client.create_bot.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_failed_send_cannot_be_approved(config, store, entry_proposal, entry_api):
-    telegram = Mock(send_message=AsyncMock(side_effect=TimedOut()))
-    with pytest.raises(RuntimeError, match="uncertain"):
-        await send_entry_proposal(telegram, config, store, entry_proposal)
-    await EntryApprovalHandler(config, store, entry_api).handle(
-        callback(entry_proposal), Mock()
-    )
-    entry_api.client.create_bot.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -308,12 +191,14 @@ def test_entry_write_failures_stop_without_repeating_or_compensating(
 def test_created_identity_is_persisted_before_activation(
     entry_api, entry_proposal, store, bot
 ):
-    pending(store, entry_proposal)
-    store.decide(
+    payload = {
+        **entry_proposal.model_dump(mode="json"),
+        "bot_id": entry_proposal.symbol,
+    }
+    store.create(payload, 123)
+    assert store.begin_auto_approval(
         entry_proposal.id,
-        approve=True,
         chat_id=123,
-        message_id=42,
         user_id=123,
         now=time(),
     )
@@ -388,7 +273,7 @@ def test_activation_must_preserve_skill_trailing_terms(
 
 @pytest.mark.asyncio
 async def test_recommendation_description_lists_each_gate_as_a_bullet(
-    config, store, entry_proposal
+    config, entry_proposal
 ):
     evidence = {
         "candidate": {"position": "long", "side": "Rising", "rank": 1},
@@ -419,7 +304,7 @@ async def test_recommendation_description_lists_each_gate_as_a_bullet(
         update={"gate_analysis": gate_description(evidence)}
     )
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
-    await send_entry_proposal(telegram, config, store, proposal)
+    await send_entry_notice(telegram, config, proposal)
     text = telegram.send_message.await_args.kwargs["text"]
     bullets = [line for line in text.splitlines() if line.startswith("• ")]
     assert len(bullets) == len(proposal.gate_analysis)

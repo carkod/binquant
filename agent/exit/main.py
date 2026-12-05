@@ -1,4 +1,4 @@
-"""Exit-parameter evidence, agent decisions and Telegram approval of production updates.
+"""Exit evidence, agent decisions, automatic updates and Telegram commands.
 
 Run locally from the binquant root: uv run python -m agent.exit.main <command>
 """
@@ -20,36 +20,24 @@ from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
-    CallbackQueryHandler,
     MessageHandler,
     filters,
 )
 
-from agent.exit.approvals import (
-    CALLBACK_PATTERN,
-    ENTRY_CALLBACK_PATTERN,
-    ApprovalHandler,
-    EntryApprovalHandler,
+from agent.exit.notifications import (
     maintain_proposals,
-    send_proposal,
 )
 from agent.exit.commands import PANIC_COMMAND_PATTERN, PanicCloseHandler
-from agent.exit.proposals import (
-    ExitDecision,
-    ExitParameters,
-    ExitProposal,
-    exit_parameters,
-)
+from agent.exit.proposals import ExitDecision
 from agent.exit.service import service_status, start_service, stop_service
 from agent.exit.worker import prepare_assessments, submit_decision
 from agent.shared.config import (
     AGENT_DIR,
-    APPROVAL_TIMEOUT_SECONDS,
     ENTRY_DATABASE_PATH,
     configure_logging,
     Config,
 )
-from agent.shared.production import ProductionApi, bot_status_value, validate_manual_bot
+from agent.shared.production import ProductionApi, bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 from agent.shared.telegram_notifications import log_telegram_error
@@ -61,40 +49,10 @@ def listener_lock() -> Generator[None]:
         try:
             flock(lock, LOCK_EX | LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError("The approval listener is already running") from None
-        yield
-
-
-async def check_telegram(config: Config) -> None:
-    async with Bot(config.telegram_token) as bot:
-        info = await bot.get_webhook_info()
-        if info.url:
             raise RuntimeError(
-                "This Telegram bot already has a webhook; use a separate bot"
-            )
-
-
-async def propose(config: Config, args: argparse.Namespace) -> None:
-    api = ProductionApi(config)
-    bot = await asyncio.to_thread(api.get_bot, args.bot_id)
-    validate_manual_bot(bot)
-    before = exit_parameters(bot)
-    values = before.model_dump()
-    values.update(
-        {key: getattr(args, key) for key in values if getattr(args, key) is not None}
-    )
-    now = time()
-    proposal = ExitProposal(
-        bot_id=bot.id,
-        symbol=bot.pair,
-        before=before,
-        after=ExitParameters.model_validate(values),
-        created_at=now,
-        expires_at=now + APPROVAL_TIMEOUT_SECONDS,
-    )
-    async with Bot(config.telegram_token) as telegram_bot:
-        await send_proposal(telegram_bot, config, WorkflowStore(), api, proposal)
-    print(f"Proposal sent: {proposal.id}")
+                "The Telegram command listener is already running"
+            ) from None
+        yield
 
 
 class WorkflowRuntime:
@@ -122,7 +80,7 @@ class WorkflowRuntime:
             )
         )
 
-    async def stop(self, application: Application) -> None:
+    async def stop(self, _application: Application) -> None:
         if self.maintenance_task is not None:
             self.maintenance_task.cancel()
             try:
@@ -139,11 +97,9 @@ class WorkflowRuntime:
 def run_worker(config: Config) -> None:
     api = ProductionApi(config)
     with listener_lock(), asyncio.Runner() as runner:
-        runner.run(check_telegram(config))
+        runner.run(config.check_telegram())
         store = WorkflowStore()
-        handler = ApprovalHandler(config, store, api)
         entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
-        entry_handler = EntryApprovalHandler(config, entry_store, api)
         commands = PanicCloseHandler(config, store, api)
         runtime = WorkflowRuntime(config, api, store, entry_store)
         builder = (
@@ -153,12 +109,6 @@ def run_worker(config: Config) -> None:
             .post_stop(runtime.stop)
         )
         application = builder.build()
-        application.add_handler(
-            CallbackQueryHandler(handler.handle, pattern=CALLBACK_PATTERN)
-        )
-        application.add_handler(
-            CallbackQueryHandler(entry_handler.handle, pattern=ENTRY_CALLBACK_PATTERN)
-        )
         application.add_handler(
             MessageHandler(
                 filters.UpdateType.MESSAGE
@@ -173,7 +123,7 @@ def run_worker(config: Config) -> None:
                 stop_signal, runtime.request_stop, application
             )
         application.run_polling(
-            allowed_updates=["callback_query", "message"],
+            allowed_updates=["message"],
             close_loop=False,
             stop_signals=None,
         )
@@ -246,7 +196,7 @@ def main() -> None:
         help="Legacy compatibility; delivery follows Binbot autotrade settings",
     )
     commands.add_parser(
-        "unwatch", help="Stop recurring exit assessments; keep the approval listener"
+        "unwatch", help="Stop recurring exit assessments; keep the Telegram listener"
     )
     commands.add_parser("watch-status", help="Inspect recurring exit assessments")
     track_status = commands.add_parser(
@@ -258,10 +208,10 @@ def main() -> None:
     )
     untrack_status.add_argument("--bot-id", type=UUID, required=True)
     for command, help_text in (
-        ("start", "Start the persistent local macOS approval listener"),
+        ("start", "Start the persistent local Telegram command listener"),
         ("stop", "Stop the background listener"),
-        ("status", "Show listener and recent proposal state"),
-        ("listen", "Receive approvals in the foreground and apply them"),
+        ("status", "Show listener and recent operation state"),
+        ("listen", "Receive Telegram commands in the foreground"),
     ):
         commands.add_parser(command, help=help_text)
     prepare = commands.add_parser(
@@ -279,12 +229,6 @@ def main() -> None:
         action="store_true",
         help="Legacy compatibility; delivery follows Binbot autotrade settings",
     )
-    proposal_command = commands.add_parser(
-        "propose", help="Send a proposal for one active agent or terminal bot"
-    )
-    proposal_command.add_argument("--bot-id", type=UUID, required=True)
-    for field in ExitParameters.model_fields:
-        proposal_command.add_argument(f"--{field.replace('_', '-')}", type=float)
     args = parser.parse_args()
     if args.command == "watch":
         print(
@@ -316,9 +260,6 @@ def main() -> None:
         return
     config = Config()
     configure_logging()
-    if args.command == "propose":
-        asyncio.run(propose(config, args))
-        return
     if args.command == "track-status":
         asyncio.run(track_bot_status(config, args.bot_id))
         return
@@ -331,11 +272,11 @@ def main() -> None:
         if service_status()["running"]:
             print(json.dumps(service_status(), indent=2))
             return
-        if config != Config(include_environment=False):
+        if config.has_environment_overrides:
             raise RuntimeError(
                 "Background jobs read binquant env files. Put shell overrides in .env or .env.local, or use 'listen'."
             )
-        asyncio.run(check_telegram(config))
+        asyncio.run(config.check_telegram())
         print(json.dumps(start_service(), indent=2))
     elif args.command == "prepare":
         asyncio.run(run_prepare(config, args))

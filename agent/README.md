@@ -15,12 +15,10 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Telegram -->|entry and exit callbacks| Approvals["exit/approvals.py"]
-    Approvals -->|approved or timed auto-approved entry| Shared
-    Approvals --> Exit
     Telegram -->|panic-close command| Commands["exit/commands.py"]
     Commands -->|deactivate bot| Shared
-    Exit -->|approved or timed auto-approved Update deal| Shared
+    Entry -->|timed auto-approved entry| Shared
+    Exit -->|timed auto-approved Update deal| Shared
 ```
 
 Read [entry/SKILL.md](entry/SKILL.md) for `/entry-strategies` and
@@ -34,25 +32,24 @@ Ask your coding agent to run either skill:
 
 | Command | What it does |
 | --- | --- |
-| `/entry-strategies` | Finds potential long or short entries from fresh market evidence and sends compact Telegram proposals; Approve creates the proposed bot, Deny dismisses it. |
-| `/exit-params` | Assesses active futures bots and sends proposed exit-parameter changes to Telegram for your approval. |
+| `/entry-strategies` | Finds potential long or short entries from fresh market evidence and sends compact Telegram notices. Eligible entries are applied during the configured auto-approval window. |
+| `/exit-params` | Assesses active futures bots and sends notices when exit parameters change. Eligible updates are applied during the configured auto-approval window. |
 
 `/entry-strategies` can be narrowed to a symbol, for example
 `/entry-strategies SOLUSDTM`. `/exit-params` always assesses all active bots; a
 symbol or bot UUID in the request does not narrow it. To restrict it, say so
 explicitly, for example "only FOLKSUSDTM".
 
-Ask the agent to start, stop, or check the exit Telegram listener. While it is
-running, approve or deny entry and parameter proposals in Telegram, or send
-`/panic-close FOLKSUSDTM` (`/panic_close FOLKSUSDTM` also works) to immediately
-deactivate the newest active `agent` or legacy `terminal` bot for that symbol.
-Only the configured approver can authorize these actions.
+Ask the agent to start, stop, or check the Telegram command listener. While it
+is running, send `/panic-close FOLKSUSDTM` (`/panic_close FOLKSUSDTM` also works)
+to immediately deactivate the newest active `agent` or legacy `terminal` bot for
+that symbol. Only the configured approver can authorize panic-close commands.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
 filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
-skills" to stop the corresponding schedules. The Telegram approval listener
-remains separate so existing proposals can still be approved or denied.
+skills" to stop the corresponding schedules. The Telegram command listener is
+separate and remains available for panic-close and bot-status tracking.
 
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
 installed Codex CLI logged in with `codex login`, and this computer awake and
@@ -73,19 +70,18 @@ delivery; other values enable it. Local results include the decisions and reason
 Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`,
 to restrict the scope; exit `watch` assesses all active bots without them.
 The legacy `--notify` option is accepted but does not override the account setting.
-When Telegram delivery is enabled, both entry and exit proposals need approval
-through the single listener (`agent.exit.main listen` supervised on Linux). Entry
-messages contain a linked symbol, direction, score, prices, margin, leverage and
+Entry messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
-with available USDT funds above the score and Approve/Deny buttons when required
-margin fits available funds. Trailing is always on for new entry bots,
+with available USDT funds above the score. They have no action buttons. Trailing is always on for new entry bots,
 and its activation/deviation percentages come from the skill decision, not global
 autotrade defaults. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
-61–80 gives 3x and 81–100 gives 5x. Approve creates then
-activates an `agent` futures bot using the displayed size and settings. Deny does
-nothing to production. Entry approval expires with its original evidence; stale
-buttons cannot open a bot. Detailed rationale remains in local history. Logs, launchd files and latest results
+61–80 gives 3x and 81–100 gives 5x. During the configured auto-approval window,
+the worker checks available funds again, creates and activates an `agent` futures
+bot using the displayed size and settings, then reports the result. Outside that
+window, it sends an informational notice and makes no production write. Failed
+or uncertain writes are reported for inspection and never retried automatically.
+Detailed rationale remains in local history. Logs, launchd files and latest results
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 

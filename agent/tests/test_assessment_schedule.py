@@ -23,13 +23,17 @@ from agent.tests.test_agent import bot as bot, config as config, store as store
 
 
 @pytest.fixture
-def scheduled(tmp_path, monkeypatch, config):
+def scheduled(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "SCHEDULE_DIR", tmp_path)
     monkeypatch.setattr(
         schedule, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
     )
     monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
-    monkeypatch.setattr(schedule, "Config", lambda **_: config)
+    monkeypatch.setattr(
+        schedule,
+        "Config",
+        lambda **_: SimpleNamespace(has_environment_overrides=False),
+    )
     return tmp_path
 
 
@@ -120,9 +124,7 @@ def test_foreign_checkout_schedule_is_not_stopped(monkeypatch):
         schedule.stop_schedule("exit")
 
 
-def test_linux_watch_installs_persistent_systemd_user_timer(
-    tmp_path, monkeypatch, config
-):
+def test_linux_watch_installs_persistent_systemd_user_timer(tmp_path, monkeypatch):
     unit_dir = tmp_path / "systemd-user"
     runtime_dir = tmp_path / "runtime"
     monkeypatch.setattr(schedule, "SYSTEMD_UNIT_DIR", unit_dir)
@@ -133,7 +135,11 @@ def test_linux_watch_installs_persistent_systemd_user_timer(
         SimpleNamespace(platform="linux", executable=sys.executable),
     )
     monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
-    monkeypatch.setattr(schedule, "Config", lambda **_: config)
+    monkeypatch.setattr(
+        schedule,
+        "Config",
+        lambda **_: SimpleNamespace(has_environment_overrides=False),
+    )
     monkeypatch.setattr(
         schedule,
         "schedule_status",

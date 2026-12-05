@@ -9,7 +9,7 @@ from uuid import UUID
 from pybinbot import BotModel, FuturesMarketSnapshot, MarketObservation
 from telegram import Bot
 
-from agent.exit.approvals import send_auto_approval_notice, send_proposal
+from agent.exit.notifications import send_auto_approval_notice, send_exit_notice
 from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
@@ -82,7 +82,7 @@ async def prepare_assessments(
     for bot in bots:
         result: dict = {"bot_id": str(bot.id), "symbol": bot.pair}
         if store.awaiting_response(bot.id, time()):
-            results.append({**result, "status": "awaiting-approval"})
+            results.append({**result, "status": "write-in-progress"})
             continue
         evidence: dict = {"symbol": bot.pair}
         try:
@@ -142,7 +142,6 @@ async def prepare_assessments(
             if candle_fallbacks:
                 evidence["candle_fallbacks"] = candle_fallbacks
             if evidence["blockers"]:
-                store.supersede_pending(bot.id)
                 reason = evidence["blockers"]
                 store.record_assessment(
                     bot.id, evidence, {"action": "HOLD", "reason": reason}
@@ -168,7 +167,6 @@ async def prepare_assessments(
                 if isinstance(error, ProductionApiError)
                 else type(error).__name__
             )
-            store.supersede_pending(bot.id)
             store.record_assessment(
                 bot.id, evidence, {"action": "HOLD", "reason": reason}
             )
@@ -197,14 +195,12 @@ async def submit_decision(
     store.record_assessment(bot_id, evidence, decision.model_dump(mode="json"))
     path.unlink()
     if decision.action == "HOLD":
-        store.supersede_pending(bot_id)
         return {"status": "recorded", "action": "HOLD"}
     current = await asyncio.to_thread(api.get_bot, bot_id)
     # Strategy bots are recorded, while agent and legacy terminal bots update.
     if current.name not in MANAGED_MANUAL_BOT_NAMES:
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if exit_parameters(current) != prepared_parameters:
-        store.supersede_pending(bot_id)
         return {
             "status": "superseded",
             "reason": "Bot parameters changed since prepare",
@@ -303,5 +299,10 @@ async def submit_decision(
                 type(error).__name__,
             )
         return {"status": "auto-approved", "proposal": proposal.id}
-    await send_proposal(telegram_bot, config, store, api, proposal)
-    return {"status": "recorded", "action": "UPDATE", "proposal": proposal.id}
+    await send_exit_notice(
+        telegram_bot,
+        config,
+        proposal,
+        status_line="AUTO-APPROVAL INACTIVE · parameters not updated",
+    )
+    return {"status": "recorded", "action": "UPDATE", "proposal": None}

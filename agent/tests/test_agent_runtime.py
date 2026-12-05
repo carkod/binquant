@@ -12,7 +12,6 @@ from pybinbot import FuturesMarketSnapshot, MarketObservation
 from requests import HTTPError, Response, Timeout
 
 from agent.exit import service, worker
-from agent.exit.approvals import cleanup_proposals
 from agent.exit.main import WorkflowRuntime
 from agent.exit.proposals import ExitDecision, ExitParameters
 from agent.exit.worker import decision_proposal, prepare_assessments, submit_decision
@@ -352,7 +351,7 @@ async def test_stale_core_data_holds_without_preparing_evidence_for_a_decision(
 
 
 @pytest.mark.asyncio
-async def test_full_assessment_proposes_exact_agent_values_and_suppresses_duplicates(
+async def test_full_assessment_notifies_outside_auto_approval_window(
     config, bot, store
 ):
     now = time()
@@ -375,10 +374,13 @@ async def test_full_assessment_proposes_exact_agent_values_and_suppresses_duplic
     )
     _, first = await cycle(config, api, store, transport, decision)
     second, submitted = await cycle(config, api, store, transport, decision)
-    assert first[0]["proposal"]
-    assert second[0]["status"] == "awaiting-approval"
-    assert submitted == []
-    transport.send_message.assert_awaited_once()
+    assert first[0]["status"] == "recorded"
+    assert first[0]["proposal"] is None
+    assert second[0]["status"] == "ready"
+    assert submitted[0]["status"] == "recorded"
+    assert submitted[0]["proposal"] is None
+    assert len(submitted) == 1
+    assert transport.send_message.await_count == 2
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
@@ -457,7 +459,7 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
 
 
 @pytest.mark.asyncio
-async def test_widening_only_sends_an_exact_proposal_without_applying_it(
+async def test_widening_notice_outside_auto_approval_window_is_not_applied(
     config, bot, store
 ):
     api = Mock()
@@ -477,7 +479,8 @@ async def test_widening_only_sends_an_exact_proposal_without_applying_it(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=42))
     )
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["proposal"]
+    assert submitted[0]["proposal"] is None
+    assert submitted[0]["status"] == "recorded"
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
@@ -727,13 +730,12 @@ async def test_listener_shutdown_cancels_maintenance_before_waiting_for_approval
 
 
 @pytest.mark.asyncio
-async def test_unanswered_proposal_is_reassessed_and_resent_after_its_response_window(
+async def test_outside_window_notices_never_create_pending_approval_state(
     config, bot, store, monkeypatch
 ):
     clock = [time()]
     for module in (worker, market_context):
         monkeypatch.setattr(module, "time", lambda: clock[0])
-    monkeypatch.setattr("agent.exit.approvals.time", lambda: clock[0])
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     api.get_bot.return_value = bot
@@ -748,29 +750,12 @@ async def test_unanswered_proposal_is_reassessed_and_resent_after_its_response_w
         timeframes=["15m"],
         reason="Fresh evidence supports tightening.",
     )
-    transport = Mock(
-        send_message=AsyncMock(
-            side_effect=[SimpleNamespace(message_id=42), SimpleNamespace(message_id=43)]
-        ),
-        edit_message_reply_markup=AsyncMock(),
-    )
-    await cycle(config, api, store, transport, decision)
-    original = store.recent_status()[0]
-    clock[0] += 899
-    prepared, _ = await cycle(config, api, store, transport, decision)
-    assert prepared[0]["status"] == "awaiting-approval"
-    clock[0] += 1
-    await cleanup_proposals(transport, store, api, clock[0])
-    assert not store.awaiting_response(bot.id, clock[0])
-    clock[0] += 1
-    api.market_snapshot.return_value = market_snapshot(clock[0])
-    mock_production(api, clock[0], bot)
+    transport = Mock(send_message=AsyncMock(), edit_message_reply_markup=AsyncMock())
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["proposal"]
-    assert transport.send_message.await_count == 2
-    fresh = store.recent_status()[0]
-    assert fresh["id"] != original["id"]
-    assert fresh["expires_at"] == clock[0] + 900
+    assert submitted[0]["proposal"] is None
+    assert store.recent_status() == []
+    assert not store.awaiting_response(bot.id, clock[0])
+    assert "AUTO-APPROVAL INACTIVE" in transport.send_message.await_args.kwargs["text"]
     api.update_deal.assert_not_called()
 
 

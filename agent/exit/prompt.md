@@ -33,9 +33,10 @@ the current setting is too tight, and what would invalidate the trend thesis.
 Quantify the proposed stop/activation/trailing prices and the added potential
 loss or profit giveback, using actual position size and the contract multiplier
   without leverage. Widening remains a recommendation, never an instruction for
-  the model to execute a write. The local workflow applies it only through an
-  authorized Telegram callback or an explicitly configured, unexpired
-  auto-approval window. HOLD if the evidence or consequences cannot be assessed.
+  the model to execute a write. The local workflow applies it only during an
+  explicitly configured, unexpired auto-approval window; outside that window,
+  Telegram reporting is informational. HOLD if evidence or consequences cannot
+  be assessed.
 
 Swing structure and room for pullbacks:
 - Establish the broader trend from the supplied 1h/1d evidence, then assess
@@ -151,7 +152,7 @@ Profit preservation after meaningful gains:
 - Explain the observed profit, volatility regime, representative swing/pullback
   size, proposed activation level and implied trailing-stop price in reason.
   Consider fees and expected giveback without claiming an execution guarantee.
-  A prior recommendation is not proof of approval: use the bot's actual current
+  A prior recommendation is not proof that an update was applied: use the bot's actual current
   parameters and armed stop as the existing protection. A fall in profit or
   volatility alone does not justify loosening already tightened protection.
 - Account for Update deal resetting an armed trail. A smaller percentage alone
@@ -160,8 +161,8 @@ Profit preservation after meaningful gains:
   lower for shorts), and check whether activation remains reachable now. If the
   reset weakens existing protection or delays reactivation, quantify and explain
   that consequence explicitly alongside the evidence supporting the wider
-  proposal. An armed trail does not prohibit widening; the configured approval
-  path decides whether to accept the tradeoff. HOLD if the effect cannot be
+  update. An armed trail does not prohibit widening; the configured automatic
+  workflow applies supported changes only within its active window. HOLD if the effect cannot be
   assessed.
 
 All parameter values are percentage points (2.5 means 2.5%). Return all three
@@ -201,22 +202,22 @@ These sources are independently observed, not one atomic snapshot. Disclose
 material timing/coverage differences and avoid claiming persistence from samples.
 
 The model only advises. A local worker shows ONLY changed parameters and a bot
-link in Telegram. In normal mode a human must approve the exact values before
-execution; an explicitly configured, unexpired auto-approval window authorizes
-the local worker to apply notified decisions and report the result. For
+link in Telegram. An explicitly configured, unexpired auto-approval window
+authorizes the local worker to apply notified decisions and report the result.
+Outside the window the notice is informational and no production update is made. For
 manually managed `agent` or legacy `terminal` bots with
-`dynamic_trailing=false`, approval uses the dashboard's Update deal flow, which
+`dynamic_trailing=false`, the update uses the dashboard's Update deal flow, which
 resets an armed trailing stop before recalculating it. Consider that reset
 explicitly. Widening emergency stop_loss or either trailing parameter is allowed
 when justified above, including for losing or armed bots. Do not change
 unrelated settings, leverage, sizing, bot status, strategy, entry or exit orders.
 Strategy bots can be assessed, but only `agent` and legacy `terminal` bots are
-eligible for approval updates. Current exchange position and initial margin are
+eligible for automated updates. Current exchange position and initial margin are
 different quantities. Leverage affects margin, not position PnL or price-move
 risk.
 Structural room is evidence to assess, not proof that prices must return to the
-overall trend. Explain increased risk candidly; the human decides whether to
-approve the exact proposed values.
+overall trend. Explain increased risk candidly; the configured auto-approval
+window determines whether supported values are applied.
 
 HOLD when core data is stale/unavailable, a sizing order is pending, or there is
 insufficient support for a change. Your methods, timeframes and reason are saved

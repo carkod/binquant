@@ -12,7 +12,7 @@ from agent.shared.store import WorkflowStore
 
 
 @pytest.mark.parametrize("key", ["symbol", "bot_id", "subject_id"])
-def test_shared_store_preserves_existing_history_and_pending_approvals(tmp_path, key):
+def test_shared_store_preserves_existing_history(tmp_path, key):
     path = tmp_path / "state.sqlite3"
     subject = "SOLUSDTM" if key == "symbol" else str(uuid4())
     earlier = {"action": "HOLD", "reason": "Wait for confirmed structure"}
@@ -30,33 +30,13 @@ def test_shared_store_preserves_existing_history_and_pending_approvals(tmp_path,
             f"INSERT INTO assessments ({key}, recorded_at, evidence, decision) VALUES (?, ?, ?, ?)",
             (subject, time(), "{}", json.dumps(earlier)),
         )
-    proposal: dict = {
-        "id": uuid4().hex,
-        "bot_id": str(uuid4()),
-        "expires_at": time() + 900,
-        "before": {"stop_loss": 3},
-        "after": {"stop_loss": 2.5},
-    }
     store = WorkflowStore(path)
     assert store.previous_decision(subject) == earlier
-    store.create(proposal, 123)
-    store.attach_message(proposal, 42)
     reloaded = WorkflowStore(path)
     assert reloaded.previous_decision(subject) == earlier
-    assert reloaded.recent_status()[0]["status"] == "pending"
-    recovered = reloaded.decide(
-        proposal["id"],
-        approve=True,
-        chat_id=123,
-        message_id=42,
-        user_id=123,
-        now=time(),
-    )
-    assert recovered == proposal
     reloaded.record_assessment(subject, {}, {"action": "UPDATE"})
     replayed = WorkflowStore(path)
     assert replayed.previous_decision(subject) == {"action": "UPDATE"}
-    assert replayed.recent_status()[0]["status"] == "applying"
 
 
 def test_one_store_handles_symbol_bot_history_and_ranking_observations(tmp_path):
@@ -125,6 +105,33 @@ def test_unknown_schema_version_is_reported_without_discarding_data(tmp_path):
         WorkflowStore(path)
     with closing(connect(path)) as db:
         assert db.execute("SELECT message FROM preserved").fetchone()[0] == "keep this"
+
+
+def test_automatic_write_cleanup_preserves_claimed_write_after_deadline(tmp_path):
+    store = WorkflowStore(tmp_path / "state.sqlite3")
+    now = time()
+    bot_id = uuid4()
+    for proposal_id in ("claimed", "unclaimed", "settled"):
+        store.create(
+            {"id": proposal_id, "bot_id": str(bot_id), "expires_at": now + 60},
+            123,
+        )
+    assert store.begin_auto_approval("claimed", chat_id=123, user_id=123, now=now)
+    store.finish("settled", applied=True)
+
+    store.cleanup(now + 120)
+
+    assert store.recent_status() == [
+        {
+            "id": "claimed",
+            "bot_id": str(bot_id),
+            "status": "applying",
+            "expires_at": now + 60,
+        }
+    ]
+    assert store.awaiting_response(bot_id, now + 120)
+    assert store.claim_panic_command(123, 1, 123, "SOLUSDTM")
+    assert not store.begin_panic_close(123, 1, bot_id)
 
 
 def test_incompatible_table_shape_is_not_silently_reset(tmp_path):

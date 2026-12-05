@@ -184,7 +184,7 @@ class ProductionApi:
             settings = self.client.get_autotrade_settings()
             metadata = self.client.get_single_symbol(symbol)
         if settings.fiat != "USDT" or settings.exchange_id != "kucoin":
-            raise ValueError("Entry approvals require KuCoin USDT settings")
+            raise ValueError("Entry creation requires KuCoin USDT settings")
         if futures_leverage is not None and not 1 <= futures_leverage <= 5:
             raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0:
@@ -231,13 +231,13 @@ class ProductionApi:
     def open_entry(
         self, parameters: BotBase, expires_at: float, on_created: Callable[[UUID], None]
     ) -> BotModel:
-        """Create then activate the exact approved payload once through BinbotApi."""
+        """Create then activate the validated payload once through BinbotApi."""
         if (
             parameters.name != ENTRY_BOT_NAME
             or parameters.market_type != MarketType.FUTURES
             or not parameters.pair.endswith("USDTM")
         ):
-            raise ValueError("Only agent USDT futures entries can be approved")
+            raise ValueError("Only agent USDT futures entries can be created")
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
         if (
@@ -245,7 +245,7 @@ class ProductionApi:
             or not 0 < parameters.trailing_deviation < parameters.trailing_profit
         ):
             raise ValueError(
-                "Approved entries require enabled trailing with valid protection parameters"
+                "Entry creation requires enabled trailing with valid protection parameters"
             )
         if parameters.fiat_order_size > self.available_funds():
             raise ValueError("Available USDT funds are below the required entry margin")
@@ -285,7 +285,7 @@ class ProductionApi:
         ):
             if getattr(response.data, field) != getattr(parameters, field):
                 raise ProductionApiError(
-                    "Created bot terms differ from approval; inactive bot retained for inspection"
+                    "Created bot terms differ from the decision; inactive bot retained for inspection"
                 )
         if expires_at <= time():
             raise ValueError(
@@ -350,9 +350,9 @@ class ProductionApi:
         after: dict[str, float],
         expires_at: float,
     ) -> None:
-        """Save approved exit parameters and run the terminal's Update deal flow.
+        """Save validated exit parameters and run the terminal's Update deal flow.
 
-        The caller owns Telegram approval. Expected values and expiry guard
+        The caller owns the auto-approval claim. Expected values and expiry guard
         this non-atomic save/activate operation against superseded proposals.
         """
         fields = {"stop_loss", "trailing_profit", "trailing_deviation"}
@@ -382,6 +382,10 @@ class ProductionApi:
             getattr(saved_bot, key) != value for key, value in after.items()
         ):
             raise ValueError("Bot parameters changed while saving this update")
+        if expires_at <= time():
+            raise ValueError(
+                "The proposal expired after saving; activation was not attempted"
+            )
         with production_errors("Update deal"):
             response = self.client.activate_bot(str(bot.id))
         checked_write(response, "Update deal")
