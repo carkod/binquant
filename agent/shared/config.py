@@ -2,7 +2,6 @@
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
 from os import environ
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -20,13 +19,6 @@ ENTRY_RUNTIME_DIR = RUNTIME_DIR / "entry"
 APPROVAL_TIMEOUT_SECONDS = 15 * 60
 
 
-class _Unset:
-    pass
-
-
-_UNSET = _Unset()
-
-
 @dataclass(frozen=True)
 class Config:
     """Load agent settings from binquant's env files and optional shell overrides."""
@@ -38,7 +30,6 @@ class Config:
     telegram_token: str = field(repr=False)
     chat_id: int
     approver_id: int
-    auto_approve_until: float | None = None
     has_environment_overrides: bool = field(
         init=False, default=False, repr=False, compare=False
     )
@@ -54,7 +45,6 @@ class Config:
         telegram_token: str | None = None,
         chat_id: int | None = None,
         approver_id: int | None = None,
-        auto_approve_until: float | None | _Unset = _UNSET,
     ) -> None:
         values: dict[str, str] = {}
         for path in (REPOSITORY_DIR / ".env", REPOSITORY_DIR / ".env.local"):
@@ -84,7 +74,7 @@ class Config:
             {key: value for key, value in explicit_values.items() if value is not None}
         )
 
-        resolved = self._resolve_values(values, auto_approve_until)
+        resolved = self._resolve_values(values)
         has_environment_overrides = False
         if include_environment:
             file_values.update(
@@ -95,7 +85,7 @@ class Config:
                 }
             )
             try:
-                file_resolved = self._resolve_values(file_values, auto_approve_until)
+                file_resolved = self._resolve_values(file_values)
             except ValueError:
                 # Shell-only required settings cannot be reproduced by a background job.
                 has_environment_overrides = True
@@ -107,7 +97,7 @@ class Config:
 
     @classmethod
     def _resolve_values(
-        cls, values: dict[str, str], auto_approve_until: float | None | _Unset
+        cls, values: dict[str, str]
     ) -> dict[str, str | int | float | None]:
         """Parse effective settings identically for shell and file configuration."""
         required = (
@@ -136,26 +126,6 @@ class Config:
         if approver_id <= 0:
             raise ValueError("The Telegram approver must be a positive user ID")
 
-        parsed_auto_approve_until = None
-        if not isinstance(auto_approve_until, _Unset):
-            parsed_auto_approve_until = auto_approve_until
-        else:
-            auto_approve_value = values.get("AI_WORKFLOW_AUTO_APPROVE_UNTIL")
-            if auto_approve_value:
-                try:
-                    auto_approve_at = datetime.fromisoformat(
-                        auto_approve_value.replace("Z", "+00:00")
-                    )
-                except ValueError:
-                    raise ValueError(
-                        "AI_WORKFLOW_AUTO_APPROVE_UNTIL must be an ISO 8601 timestamp"
-                    ) from None
-                if auto_approve_at.tzinfo is None:
-                    raise ValueError(
-                        "AI_WORKFLOW_AUTO_APPROVE_UNTIL must include a timezone"
-                    )
-                parsed_auto_approve_until = auto_approve_at.timestamp()
-
         return {
             "api_base_url": api_url,
             "service_email": values["SERVICE_EMAIL"],
@@ -164,7 +134,6 @@ class Config:
             "telegram_token": values["TELEGRAM_AGENT_BOT_KEY"],
             "chat_id": chat_id,
             "approver_id": approver_id,
-            "auto_approve_until": parsed_auto_approve_until,
         }
 
     async def check_telegram(self) -> None:
@@ -189,9 +158,6 @@ class Config:
         """Fallback for older env files without an explicit dashboard URL."""
         parts = urlsplit(api_url)
         return urlunsplit((parts.scheme, parts.netloc.removeprefix("api."), "", "", ""))
-
-    def auto_approval_active(self, now: float) -> bool:
-        return self.auto_approve_until is not None and now < self.auto_approve_until
 
     def bot_dashboard_url(self, bot_id: UUID | str) -> str:
         return f"{self.terminal_url}/bots/futures/edit/{bot_id}"

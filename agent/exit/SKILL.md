@@ -1,6 +1,6 @@
 ---
 name: exit-params
-description: Assess active KuCoin futures bot exits, apply supported changes during the configured auto-approval window, and operate the Telegram listener for panic-close commands.
+description: Assess active KuCoin futures bot exits, apply supported changes automatically after production checks, and operate the Telegram listener for panic-close commands.
 ---
 
 # Exit parameter workflow
@@ -123,11 +123,9 @@ proposal.
 
 ## Production and automatic update boundaries
 
-Temporary auto-approval is controlled by
-`AI_WORKFLOW_AUTO_APPROVE_UNTIL`, a timezone-aware ISO 8601 timestamp loaded
-from local configuration. It affects only notified assessment decisions, expires
-automatically at that instant, and is disabled when unset or expired. Existing
-hard data, ownership, bot-type and write-safety checks remain in force.
+Eligible notified decisions are applied automatically without an expiry window.
+Existing hard data, ownership, bot-type and write-safety checks remain in force,
+including evidence and proposal freshness deadlines.
 When an exit update is applied to a legacy `terminal` bot, the update
 renames it to `agent`; it is then managed under the same name as newly created
 entry bots.
@@ -149,12 +147,9 @@ bar-count and coverage checks to fallback bars. Missing or insufficient 3m,
 5m or 15m candles still keeps current parameters. The 15m source remains the
 Binbot snapshot.
 
-During an explicitly configured temporary
-auto-approval window, notified UPDATE decisions are atomically claimed and
-applied. Telegram receives a result message marked `AUTO-APPROVED` after
+Eligible notified UPDATE decisions are atomically claimed and applied. Telegram receives a result message marked `AUTO-APPROVED` after
 success; failed or uncertain updates are reported for inspection and never
-retried automatically. Outside the window, notices are informational and no
-production update is made. A supported update applies to any active futures
+retried automatically. A supported update applies to any active futures
 `agent` or legacy `terminal` bot with an open position, whatever its trailing or
 sizing settings. Bots of other strategy names are assessed and recorded but
 never updated; streaming keeps control of them.

@@ -351,9 +351,7 @@ async def test_stale_core_data_holds_without_preparing_evidence_for_a_decision(
 
 
 @pytest.mark.asyncio
-async def test_full_assessment_notifies_outside_auto_approval_window(
-    config, bot, store
-):
+async def test_full_assessment_automatically_applies_and_notifies(config, bot, store):
     now = time()
     api = Mock()
     api.active_futures_bots.return_value = [bot]
@@ -374,18 +372,18 @@ async def test_full_assessment_notifies_outside_auto_approval_window(
     )
     _, first = await cycle(config, api, store, transport, decision)
     second, submitted = await cycle(config, api, store, transport, decision)
-    assert first[0]["status"] == "recorded"
-    assert first[0]["proposal"] is None
+    assert first[0]["status"] == "auto-approved"
+    assert first[0]["proposal"] is not None
     assert second[0]["status"] == "ready"
-    assert submitted[0]["status"] == "recorded"
-    assert submitted[0]["proposal"] is None
+    assert submitted[0]["status"] == "auto-approved"
+    assert submitted[0]["proposal"] is not None
     assert len(submitted) == 1
     assert transport.send_message.await_count == 2
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
     )
-    api.update_deal.assert_not_called()
+    assert api.update_deal.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -459,9 +457,7 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
 
 
 @pytest.mark.asyncio
-async def test_widening_notice_outside_auto_approval_window_is_not_applied(
-    config, bot, store
-):
+async def test_supported_widening_is_automatically_applied(config, bot, store):
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     api.get_bot.return_value = bot
@@ -479,14 +475,14 @@ async def test_widening_notice_outside_auto_approval_window_is_not_applied(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=42))
     )
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["proposal"] is None
-    assert submitted[0]["status"] == "recorded"
+    assert submitted[0]["proposal"] is not None
+    assert submitted[0]["status"] == "auto-approved"
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
     )
     transport.send_message.assert_awaited_once()
-    api.update_deal.assert_not_called()
+    api.update_deal.assert_called_once()
 
 
 def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(bot):
@@ -730,7 +726,7 @@ async def test_listener_shutdown_cancels_maintenance_before_waiting_for_approval
 
 
 @pytest.mark.asyncio
-async def test_outside_window_notices_never_create_pending_approval_state(
+async def test_auto_update_settles_without_pending_manual_approval_state(
     config, bot, store, monkeypatch
 ):
     clock = [time()]
@@ -752,11 +748,11 @@ async def test_outside_window_notices_never_create_pending_approval_state(
     )
     transport = Mock(send_message=AsyncMock(), edit_message_reply_markup=AsyncMock())
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["proposal"] is None
-    assert store.recent_status() == []
+    assert submitted[0]["status"] == "auto-approved"
+    assert store.recent_status()[0]["status"] == "applied"
     assert not store.awaiting_response(bot.id, clock[0])
-    assert "AUTO-APPROVAL INACTIVE" in transport.send_message.await_args.kwargs["text"]
-    api.update_deal.assert_not_called()
+    assert "AUTO-APPROVED" in transport.send_message.await_args.kwargs["text"]
+    api.update_deal.assert_called_once()
 
 
 def test_production_api_uses_binquant_service_login_not_backend_domain(
