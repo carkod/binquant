@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.15"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -196,7 +196,7 @@ requires-dist = [
     { name = "numpy", specifier = "==2.5.4" },
     { name = "pandas", specifier = "==3.1.1" },
     { name = "passlib" },
-    { name = "pybinbot", specifier = ">=2.2.1" },
+    { name = "pybinbot", specifier = ">=2.2.3" },
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.2.0" },
     { name = "python-jose" },
@@ -779,7 +779,7 @@ wheels = [
 
 [[package]]
 name = "pybinbot"
-version = "2.2.1"
+version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -794,9 +794,9 @@ dependencies = [
     { name = "requests" },
     { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4b/a7/7b8c4d62724a8b14efe2ea005ef273bd5a04631b0b8bb6a0b9c1fa4b3341/pybinbot-2.2.1.tar.gz", hash = "sha256:5511a1d6009b01da7178c66d51bdef7eaeaa05ec63c29fcfc7e5d0ab140bc9fd", size = 113954, upload-time = "2026-12-05T00:37:39.028Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f3/6c/b843a0b19335e741c46171781468ffb68aca1442e0cf9370e069b423a79f/pybinbot-2.2.3.tar.gz", hash = "sha256:ec97664c238ed0a6e7d6a257f782a8a000613a140b8640cd1a3578ad7dada92f", size = 115146, upload-time = "2026-12-05T18:11:20.547Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/f1/b605cbf04601c2712b04f452524be42007cf0d264813546a55230de8af1a/pybinbot-2.2.1-py3-none-any.whl", hash = "sha256:e15e8280dfd794829031fc18a8c082bef1899684a62db46331341a016b24cf63", size = 93578, upload-time = "2026-12-05T00:37:37.743Z" },
+    { url = "https://files.pythonhosted.org/packages/86/a1/3b415d1d8cc5d10902ef76673868eed45facc2d299882b8a44b8229889d3/pybinbot-2.2.3-py3-none-any.whl", hash = "sha256:0dfd1af40b72702e35fbe1217d5d49febc2d7f137c8824504d9236b75f3ea00b", size = 94056, upload-time = "2026-12-05T18:11:19.217Z" },
 ]
 
 [[package]]
