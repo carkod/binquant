@@ -283,10 +283,20 @@ async def prepare_entries(
                     evidence["candle_fallbacks"] = candle_fallbacks
                 blockers.extend(evidence["blockers"])
                 if not blockers:
-                    position = GetPositionDetailsResp.model_validate(
-                        evidence["exchange_position"]
-                    )
-                    if position.current_qty is None or position.current_qty != 0:
+                    # A failed position read is stored as None with a warning;
+                    # name it instead of failing validation on a missing value.
+                    exchange_position = evidence.get("exchange_position")
+                    if exchange_position is None:
+                        blockers.append(
+                            "Exchange position unavailable; a confirmed flat "
+                            "exchange position is required"
+                        )
+                    elif (
+                        GetPositionDetailsResp.model_validate(
+                            exchange_position
+                        ).current_qty
+                        != 0
+                    ):
                         blockers.append(
                             "A confirmed flat exchange position is required"
                         )

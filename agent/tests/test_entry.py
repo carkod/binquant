@@ -985,7 +985,12 @@ async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, pr
             evidence,
         )
     )
-    await asyncio.sleep(0.01)
+    # Cancel only once the write is running; a fixed delay raced the setup.
+    for _ in range(400):
+        if api.open_entry.called:
+            break
+        await asyncio.sleep(0.005)
+    assert api.open_entry.called
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -1270,7 +1275,7 @@ def test_two_of_three_entry_confirmations_count_distinct_sources(
 @pytest.mark.parametrize("position", [Position.long, Position.short])
 @pytest.mark.parametrize("counter_breadth", [False, True])
 @pytest.mark.parametrize("opposing_flow_and_thin_book", [False, True])
-@pytest.mark.parametrize("failed_gate", [None, "trend", "votes"])
+@pytest.mark.parametrize("failed_gate", [None, "trend", "votes", "position"])
 async def test_prepare_entry_combines_production_context_with_directional_gates(
     tmp_path,
     monkeypatch,
@@ -1374,10 +1379,16 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         market.sources["book"].data.update(bids=[[109.9, 110.1]], asks=[[110.1, 109.9]])
         for trade in market.sources["trades"].data:
             trade["side"] = "sell" if position == Position.long else "buy"
+    elif failed_gate == "position":
+        api.client.get_futures_position.side_effect = RuntimeError("down")
     result = await worker.prepare_entries(api, store)
     if failed_gate:
         assert result[0]["status"] == "held"
-        expected = "completed-candle" if failed_gate == "trend" else "At least two"
+        expected = {
+            "trend": "completed-candle",
+            "votes": "At least two",
+            "position": "Exchange position unavailable",
+        }[failed_gate]
         assert any(expected in reason for reason in result[0]["reason"])
         assert not worker.evidence_path(SYMBOL).exists()
         return

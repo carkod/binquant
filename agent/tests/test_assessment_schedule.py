@@ -502,7 +502,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
 
 
 @pytest.mark.asyncio
-async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reject_expired_entries(
+async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     tmp_path, monkeypatch, config
 ):
     clock = [time()]
@@ -555,7 +555,8 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
                         "symbol": symbol,
                         "captured_at": clock[0],
                         "eligible_until": clock[0]
-                        + (5 if symbol == "EXPIREDUSDTM" else 90),
+                        # Decided at +2s, submitted at +4s: expires in between.
+                        + (3 if symbol == "EXPIREDUSDTM" else 90),
                         "candidate": {
                             "symbol": symbol,
                             "position": "long",
@@ -587,15 +588,31 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
     )
 
+    decided = []
+    sent_before_decision = []
+
     async def decide(_workflow, path):
-        assert telegram.send_message.await_count == 0
         evidence = json.loads(path.read_text())["evidence"]
         assert clock[0] < evidence["eligible_until"]
+        decided.append(evidence["symbol"])
+        sent_before_decision.append(telegram.send_message.await_count)
         clock[0] += 2
         return decisions[evidence["symbol"]]
 
     monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
     results = await decision_runner.assess_once("entry", notify=False)
+    # Highest prepared score first, before any model call.
+    assert decided == [
+        "HELDUSDTM",
+        "EXPIREDUSDTM",
+        "HIGHUSDTM",
+        "TIEAUSDTM",
+        "TIEBUSDTM",
+        "LOWUSDTM",
+    ]
+    # Each ENTER is sent straight after its own decision, not after all of them:
+    # HOLD and the expired entry send nothing, the others one message each.
+    assert sent_before_decision == [0, 0, 0, 1, 2, 3]
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
     assert [message.split('">')[1].split("</a>")[0] for message in messages] == [
         "HIGHUSDTM",
@@ -616,43 +633,64 @@ async def test_telegram_entry_recommendations_are_ranked_by_final_score_and_reje
 
 
 @pytest.mark.asyncio
-async def test_entry_submission_order_uses_prepared_score_not_decision_score(
+async def test_entry_order_uses_prepared_score_not_decision_score(
     tmp_path, config, store, monkeypatch
 ):
     rows = []
-    decisions = []
+    decisions = {}
+    # Prepared order puts the low prepared score first; the decisions claim the
+    # opposite scores, which must not change the order.
     for symbol, prepared_score, decision_score in (
-        ("AUTHORITATIVEUSDTM", 90, 21),
         ("UNVERIFIEDUSDTM", 30, 99),
+        ("AUTHORITATIVEUSDTM", 90, 21),
     ):
         path = tmp_path / f"{symbol}.json"
         path.write_text(
-            json.dumps({"evidence": {"symbol": symbol, "score": prepared_score}})
-        )
-        rows.append({"symbol": symbol, "evidence_file": str(path)})
-        decisions.append(
-            EntryDecision(
-                action="HOLD",
-                score=decision_score,
-                entry_price=None,
-                invalidation_price=None,
-                trailing_profit=None,
-                trailing_deviation=None,
-                methods=["trend"],
-                timeframes=["15m"],
-                reason="Observed momentum.",
+            json.dumps(
+                {
+                    "evidence": {
+                        "symbol": symbol,
+                        "score": prepared_score,
+                        "captured_at": time(),
+                    }
+                }
             )
         )
+        rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
+        decisions[symbol] = EntryDecision(
+            action="HOLD",
+            score=decision_score,
+            entry_price=None,
+            invalidation_price=None,
+            trailing_profit=None,
+            trailing_deviation=None,
+            methods=["trend"],
+            timeframes=["15m"],
+            reason="Observed momentum.",
+        )
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
+    monkeypatch.setattr(
+        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
+    )
+
+    async def decide(_workflow, path):
+        return decisions[json.loads(path.read_text())["evidence"]["symbol"]]
+
     submitted = []
 
     async def submit(_config, _api, _store, _telegram, symbol, _decision):
         submitted.append(symbol)
         return {"status": "recorded"}
 
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
     monkeypatch.setattr(decision_runner, "submit_entry", submit)
-    await decision_runner.submit_ranked_entries(
-        config, Mock(), store, None, list(zip(rows, decisions, strict=True))
-    )
+
+    await decision_runner.assess_once("entry")
+
     assert submitted == ["AUTHORITATIVEUSDTM", "UNVERIFIEDUSDTM"]
 
 

@@ -41,33 +41,6 @@ def _prepared_entry_score(row: dict) -> int:
         return -1
 
 
-async def submit_ranked_entries(
-    config: Config,
-    api: ProductionApi,
-    store: WorkflowStore,
-    telegram_bot: Bot | None,
-    assessments: list[tuple[dict, EntryDecision]],
-) -> list[dict]:
-    """Publish the cycle's decisions by final score; recheck validity at delivery."""
-    results = []
-    for row, decision in sorted(
-        assessments, key=lambda item: _prepared_entry_score(item[0]), reverse=True
-    ):
-        path = Path(row["evidence_file"])
-        try:
-            result = await submit_entry(
-                config, api, store, telegram_bot, row["symbol"], decision
-            )
-            results.append(
-                {**row, **result, "decision": decision.model_dump(mode="json")}
-            )
-        except Exception as error:
-            results.append({**row, "status": "error", "reason": type(error).__name__})
-        finally:
-            path.unlink(missing_ok=True)
-    return results
-
-
 async def decide_from_evidence(
     workflow: Workflow, path: Path
 ) -> EntryDecision | ExitDecision:
@@ -183,14 +156,25 @@ async def assess_once(
         prepared = await prepare_entries(api, store, symbol=symbol)
     else:
         prepared = await prepare_assessments(api, store, symbol=symbol, bot_id=bot_id)
+    if workflow == "entry":
+        # Funds go to the best candidates first. The worker's prepared score is
+        # authoritative (a decision with another score is rejected), so the
+        # order is known before any model call. Each entry is then decided and
+        # submitted at once, instead of waiting for every other decision while
+        # its evidence ages.
+        prepared = sorted(
+            prepared,
+            key=lambda row: (
+                _prepared_entry_score(row) if row["status"] == "ready" else -1
+            ),
+            reverse=True,
+        )
     results = []
-    pending_entries: list[tuple[dict, EntryDecision]] = []
     for row in prepared:
         if row["status"] != "ready":
             results.append(row)
             continue
         path = Path(row["evidence_file"])
-        queued = False
         try:
             # Earlier decisions can consume most of the next target's freshness
             # window. Refresh only that target before handing it to the model.
@@ -220,12 +204,14 @@ async def assess_once(
             decision = await decide_from_evidence(workflow, path)
             if isinstance(decision, EntryDecision):
                 if notify:
-                    pending_entries.append((row, decision))
-                    queued = True
-                    continue
-                result = await submit_entry(
-                    config, api, store, None, row["symbol"], decision
-                )
+                    async with Bot(config.telegram_token) as telegram:
+                        result = await submit_entry(
+                            config, api, store, telegram, row["symbol"], decision
+                        )
+                else:
+                    result = await submit_entry(
+                        config, api, store, None, row["symbol"], decision
+                    )
             else:
                 identifier = UUID(row["bot_id"])
                 if notify:
@@ -244,13 +230,5 @@ async def assess_once(
             # Errors can embed request URLs or model text; persist only their type.
             results.append({**row, "status": "error", "reason": type(error).__name__})
         finally:
-            if not queued:
-                path.unlink(missing_ok=True)
-    if pending_entries:
-        async with Bot(config.telegram_token) as telegram:
-            results.extend(
-                await submit_ranked_entries(
-                    config, api, store, telegram, pending_entries
-                )
-            )
+            path.unlink(missing_ok=True)
     return results
