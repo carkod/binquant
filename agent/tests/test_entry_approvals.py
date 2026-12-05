@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pybinbot import AutotradeSettingsSchema, BotResponse, Status
 from requests import Timeout
+from telegram.error import NetworkError
 
+from agent.entry.worker import auto_approve_entry
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.tests.test_agent import bot as bot, config as config, store as store
@@ -23,7 +25,9 @@ def entry_api(bot):
         trailing_profit=2.3,
         trailing_deviation=1.63,
     )
-    api.client.get_single_symbol.return_value = SimpleNamespace(futures_leverage=2)
+    api.client.get_single_symbol.return_value = SimpleNamespace(
+        futures_leverage=2, price_precision=2, qty_precision=0
+    )
     api.client.get_bots.return_value = []
     api.client.get_futures_position.return_value = SimpleNamespace(current_qty=0)
     api.client.get_available_fiat.return_value = 100
@@ -100,6 +104,48 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     )
     assert scored.futures_leverage == 5
     entry_api.client.create_bot.assert_not_called()
+
+
+def test_entry_parameters_round_to_exchange_precision(entry_api):
+    entry_api.client.get_single_symbol.return_value = SimpleNamespace(
+        futures_leverage=2, price_precision=3, qty_precision=0
+    )
+    p = entry_api.entry_parameters(
+        "SOLUSDTM",
+        "long",
+        100.12345,
+        96.98765,
+        trailing_profit=3.6049,
+        trailing_deviation=1.2051,
+    )
+    # Entry 100.123 and invalidation 96.988: 3.135 / 100.123 = 3.131%.
+    assert p.stop_loss == 3.13
+    assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.21
+
+
+def test_entry_parameters_reject_a_precision_that_collapses_the_price(entry_api):
+    entry_api.client.get_single_symbol.return_value = SimpleNamespace(
+        futures_leverage=2, price_precision=0, qty_precision=0
+    )
+    with pytest.raises(ValueError, match="price precision"):
+        entry_api.entry_parameters(
+            "SOLUSDTM", "long", 0.1234, 0.1198, trailing_profit=3, trailing_deviation=1
+        )
+
+
+def test_entry_parameters_reject_levels_equal_after_rounding(entry_api):
+    entry_api.client.get_single_symbol.return_value = SimpleNamespace(
+        futures_leverage=2, price_precision=1, qty_precision=0
+    )
+    with pytest.raises(ValueError, match="wrong side"):
+        entry_api.entry_parameters(
+            "SOLUSDTM",
+            "long",
+            1000.04,
+            1000.01,
+            trailing_profit=3,
+            trailing_deviation=1,
+        )
 
 
 @pytest.mark.asyncio
@@ -328,3 +374,18 @@ async def test_recommendation_description_lists_each_gate_as_a_bullet(
     assert "Open dashboard</a>" in text
     assert "<b>Trailing</b>: on" in text
     assert len(text) < 4096
+
+
+@pytest.mark.asyncio
+async def test_failed_notice_after_unclaimed_entry_does_not_raise(
+    config, store, entry_api, entry_proposal, monkeypatch
+):
+    monkeypatch.setattr(store, "begin_auto_approval", Mock(return_value=False))
+    telegram = Mock(send_message=AsyncMock(side_effect=NetworkError("down")))
+
+    status = await auto_approve_entry(
+        config, entry_api, store, telegram, entry_proposal, {}
+    )
+
+    assert status == "auto-approval-skipped"
+    entry_api.client.create_bot.assert_not_called()

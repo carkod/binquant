@@ -32,11 +32,9 @@ Explain the specific observations and timeframes supporting every increase, why
 the current setting is too tight, and what would invalidate the trend thesis.
 Quantify the proposed stop/activation/trailing prices and the added potential
 loss or profit giveback, using actual position size and the contract multiplier
-  without leverage. Widening remains a recommendation, never an instruction for
-  the model to execute a write. The local workflow applies it only during an
-  explicitly configured, unexpired auto-approval window; outside that window,
-  Telegram reporting is informational. HOLD if evidence or consequences cannot
-  be assessed.
+without leverage. The model recommends values; the local workflow applies
+eligible decisions automatically after production and freshness checks. HOLD if
+evidence or consequences cannot be assessed.
 
 Swing structure and room for pullbacks:
 - Establish the broader trend from the supplied 1h/1d evidence, then assess
@@ -162,7 +160,7 @@ Profit preservation after meaningful gains:
   reset weakens existing protection or delays reactivation, quantify and explain
   that consequence explicitly alongside the evidence supporting the wider
   update. An armed trail does not prohibit widening; the configured automatic
-  workflow applies supported changes only within its active window. HOLD if the effect cannot be
+  workflow applies supported changes after production and freshness checks. HOLD if the effect cannot be
   assessed.
 
 All parameter values are percentage points (2.5 means 2.5%). Return all three
@@ -202,9 +200,8 @@ These sources are independently observed, not one atomic snapshot. Disclose
 material timing/coverage differences and avoid claiming persistence from samples.
 
 The model only advises. A local worker shows ONLY changed parameters and a bot
-link in Telegram. An explicitly configured, unexpired auto-approval window
-authorizes the local worker to apply notified decisions and report the result.
-Outside the window the notice is informational and no production update is made. For
+link in Telegram. The local worker applies eligible notified decisions
+automatically after production and freshness checks and reports the result. For
 manually managed `agent` or legacy `terminal` bots with
 `dynamic_trailing=false`, the update uses the dashboard's Update deal flow, which
 resets an armed trailing stop before recalculating it. Consider that reset
@@ -216,8 +213,8 @@ eligible for automated updates. Current exchange position and initial margin are
 different quantities. Leverage affects margin, not position PnL or price-move
 risk.
 Structural room is evidence to assess, not proof that prices must return to the
-overall trend. Explain increased risk candidly; the configured auto-approval
-window determines whether supported values are applied.
+overall trend. Explain increased risk candidly; the local worker validates supported values
+before applying them.
 
 HOLD when core data is stale/unavailable, a sizing order is pending, or there is
 insufficient support for a change. Your methods, timeframes and reason are saved

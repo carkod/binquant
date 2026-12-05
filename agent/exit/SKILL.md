@@ -1,6 +1,6 @@
 ---
 name: exit-params
-description: Assess active KuCoin futures bot exits, apply supported changes during the configured auto-approval window, and operate the Telegram listener for panic-close commands.
+description: Assess active KuCoin futures bot exits, apply supported changes automatically after production checks, and operate the Telegram listener for panic-close commands.
 ---
 
 # Exit parameter workflow
@@ -75,18 +75,20 @@ preparation for this workflow while the background assessment is in progress.
 
 ## Telegram panic close
 
-The configured approver can send `/panic-close FOLKSUSDTM` or
-`/panic_close FOLKSUSDTM` in the configured chat while the exit listener is running.
-This command directly authorizes deactivation and needs no additional
+The configured approver can send `/panic FOLKSUSDTM` in the configured chat
+while the exit listener is running. It mirrors the terminal's "Panic close"
+button. This command directly authorizes deactivation and needs no additional
 confirmation. It chooses the newest active futures
 `agent` or legacy `terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
 it before calling binbot's existing `/bot/deactivate/{uuid}` panic-close flow.
 It does not fall back to an older bot if that selected bot closes meanwhile.
 Other strategies remain outside this command's scope.
 
-Use `/panic_close@YourBotUsername FOLKSUSDTM` in groups where Telegram's privacy
-mode requires a recognized bot command; the hyphen form is accepted as text when
-Telegram delivers it. Symbols are case-insensitive. Forwarded and edited messages,
+Use `/panic@YourBotUsername FOLKSUSDTM` in groups where Telegram's privacy
+mode requires a recognized bot command. The old `/panic-close` and `/panic_close`
+commands are no longer accepted. If an entry for the symbol is still being
+opened, the command is refused without writing; send it again once the entry
+finishes. Symbols are case-insensitive. Forwarded and edited messages,
 and commands older than five minutes, cannot execute. The sender and chat must
 match the configured panic-close identity.
 
@@ -123,11 +125,9 @@ proposal.
 
 ## Production and automatic update boundaries
 
-Temporary auto-approval is controlled by
-`AI_WORKFLOW_AUTO_APPROVE_UNTIL`, a timezone-aware ISO 8601 timestamp loaded
-from local configuration. It affects only notified assessment decisions, expires
-automatically at that instant, and is disabled when unset or expired. Existing
-hard data, ownership, bot-type and write-safety checks remain in force.
+Eligible notified decisions are applied automatically without an expiry window.
+Existing hard data, ownership, bot-type and write-safety checks remain in force,
+including evidence and proposal freshness deadlines.
 When an exit update is applied to a legacy `terminal` bot, the update
 renames it to `agent`; it is then managed under the same name as newly created
 entry bots.
@@ -149,12 +149,9 @@ bar-count and coverage checks to fallback bars. Missing or insufficient 3m,
 5m or 15m candles still keeps current parameters. The 15m source remains the
 Binbot snapshot.
 
-During an explicitly configured temporary
-auto-approval window, notified UPDATE decisions are atomically claimed and
-applied. Telegram receives a result message marked `AUTO-APPROVED` after
+Eligible notified UPDATE decisions are atomically claimed and applied. Telegram receives a result message marked `AUTO-APPROVED` after
 success; failed or uncertain updates are reported for inspection and never
-retried automatically. Outside the window, notices are informational and no
-production update is made. A supported update applies to any active futures
+retried automatically. A supported update applies to any active futures
 `agent` or legacy `terminal` bot with an open position, whatever its trailing or
 sizing settings. Bots of other strategy names are assessed and recorded but
 never updated; streaming keeps control of them.

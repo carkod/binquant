@@ -1,7 +1,6 @@
 import asyncio
 import json
 from copy import deepcopy
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import sleep
 from types import SimpleNamespace
@@ -21,7 +20,7 @@ from telegram.error import TimedOut
 
 from agent.entry import worker
 from agent.entry.decisions import EntryDecision
-from agent.entry.proposals import EntryProposal
+from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.rules import (
     entry_breadth,
     entry_confirmation,
@@ -36,6 +35,7 @@ from agent.entry.rules import (
     trend_quality,
 )
 from agent.shared.context import build_market_context, short_momentum
+from agent.shared.production import ProductionApiError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
 from agent.tests.test_agent_runtime import market_snapshot, mock_production
@@ -748,6 +748,7 @@ def prepared(tmp_path, monkeypatch):
     api = Mock()
     api.active_futures_bots.return_value = []
     mock_entry_parameters(api)
+    api.open_entry.return_value = SimpleNamespace(id=uuid4())
     store = WorkflowStore(tmp_path / "state.sqlite3")
     return api, store, evidence
 
@@ -914,13 +915,12 @@ async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
 
 
 @pytest.mark.asyncio
-async def test_temporary_auto_approval_creates_bot_and_reports_status(
+async def test_auto_approval_without_window_creates_bot_and_reports_status(
     config, prepared, monkeypatch
 ):
     api, store, evidence = prepared
     api.open_entry.return_value = SimpleNamespace(id=uuid4())
     monkeypatch.setattr(worker, "time", lambda: STAMP)
-    temporary_config = replace(config, auto_approve_until=STAMP + 60)
     parameters = api.entry_parameters(
         SYMBOL,
         "long",
@@ -942,12 +942,12 @@ async def test_temporary_auto_approval_creates_bot_and_reports_status(
     telegram = Mock(send_message=AsyncMock())
 
     status = await worker.auto_approve_entry(
-        temporary_config, api, store, telegram, proposal, evidence
+        config, api, store, telegram, proposal, evidence
     )
 
     assert status == "auto-approved"
     api.open_entry.assert_called_once()
-    assert api.open_entry.call_args.args[1] == STAMP + 60
+    assert api.open_entry.call_args.args[1] == STAMP + 120
     message = telegram.send_message.await_args.kwargs
     assert "AUTO-APPROVED · bot activated" in message["text"]
     assert message["reply_markup"] is None
@@ -977,7 +977,7 @@ async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, pr
     )
     task = asyncio.create_task(
         worker.auto_approve_entry(
-            replace(config, auto_approve_until=STAMP + 60),
+            config,
             api,
             store,
             Mock(send_message=AsyncMock()),
@@ -999,7 +999,8 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     result = await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
     assert result["notified"] is True
     message = telegram.send_message.await_args.kwargs
-    assert f'href="{result["dashboard_url"]}"' in message["text"]
+    assert config.bot_dashboard_url(api.open_entry.return_value.id) in message["text"]
+    assert "AUTO-APPROVED" in message["text"]
     assert "<b>available funds</b>: 100 USDT" in message["text"]
     assert message["text"].index("available funds") < message["text"].index("Score")
     assert "· LONG" in message["text"]
@@ -1052,12 +1053,13 @@ async def test_uncertain_delivery_keeps_record_and_requires_inspection_before_an
 ):
     api, store, _ = prepared
     telegram = Mock(send_message=AsyncMock(side_effect=TimedOut()))
-    with pytest.raises(RuntimeError, match="uncertain"):
-        await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
-    assert store.previous_decision(SYMBOL)["action"] == "ENTER"
+    await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    assert store.recent_status()[0]["status"] == "applied"
     with pytest.raises(ValueError, match="prepare first"):
         await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
     assert telegram.send_message.await_count == 1
+    api.open_entry.assert_called_once()
 
 
 def test_decision_prices_must_be_finite_and_match_action():
@@ -1401,6 +1403,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["eligible_until"] == STAMP + 90
     mock_entry_parameters(api)
+    api.open_entry.return_value = SimpleNamespace(id=uuid4())
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
     submitted = await worker.submit_entry(
@@ -1447,3 +1450,119 @@ async def test_prepare_warmup_persists_snapshot_and_holds_for_next_observation(
     assert result[0]["status"] == "held"
     assert "warm-up" in result[0]["reason"]
     assert store.observe(snapshot(NOW + timedelta(minutes=15))) == current
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {},
+        {"candidate": {}},
+        {
+            "candidate": {"position": "long", "rank": 2},
+            "entry_confirmation": {"agreeing": "two", "observations": {"x": 1}},
+            "liquidity": {
+                "tape": {"newest_at": 10},
+                "book": {"spread_bps": 12.5, "depth": {"25": {}}},
+            },
+            "trend_quality": {"directional_efficiency_1h": 0.4},
+            "entry_breadth": {"gainers": 30},
+            "soft_gates": "not a list",
+        },
+        {
+            "candidate": {"position": "short"},
+            "entry_confirmation": {
+                "observations": {"book_pressure": "NaN", "symbol_cvd": float("inf")}
+            },
+            "liquidity": {
+                "tape": {"count": None, "newest_at": 10, "oldest_at": 2},
+                "book": {"spread_bps": None, "depth": None},
+            },
+            "trend_quality": {"directional_efficiency_1h": True},
+        },
+    ],
+)
+def test_gate_description_never_fails_on_missing_or_malformed_fields(evidence):
+    lines = gate_description(evidence)
+
+    assert all(isinstance(line, str) for line in lines)
+    assert "Optional score gates: no deductions" in lines
+
+
+def test_gate_description_keeps_partial_lines_it_can_support():
+    lines = gate_description(
+        {
+            "candidate": {"position": "long"},
+            "liquidity": {"book": {"spread_bps": 12.5, "depth": {"25": {}}}},
+            "trend_quality": {"directional_efficiency_1h": 0.4},
+        }
+    )
+
+    assert "Liquidity: 12.5 bps spread (score only)" in lines
+    assert "Trend quality: efficiency 0.40 (score only)" in lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (
+            ValueError("Symbol price precision does not fit the entry price"),
+            "Symbol price precision does not fit the entry price",
+        ),
+        (
+            ProductionApiError("Production entry settings read failed (Timeout)"),
+            "Production entry settings read failed (Timeout)",
+        ),
+        (KeyError("private detail"), "KeyError"),
+    ],
+)
+async def test_entry_that_cannot_be_built_is_recorded_as_not_executed(
+    config, prepared, error, reason
+):
+    api, store, _ = prepared
+    api.entry_parameters.side_effect = error
+    telegram = Mock(send_message=AsyncMock())
+
+    result = await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+
+    assert result["status"] == "not-executed"
+    assert result["reason"] == reason and result["notified"] is False
+    recorded = store.previous_decision(SYMBOL)
+    assert recorded["action"] == "ENTRY_NOT_EXECUTED"
+    assert recorded["decision"]["action"] == "ENTER"
+    assert recorded["error"] == reason
+    assert not worker.evidence_path(SYMBOL).exists()
+    api.open_entry.assert_not_called()
+    telegram.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_validation_error_reason_keeps_only_its_type(config, prepared):
+    api, store, _ = prepared
+    try:
+        EntryDecision.model_validate({"action": "ENTER"})
+    except ValidationError as error:
+        api.entry_parameters.side_effect = error
+
+    result = await worker.submit_entry(
+        config, api, store, Mock(send_message=AsyncMock()), SYMBOL, decision()
+    )
+
+    assert result["reason"] == "ValidationError"
+
+
+@pytest.mark.asyncio
+async def test_malformed_gate_evidence_does_not_stop_an_eligible_entry(
+    config, prepared
+):
+    api, store, evidence = prepared
+    evidence["liquidity"]["book"].update(spread_bps=12.5, depth={"25": {}})
+    evidence["liquidity"]["tape"].update(oldest_at=STAMP - 5)
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
+
+    result = await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+
+    assert result["status"] == "recorded" and result["notified"] is True
+    api.open_entry.assert_called_once()
+    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"

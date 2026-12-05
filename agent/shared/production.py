@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 ENTRY_BOT_NAME = "agent"
 MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
+PERCENT_DECIMALS = 2
+# Rounding to the exchange grid may move a price by a tick, never by a percent.
+MAX_PRICE_ROUNDING_SHIFT = 0.01
 
 
 class ProductionApiError(RuntimeError):
@@ -175,7 +178,13 @@ class ProductionApi:
         trailing_profit: float,
         trailing_deviation: float,
     ) -> BotBase:
-        """Reuse account sizing and leverage; protection comes from the skill."""
+        """Reuse account sizing and leverage; protection comes from the skill.
+
+        Prices follow the exchange precision stored in Binbot's symbol table and
+        percentages use two decimals, so the created bot matches what is sent.
+        """
+        trailing_profit = round(trailing_profit, PERCENT_DECIMALS)
+        trailing_deviation = round(trailing_deviation, PERCENT_DECIMALS)
         if not 0 < trailing_deviation < trailing_profit <= 100:
             raise ValueError(
                 "Trailing deviation must be positive and below trailing profit"
@@ -187,11 +196,25 @@ class ProductionApi:
             raise ValueError("Entry creation requires KuCoin USDT settings")
         if futures_leverage is not None and not 1 <= futures_leverage <= 5:
             raise ValueError("Entry leverage must be between 1x and 5x")
-        if settings.base_order_size <= 0 or entry <= 0:
+        if settings.base_order_size <= 0 or entry <= 0 or invalidation <= 0:
             raise ValueError("Entry margin and price must be positive")
+        rounded_entry = round(entry, metadata.price_precision)
+        rounded_invalidation = round(invalidation, metadata.price_precision)
+        # A missing precision defaults to 0 in the symbol table; refuse to
+        # collapse real prices onto a coarse grid instead of trusting it.
+        if (
+            rounded_entry <= 0
+            or rounded_invalidation <= 0
+            or abs(rounded_entry - entry) / entry > MAX_PRICE_ROUNDING_SHIFT
+        ):
+            raise ValueError("Symbol price precision does not fit the entry price")
+        entry, invalidation = rounded_entry, rounded_invalidation
         direction = -1 if position == Position.short else 1
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry invalidation is on the wrong side")
+        stop_loss = round(abs(entry - invalidation) / entry * 100, PERCENT_DECIMALS)
+        if stop_loss <= 0:
+            raise ValueError("Entry and invalidation are too close for the exchange")
         return BotBase(
             pair=symbol,
             name=ENTRY_BOT_NAME,
@@ -202,7 +225,7 @@ class ProductionApi:
             quote_asset=QuoteAssets.USDT,
             fiat_order_size=settings.base_order_size,
             futures_leverage=futures_leverage or metadata.futures_leverage,
-            stop_loss=abs(entry - invalidation) / entry * 100,
+            stop_loss=stop_loss,
             take_profit=trailing_profit,
             trailing=True,
             trailing_profit=trailing_profit,

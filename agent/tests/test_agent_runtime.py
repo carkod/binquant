@@ -351,9 +351,7 @@ async def test_stale_core_data_holds_without_preparing_evidence_for_a_decision(
 
 
 @pytest.mark.asyncio
-async def test_full_assessment_notifies_outside_auto_approval_window(
-    config, bot, store
-):
+async def test_full_assessment_automatically_applies_and_notifies(config, bot, store):
     now = time()
     api = Mock()
     api.active_futures_bots.return_value = [bot]
@@ -374,18 +372,18 @@ async def test_full_assessment_notifies_outside_auto_approval_window(
     )
     _, first = await cycle(config, api, store, transport, decision)
     second, submitted = await cycle(config, api, store, transport, decision)
-    assert first[0]["status"] == "recorded"
-    assert first[0]["proposal"] is None
+    assert first[0]["status"] == "auto-approved"
+    assert first[0]["proposal"] is not None
     assert second[0]["status"] == "ready"
-    assert submitted[0]["status"] == "recorded"
-    assert submitted[0]["proposal"] is None
+    assert submitted[0]["status"] == "auto-approved"
+    assert submitted[0]["proposal"] is not None
     assert len(submitted) == 1
     assert transport.send_message.await_count == 2
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
     )
-    api.update_deal.assert_not_called()
+    assert api.update_deal.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -459,9 +457,7 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
 
 
 @pytest.mark.asyncio
-async def test_widening_notice_outside_auto_approval_window_is_not_applied(
-    config, bot, store
-):
+async def test_supported_widening_is_automatically_applied(config, bot, store):
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     api.get_bot.return_value = bot
@@ -479,14 +475,14 @@ async def test_widening_notice_outside_auto_approval_window_is_not_applied(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=42))
     )
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["proposal"] is None
-    assert submitted[0]["status"] == "recorded"
+    assert submitted[0]["proposal"] is not None
+    assert submitted[0]["status"] == "auto-approved"
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
     )
     transport.send_message.assert_awaited_once()
-    api.update_deal.assert_not_called()
+    api.update_deal.assert_called_once()
 
 
 def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(bot):
@@ -730,7 +726,7 @@ async def test_listener_shutdown_cancels_maintenance_before_waiting_for_approval
 
 
 @pytest.mark.asyncio
-async def test_outside_window_notices_never_create_pending_approval_state(
+async def test_auto_update_settles_without_pending_manual_approval_state(
     config, bot, store, monkeypatch
 ):
     clock = [time()]
@@ -752,11 +748,11 @@ async def test_outside_window_notices_never_create_pending_approval_state(
     )
     transport = Mock(send_message=AsyncMock(), edit_message_reply_markup=AsyncMock())
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["proposal"] is None
-    assert store.recent_status() == []
+    assert submitted[0]["status"] == "auto-approved"
+    assert store.recent_status()[0]["status"] == "applied"
     assert not store.awaiting_response(bot.id, clock[0])
-    assert "AUTO-APPROVAL INACTIVE" in transport.send_message.await_args.kwargs["text"]
-    api.update_deal.assert_not_called()
+    assert "AUTO-APPROVED" in transport.send_message.await_args.kwargs["text"]
+    api.update_deal.assert_called_once()
 
 
 def test_production_api_uses_binquant_service_login_not_backend_domain(
@@ -782,3 +778,168 @@ def test_production_api_uses_binquant_service_login_not_backend_domain(
     api = ProductionApi(loaded)
     assert api.client.bb_bot_url == "https://api.terminal.example.test/bot"
     assert loaded.terminal_url == "https://terminal.example.test"
+
+
+@pytest.mark.asyncio
+async def test_context_sources_are_fetched_concurrently():
+    import threading
+
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_position.return_value.current_qty = 0
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+
+    def track(start: bool) -> None:
+        with lock:
+            state["active"] += 1 if start else -1
+            state["peak"] = max(state["peak"], state["active"])
+
+    def slow_async(mock):
+        original = mock.side_effect or mock.return_value
+
+        async def call(*_args, **_kwargs):
+            track(True)
+            await asyncio.sleep(0.05)
+            track(False)
+            return original
+
+        mock.side_effect = call
+
+    def slow_sync(mock):
+        original = mock.return_value
+
+        def call(*_args, **_kwargs):
+            track(True)
+            threading.Event().wait(0.05)
+            track(False)
+            return original
+
+        mock.side_effect = call
+
+    for name in (
+        "get_cvd_symbol",
+        "get_cvd_aggregate",
+        "get_market_breadth",
+        "get_fastest_movers",
+        "get_gainers_losers_series",
+    ):
+        slow_async(getattr(api.client, name))
+    for name in ("get_futures_position", "get_signals"):
+        slow_sync(getattr(api.client, name))
+    snapshot = market_snapshot(now)
+
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+
+    assert state["peak"] >= 5
+    assert evidence["blockers"] == []
+
+
+@pytest.mark.asyncio
+async def test_one_failing_context_source_only_warns_for_that_source():
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_position.return_value.current_qty = 0
+    api.client.get_cvd_aggregate = AsyncMock(side_effect=RuntimeError("down"))
+    api.client.get_fastest_movers = AsyncMock(side_effect=TimeoutError())
+    api.client.get_signals.side_effect = ValueError("down")
+    snapshot = market_snapshot(now)
+
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+
+    assert evidence["market_cvd"] is None
+    assert evidence["leadership"] is None
+    assert evidence["symbol_cvd"] is not None
+    assert evidence["exchange_position"] is not None
+    assert "market_cvd unavailable: RuntimeError" in evidence["warnings"]
+    assert "Market leadership unavailable: TimeoutError" in evidence["warnings"]
+    assert "Stored positioning unavailable: ValueError" in evidence["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_is_not_swallowed_by_context_reads():
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_cvd_symbol = AsyncMock(side_effect=asyncio.CancelledError())
+    snapshot = market_snapshot(now)
+
+    with pytest.raises(asyncio.CancelledError):
+        await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+
+
+@pytest.mark.asyncio
+async def test_failed_notice_delivery_does_not_hide_a_failed_exit_write(
+    config, bot, store
+):
+    from telegram.error import NetworkError
+
+    now = time()
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    api.get_bot.return_value = bot
+    api.market_snapshot.return_value = market_snapshot(now)
+    api.update_deal.side_effect = Timeout("private request details")
+    mock_production(api, now, bot)
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(
+            stop_loss=2.5, trailing_profit=4, trailing_deviation=1
+        ),
+        methods=["ATR"],
+        timeframes=["15m"],
+        reason="Test",
+    )
+    transport = Mock(send_message=AsyncMock(side_effect=NetworkError("down")))
+
+    _, submitted = await cycle(config, api, store, transport, decision)
+
+    assert submitted[0]["status"] == "auto-approval-failed"
+
+
+@pytest.mark.asyncio
+async def test_slow_market_wide_reads_are_shared_but_fast_sources_stay_fresh():
+    from agent.shared.market_wide import MarketWideCache
+
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_position.return_value.current_qty = 0
+    # An empty read is never cached, so give breadth a real value.
+    api.client.get_market_breadth = AsyncMock(
+        return_value=Mock(model_dump=Mock(return_value={"advancers": [1]}))
+    )
+    snapshot = market_snapshot(now)
+    shared = MarketWideCache()
+
+    for _ in range(3):
+        await build_market_context(
+            api, "XBTUSDTM", "long", snapshot, snapshot, shared=shared
+        )
+
+    # Sampled every 15 minutes: one read serves every candidate in the cycle.
+    assert api.client.get_market_breadth.await_count == 1
+    assert api.client.get_fastest_movers.await_count == 1
+    assert api.client.get_gainers_losers_series.await_count == 1
+    # Fast-moving or per-symbol sources are read again for every candidate.
+    assert api.client.get_cvd_aggregate.await_count == 3
+    assert api.client.get_cvd_symbol.await_count == 3
+    assert api.client.get_futures_position.call_count == 3
+    assert api.client.get_signals.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_without_a_shared_cache_every_call_reads_everything():
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_position.return_value.current_qty = 0
+    snapshot = market_snapshot(now)
+
+    for _ in range(2):
+        await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+
+    assert api.client.get_market_breadth.await_count == 2
+    assert api.client.get_fastest_movers.await_count == 2

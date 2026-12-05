@@ -1,6 +1,6 @@
 ---
 name: entry-strategies
-description: Assess fresh KuCoin futures entry candidates using Moonshot and Skyfall rules, market breadth and stable trend context. Use for /entry-strategies or requests to find long or short entries; sends compact Telegram notices and applies eligible entries during the configured auto-approval window.
+description: Assess fresh KuCoin futures entry candidates using Moonshot and Skyfall rules, market breadth and stable trend context. Use for /entry-strategies or requests to find long or short entries; sends compact Telegram notices and applies eligible entries automatically after production checks.
 ---
 
 # Entry strategy workflow
@@ -9,9 +9,8 @@ Run locally from the binquant repository root. For single assessments, read
 [prompt.md](prompt.md) for the trading decision policy and use fresh prepared
 evidence. This skill is separate from
 `exit-params` in [../exit/SKILL.md](../exit/SKILL.md), which manages existing
-bots. Assessments create or activate bots only during the explicitly configured
-temporary auto-approval window. Outside it, Telegram messages are informational
-and do not create or activate bots.
+bots. Eligible notified assessments create and activate bots automatically after
+production checks. Evidence and proposal freshness deadlines still apply.
 
 ## Start, inspect and stop recurring assessments
 
@@ -63,9 +62,8 @@ steps; the background worker uses the same preparation and decision functions.
    Decide within three minutes of preparation and before the evidence's
    `eligible_until` timestamp; stale evidence needs
    a fresh `prepare`. Summarize the side, prices, rationale, unavailable context
-   and returned dashboard link. During the configured auto-approval window the
-   worker creates and activates eligible entries; outside it, the notice is
-   informational. The dashboard link is also available for inspection.
+   and returned dashboard link. The worker creates and activates eligible entries automatically after
+   production checks. The dashboard link is also available for inspection.
 
 The first `prepare` saves the current fastest-mover observation and reports
 warm-up. Production has no historical fastest-mover endpoint. Run again after
@@ -103,16 +101,18 @@ is unavailable, do not create a bot; send an `AUTO-APPROVAL SKIPPED` notice.
 During auto-approval, check available funds again before creating an `agent` bot.
 Parameters reuse Binbot autotrade size through published pybinbot models.
 The worker maps eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
-61–80 → 3x, and 81–100 → 5x, overriding symbol leverage. When
-`AI_WORKFLOW_AUTO_APPROVE_UNTIL` is set to a timezone-aware ISO 8601 expiry in
-the future, eligible notified entries are created and activated automatically
-until that instant. Telegram receives a result message marked `AUTO-APPROVED`;
-failed or uncertain creation is reported for inspection and never retried
-automatically. The funds check, score floor and all entry hard gates still apply.
-Outside that window, send an informational notice and do not create a bot.
+61–80 → 3x, and 81–100 → 5x, overriding symbol leverage. Eligible notified
+entries are created and activated automatically without an expiry window.
+Telegram receives a result message marked `AUTO-APPROVED`; failed or uncertain
+creation is reported for inspection and never retried automatically. The funds
+check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker
-displays, persists and verifies the exact decision parameters through creation
+rounds prices to the symbol's exchange price precision and percentages to two
+decimals, then displays, persists and verifies those parameters through creation
 and activation; the decision rules for those values are in `prompt.md`.
+The worker builds the parameters and proposal before it records an ENTER. If
+that fails, it records `ENTRY_NOT_EXECUTED` with the reason, returns
+`not-executed`, and creates no bot and sends no message. Report the reason.
 The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another

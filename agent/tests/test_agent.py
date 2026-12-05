@@ -1,6 +1,5 @@
 import asyncio
 from copy import deepcopy
-from dataclasses import replace
 import json
 from time import sleep, time
 from unittest.mock import AsyncMock, Mock, patch
@@ -50,30 +49,6 @@ def config(monkeypatch):
         },
     )
     return Config()
-
-
-def test_auto_approval_expiry_is_loaded_as_timezone_aware_iso8601(monkeypatch):
-    import agent.shared.config as config_module
-
-    monkeypatch.setattr(config_module, "dotenv_values", lambda _path: {})
-    monkeypatch.setattr(
-        config_module,
-        "environ",
-        {
-            "BINBOT_API_BASE": "https://api.production.example",
-            "SERVICE_EMAIL": "service@example.com",
-            "SERVICE_PASSWORD": "password",
-            "TELEGRAM_AGENT_BOT_KEY": "token",
-            "TELEGRAM_USER_ID": "123",
-            "AI_WORKFLOW_AUTO_APPROVE_UNTIL": "2026-12-05T06:42:36Z",
-        },
-    )
-
-    loaded = config_module.Config()
-
-    assert loaded.auto_approve_until is not None
-    assert loaded.auto_approval_active(loaded.auto_approve_until - 1)
-    assert not loaded.auto_approval_active(loaded.auto_approve_until)
 
 
 @pytest.fixture
@@ -180,7 +155,7 @@ async def test_config_checks_telegram_webhook_before_long_polling(config, monkey
         ({"BINBOT_API_BASE": "https://api.production.example"}, False),
         ({"BINBOT_TERMINAL_URL": "https://production.example/"}, False),
         ({"TELEGRAM_USER_ID": "00123"}, False),
-        ({"AI_WORKFLOW_AUTO_APPROVE_UNTIL": "2026-12-05T01:00:00+01:00"}, False),
+        ({"AI_WORKFLOW_AUTO_APPROVE_UNTIL": "expired-and-ignored"}, False),
         ({"BINBOT_API_BASE": "https://api.other.example"}, True),
         ({"SERVICE_PASSWORD": "different-password"}, True),
     ],
@@ -428,7 +403,7 @@ def test_proposals_require_finite_parameters_and_a_valid_trailing_gap(proposal, 
 
 
 @pytest.mark.asyncio
-async def test_temporary_auto_approval_updates_and_reports_without_buttons(
+async def test_auto_approval_without_window_updates_and_reports_without_buttons(
     tmp_path, config, bot, store, monkeypatch
 ):
     now = time()
@@ -446,7 +421,6 @@ async def test_temporary_auto_approval_updates_and_reports_without_buttons(
     api = Mock()
     api.get_bot.return_value = bot
     telegram = Mock(send_message=AsyncMock())
-    temporary_config = replace(config, auto_approve_until=now + 30)
     decision = ExitDecision(
         action="UPDATE",
         parameters=ExitParameters(
@@ -460,12 +434,12 @@ async def test_temporary_auto_approval_updates_and_reports_without_buttons(
     )
 
     result = await exit_worker.submit_decision(
-        temporary_config, api, store, telegram, bot.id, decision
+        config, api, store, telegram, bot.id, decision
     )
 
     assert result["status"] == "auto-approved"
     api.update_deal.assert_called_once()
-    assert api.update_deal.call_args.kwargs["expires_at"] <= now + 30
+    assert api.update_deal.call_args.kwargs["expires_at"] <= now + 900
     message = telegram.send_message.await_args.kwargs
     assert "AUTO-APPROVED" in message["text"]
     assert f"/bots/futures/edit/{bot.id}" in message["text"]
@@ -503,7 +477,7 @@ async def test_cancelled_auto_exit_waits_for_write_and_settles_claim(
     )
     task = asyncio.create_task(
         exit_worker.submit_decision(
-            replace(config, auto_approve_until=now + 30),
+            config,
             api,
             store,
             Mock(send_message=AsyncMock()),

@@ -1,6 +1,7 @@
 """Compact, timestamped evidence calculated exclusively from production reads."""
 
-from asyncio import timeout, to_thread
+from asyncio import Task, TaskGroup, timeout, to_thread
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite, log
@@ -22,12 +23,19 @@ from pybinbot import (
     coerce_number,
 )
 from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
+from pydantic import BaseModel
 
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
     btc_relationship,
     derivatives_context,
     leadership_context,
+)
+from agent.shared.market_wide import (
+    BREADTH,
+    FASTEST_MOVERS,
+    GAINERS_LOSERS,
+    MarketWideCache,
 )
 from agent.shared.production import ProductionApi
 
@@ -313,6 +321,21 @@ def liquidity_context(
     }
 
 
+READ_TIMEOUT_SECONDS = 30
+
+
+async def attempt[T](read: Awaitable[T]) -> T | Exception:
+    """Await one production read; return an ordinary failure instead of raising.
+
+    Only Exception is caught, so cancellation and interpreter exits propagate.
+    """
+    try:
+        async with timeout(READ_TIMEOUT_SECONDS):
+            return await read
+    except Exception as error:
+        return error
+
+
 async def build_market_context(
     api: ProductionApi,
     symbol: str,
@@ -321,8 +344,11 @@ async def build_market_context(
     benchmark: FuturesMarketSnapshot | None,
     *,
     bot: BotModel | None = None,
+    shared: MarketWideCache | None = None,
 ) -> dict[str, Any]:
     now = time()
+    # Without a shared cache each call reads everything once, as before.
+    shared = shared or MarketWideCache()
     warnings: list[str] = []
     blockers: list[str] = []
     evidence: dict[str, Any] = {
@@ -380,19 +406,69 @@ async def build_market_context(
             )
         except KeyError, TypeError, ValueError:
             warnings.append("BTC context unavailable")
-    for name, read in (
-        ("symbol_cvd", lambda: api.client.get_cvd_symbol(symbol, limit=720)),
-        ("market_cvd", lambda: api.client.get_cvd_aggregate(limit=48)),
-        ("breadth", lambda: api.client.get_market_breadth(size=14)),
-        ("symbol_metadata", lambda: to_thread(api.client.get_single_symbol, symbol)),
-        (
-            "exchange_position",
-            lambda: to_thread(api.client.get_futures_position, symbol),
-        ),
-    ):
+
+    # Each read runs as its own task, so preparation takes as long as the
+    # slowest source. attempt() returns an ordinary failure as a value, which
+    # only adds a warning for that source. Cancellation is not an Exception, so
+    # it is never caught and still stops the whole preparation.
+    since = datetime.fromtimestamp(int(now) // 30 * 30, UTC) - timedelta(minutes=15)
+    async with TaskGroup() as group:
+        sources: dict[str, Task[BaseModel | None | Exception]] = {
+            "symbol_cvd": group.create_task(
+                attempt(api.client.get_cvd_symbol(symbol, limit=720))
+            ),
+            "market_cvd": group.create_task(
+                attempt(api.client.get_cvd_aggregate(limit=48))
+            ),
+            "breadth": group.create_task(
+                attempt(
+                    shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14))
+                )
+            ),
+            "symbol_metadata": group.create_task(
+                attempt(to_thread(api.client.get_single_symbol, symbol))
+            ),
+            "exchange_position": group.create_task(
+                attempt(to_thread(api.client.get_futures_position, symbol))
+            ),
+        }
+        fastest_task = group.create_task(
+            attempt(
+                shared.get(
+                    FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
+                )
+            )
+        )
+        history_task = group.create_task(
+            attempt(
+                shared.get(
+                    GAINERS_LOSERS,
+                    lambda: api.client.get_gainers_losers_series(limit=48),
+                )
+            )
+        )
+        signals_task = group.create_task(
+            attempt(
+                to_thread(
+                    api.client.get_signals,
+                    symbol=symbol,
+                    since=since,
+                    limit=20,
+                    include_payload=True,
+                )
+            )
+        )
+
+    def unavailable(label: str, error: Exception) -> None:
+        warnings.append(f"{label} unavailable: {type(error).__name__}")
+
+    for name, task in sources.items():
+        payload = task.result()
+        evidence[name] = None
+        if isinstance(payload, Exception):
+            unavailable(name, payload)
+            continue
         try:
-            async with timeout(30):
-                payload = await read()
             evidence[name] = (
                 cvd_context(payload, now, symbol=name == "symbol_cvd")
                 if isinstance(payload, (CvdSymbolResponse, CvdAggregateResponse))
@@ -401,35 +477,29 @@ async def build_market_context(
                 else None
             )
         except Exception as error:
-            evidence[name] = None
-            warnings.append(f"{name} unavailable: {type(error).__name__}")
-    try:
-        async with timeout(30):
-            fastest = await api.client.get_fastest_movers(limit=10)
-            history = await api.client.get_gainers_losers_series(limit=48)
-        evidence["leadership"] = leadership_context(
-            symbol,
-            fastest.model_dump(mode="json"),
-            [row.model_dump(mode="json") for row in history],
-            now,
-        )
-        if evidence["leadership"]["stale"]:
-            warnings.append("Market leadership snapshot is stale")
-    except Exception as error:
-        evidence["leadership"] = None
-        warnings.append(f"Market leadership unavailable: {type(error).__name__}")
-    try:
-        signals = await to_thread(
-            api.client.get_signals,
-            symbol=symbol,
-            since=datetime.fromtimestamp(int(now) // 30 * 30, UTC)
-            - timedelta(minutes=15),
-            limit=20,
-            include_payload=True,
-        )
-    except Exception as error:
-        signals = []
-        warnings.append(f"Stored positioning unavailable: {type(error).__name__}")
+            unavailable(name, error)
+    fastest, history = fastest_task.result(), history_task.result()
+    evidence["leadership"] = None
+    if isinstance(fastest, Exception):
+        unavailable("Market leadership", fastest)
+    elif isinstance(history, Exception):
+        unavailable("Market leadership", history)
+    else:
+        try:
+            evidence["leadership"] = leadership_context(
+                symbol,
+                fastest.model_dump(mode="json"),
+                [row.model_dump(mode="json") for row in history],
+                now,
+            )
+            if evidence["leadership"]["stale"]:
+                warnings.append("Market leadership snapshot is stale")
+        except Exception as error:
+            unavailable("Market leadership", error)
+    signals_result = signals_task.result()
+    if isinstance(signals_result, Exception):
+        unavailable("Stored positioning", signals_result)
+    signals = [] if isinstance(signals_result, Exception) else signals_result
     try:
         evidence["derivatives"] = derivatives_context(
             market.sources["contract"].data,

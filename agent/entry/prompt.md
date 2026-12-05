@@ -55,8 +55,8 @@ long invalidation or highs for short invalidation when no confirmed swing exists
 Long invalidation must be below entry; short invalidation above it. A distant
 invalidation lowers conviction; it is not an additional exclusion. Never fabricate
 structure or use forming candles. The model supplies a recommendation; the
-worker applies it only during the configured auto-approval window, after its
-production checks. Outside that window the Telegram notice is informational.
+worker applies eligible entries automatically after its production and freshness
+checks.
 Do not invent sizing or submit orders from the model decision.
 
 Trailing is always enabled for automatically opened entries. For ENTER provide positive

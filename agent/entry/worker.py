@@ -35,6 +35,12 @@ from agent.entry.rules import (
 )
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
+from agent.shared.market_wide import (
+    BREADTH,
+    FASTEST_MOVERS,
+    GAINERS_LOSERS,
+    MarketWideCache,
+)
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.shared.store import WorkflowStore
 
@@ -55,19 +61,6 @@ async def auto_approve_entry(
     proposal: EntryProposal,
     evidence: dict,
 ) -> str:
-    auto_deadline = config.auto_approve_until
-    now = time()
-    if auto_deadline is None or now >= auto_deadline:
-        await send_auto_entry_notice(
-            telegram_bot,
-            config,
-            proposal,
-            status_line="⚠️ AUTO-APPROVAL SKIPPED · approval window has expired",
-        )
-        return "auto-approval-skipped"
-    proposal = proposal.model_copy(
-        update={"expires_at": min(proposal.expires_at, auto_deadline)}
-    )
     payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
     store.create(payload, config.chat_id)
     if not store.begin_auto_approval(
@@ -77,12 +70,18 @@ async def auto_approve_entry(
         now=time(),
     ):
         store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
-        await send_auto_entry_notice(
-            telegram_bot,
-            config,
-            proposal,
-            status_line="⚠️ AUTO-APPROVAL SKIPPED · proposal could not be claimed safely",
-        )
+        try:
+            await send_auto_entry_notice(
+                telegram_bot,
+                config,
+                proposal,
+                status_line="⚠️ AUTO-APPROVAL SKIPPED · proposal could not be claimed safely",
+            )
+        except Exception as delivery_error:
+            logger.warning(
+                "Auto-approval skipped notice delivery failed (%s)",
+                type(delivery_error).__name__,
+            )
         return "auto-approval-skipped"
     created_ids = []
 
@@ -150,8 +149,7 @@ async def auto_approve_entry(
     await asyncio.to_thread(
         api.log,
         opened.id,
-        f"Entry proposal {proposal.id} auto-approved until "
-        f"{config.auto_approve_until}; bot activated",
+        f"Entry proposal {proposal.id} auto-approved; bot activated",
     )
     try:
         await send_auto_entry_notice(
@@ -169,8 +167,13 @@ async def auto_approve_entry(
 
 
 async def prepare_entries(
-    api: ProductionApi, store: WorkflowStore, *, symbol: str | None = None
+    api: ProductionApi,
+    store: WorkflowStore,
+    *,
+    symbol: str | None = None,
+    shared: MarketWideCache | None = None,
 ) -> list[dict]:
+    shared = shared or MarketWideCache()
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     # A failed or held refresh must not leave an earlier actionable recommendation.
     for path in (
@@ -178,17 +181,23 @@ async def prepare_entries(
     ):
         path.unlink(missing_ok=True)
     async with asyncio.timeout(30):
-        current = await api.client.get_fastest_movers(limit=10)
+        # Independent reads run together; validation still precedes persistence.
+        # The shared cache keeps recent copies so a refresh or the candidates of
+        # this cycle do not read the same market-wide data again.
+        current, series, history_rows = await asyncio.gather(
+            shared.get(FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)),
+            shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
+            shared.get(
+                GAINERS_LOSERS,
+                lambda: api.client.get_gainers_losers_series(limit=48),
+            ),
+        )
         validate_ranking(current, time())
         previous = store.observe(current)
-        series = await api.client.get_market_breadth(size=14)
         if series is None:
             raise ValueError("Market breadth unavailable")
         breadth = entry_breadth(series.model_dump(mode="json"), time())
-        history = [
-            row.model_dump(mode="json")
-            for row in await api.client.get_gainers_losers_series(limit=48)
-        ]
+        history = [row.model_dump(mode="json") for row in history_rows]
     try:
         candidates = ranked_candidates(current, previous, history, breadth, time())
     except ValueError as error:
@@ -267,6 +276,7 @@ async def prepare_entries(
                         candidate["position"],
                         market,
                         benchmark,
+                        shared=shared,
                     )
                 )
                 if candle_fallbacks:
@@ -380,6 +390,56 @@ async def prepare_entries(
     return results
 
 
+def failure_reason(error: Exception) -> str:
+    """Keep worker-written messages; reduce anything else to its type.
+
+    Plain ValueErrors come from this worker's own validation. Subclasses such as
+    pydantic's ValidationError can echo input values, so only their type is kept.
+    """
+    if isinstance(error, ProductionApiError) or type(error) is ValueError:
+        return str(error)
+    return type(error).__name__
+
+
+async def build_entry_proposal(
+    api: ProductionApi,
+    symbol: str,
+    position: str,
+    decision: EntryDecision,
+    evidence: dict,
+) -> EntryProposal:
+    assert (
+        decision.entry_price is not None
+        and decision.invalidation_price is not None
+        and decision.trailing_profit is not None
+        and decision.trailing_deviation is not None
+    )
+    parameters = await asyncio.to_thread(
+        api.entry_parameters,
+        symbol,
+        position,
+        decision.entry_price,
+        decision.invalidation_price,
+        trailing_profit=decision.trailing_profit,
+        trailing_deviation=decision.trailing_deviation,
+        futures_leverage=entry_leverage_for_score(decision.score),
+    )
+    try:
+        available_funds = await asyncio.to_thread(api.available_funds)
+    except ProductionApiError:
+        available_funds = None
+    return EntryProposal(
+        symbol=symbol,
+        parameters=parameters,
+        score=decision.score,
+        available_funds=available_funds,
+        entry_price=decision.entry_price,
+        invalidation_price=decision.invalidation_price,
+        expires_at=evidence["eligible_until"],
+        gate_analysis=gate_description(evidence),
+    )
+
+
 async def submit_entry(
     config: Config,
     api: ProductionApi,
@@ -460,42 +520,42 @@ async def submit_entry(
             )
         if time() >= eligible_until:
             raise ValueError("Entry evidence is blocked or stale; prepare again")
+    proposal: EntryProposal | None = None
+    if telegram_bot is not None and decision.action == "ENTER":
+        # Build everything that can fail before ENTER is persisted, so a
+        # decision that cannot be executed is never recorded as an entry.
+        try:
+            proposal = await build_entry_proposal(
+                api, symbol, candidate["position"], decision, evidence
+            )
+        except Exception as error:
+            reason = failure_reason(error)
+            store.record_assessment(
+                symbol,
+                evidence,
+                {
+                    "action": "ENTRY_NOT_EXECUTED",
+                    "decision": decision.model_dump(mode="json"),
+                    "error": reason,
+                },
+            )
+            path.unlink()
+            logger.warning("Entry for %s was not executed (%s)", symbol, reason)
+            return {
+                "status": "not-executed",
+                "action": decision.action,
+                "symbol": symbol,
+                "position": candidate["position"],
+                "reason": reason,
+                "dashboard_url": link,
+                "notified": False,
+            }
     # Persist before delivery; an uncertain send must not be retried automatically.
     store.record_assessment(symbol, evidence, decision.model_dump(mode="json"))
     path.unlink()
     notified = False
-    if telegram_bot is not None and decision.action == "ENTER":
-        assert (
-            decision.entry_price is not None
-            and decision.invalidation_price is not None
-            and decision.trailing_profit is not None
-            and decision.trailing_deviation is not None
-        )
-        parameters = await asyncio.to_thread(
-            api.entry_parameters,
-            symbol,
-            candidate["position"],
-            decision.entry_price,
-            decision.invalidation_price,
-            trailing_profit=decision.trailing_profit,
-            trailing_deviation=decision.trailing_deviation,
-            futures_leverage=entry_leverage_for_score(decision.score),
-        )
-        try:
-            available_funds = await asyncio.to_thread(api.available_funds)
-        except ProductionApiError:
-            available_funds = None
-        proposal = EntryProposal(
-            symbol=symbol,
-            parameters=parameters,
-            score=decision.score,
-            available_funds=available_funds,
-            entry_price=decision.entry_price,
-            invalidation_price=decision.invalidation_price,
-            expires_at=evidence["eligible_until"],
-            gate_analysis=gate_description(evidence),
-        )
-        if config.auto_approval_active(time()) and proposal.has_sufficient_funds:
+    if telegram_bot is not None and proposal is not None:
+        if proposal.has_sufficient_funds:
             status = await auto_approve_entry(
                 config, api, store, telegram_bot, proposal, evidence
             )
@@ -503,19 +563,12 @@ async def submit_entry(
                 logger.warning(
                     "Entry proposal auto-approval did not complete (%s)", status
                 )
-        elif config.auto_approval_active(time()):
-            await send_entry_notice(
-                telegram_bot,
-                config,
-                proposal,
-                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
-            )
         else:
             await send_entry_notice(
                 telegram_bot,
                 config,
                 proposal,
-                status_line="AUTO-APPROVAL INACTIVE · recommendation not executed",
+                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
             )
         notified = True
     return {
