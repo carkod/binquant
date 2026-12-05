@@ -485,7 +485,12 @@ async def test_cancelled_auto_exit_waits_for_write_and_settles_claim(
             decision,
         )
     )
-    await asyncio.sleep(0.01)
+    # Cancel only once the write is running; a fixed delay raced the setup.
+    for _ in range(400):
+        if api.update_deal.called:
+            break
+        await asyncio.sleep(0.005)
+    assert api.update_deal.called
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
