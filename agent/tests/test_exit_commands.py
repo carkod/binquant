@@ -25,7 +25,7 @@ from agent.tests.test_agent import (
 )
 
 
-def command(text="/panic-close XBTUSDTM", *, user_id=123, chat_id=123, message_id=81):
+def command(text="/panic XBTUSDTM", *, user_id=123, chat_id=123, message_id=81):
     return SimpleNamespace(
         message=SimpleNamespace(
             text=text,
@@ -96,9 +96,7 @@ async def test_bot_status_notification_retries_after_telegram_failure(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "text", ["/panic-close xbtusdtm", "/panic_close@ExitBot XBTUSDTM"]
-)
+@pytest.mark.parametrize("text", ["/panic xbtusdtm", "/panic@ExitBot XBTUSDTM"])
 async def test_panic_command_closes_newest_agent_or_legacy_terminal_bot(
     config, bot, store, text
 ):
@@ -147,12 +145,12 @@ async def test_panic_command_closes_newest_agent_or_legacy_terminal_bot(
 @pytest.mark.parametrize(
     "text,user_id,chat_id",
     [
-        ("/panic-close XBTUSDTM", 999, 123),
-        ("/panic-close XBTUSDTM", 123, 999),
-        ("/panic_close@AnotherBot XBTUSDTM", 123, 123),
-        ("/panic-close", 123, 123),
-        ("/panic-close XBTUSDTM ETHUSDTM", 123, 123),
-        ("/panic-close XBT/USDT", 123, 123),
+        ("/panic XBTUSDTM", 999, 123),
+        ("/panic XBTUSDTM", 123, 999),
+        ("/panic@AnotherBot XBTUSDTM", 123, 123),
+        ("/panic", 123, 123),
+        ("/panic XBTUSDTM ETHUSDTM", 123, 123),
+        ("/panic XBT/USDT", 123, 123),
     ],
 )
 async def test_panic_command_requires_the_configured_identity_chat_and_one_symbol(
@@ -383,7 +381,55 @@ def test_listener_registers_plain_text_panic_commands_and_polls_messages(
         date=datetime.now(UTC),
         chat=Chat(123, "private"),
         from_user=User(123, "Approver", False),
-        text="/panic-close FOLKSUSDTM",
+        text="/panic FOLKSUSDTM",
     )
     assert handler.check_update(Update(1, message=message))
     assert not handler.check_update(Update(2, edited_message=message))
+
+
+@pytest.mark.asyncio
+async def test_entry_still_being_opened_blocks_panic_for_its_symbol(
+    config, bot, store, tmp_path
+):
+    entry_store = WorkflowStore(tmp_path / "entry.sqlite3")
+    expires_at = datetime.now(UTC).timestamp() + 60
+    entry_store.create(
+        {"id": "a" * 32, "bot_id": bot.pair, "expires_at": expires_at}, config.chat_id
+    )
+    assert entry_store.begin_auto_approval(
+        "a" * 32, chat_id=config.chat_id, user_id=123, now=expires_at - 30
+    )
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    update = command()
+
+    await PanicCloseHandler(config, store, api, entry_store).handle(update, Mock())
+
+    api.panic_close.assert_not_called()
+    assert "being opened" in update.message.reply_text.await_args.args[0]
+    # The command is consumed but nothing was written, so a retry is allowed.
+    assert store.recent_panic_commands()[0]["status"] == "finished"
+
+
+@pytest.mark.asyncio
+async def test_settled_entry_does_not_block_panic(config, bot, store, tmp_path):
+    entry_store = WorkflowStore(tmp_path / "entry.sqlite3")
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+
+    await PanicCloseHandler(config, store, api, entry_store).handle(command(), Mock())
+
+    api.panic_close.assert_called_once_with(bot.id, bot.pair)
+
+
+@pytest.mark.parametrize("text", ["/panic-close XBTUSDTM", "/panic_close XBTUSDTM"])
+@pytest.mark.asyncio
+async def test_retired_panic_close_commands_are_ignored(config, bot, store, text):
+    api = Mock()
+    api.active_futures_bots.return_value = [bot]
+    update = command(text)
+
+    await PanicCloseHandler(config, store, api).handle(update, Mock())
+
+    api.panic_close.assert_not_called()
+    update.message.reply_text.assert_not_called()

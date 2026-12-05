@@ -13,18 +13,24 @@ from agent.shared.config import Config
 from agent.shared.production import MANAGED_MANUAL_BOT_NAMES, ProductionApi
 from agent.shared.store import WorkflowStore
 
-# Telegram command entities do not include hyphens, so also accept plain text.
-PANIC_COMMAND_PATTERN = re.compile(r"^/panic[-_]close(?:@\w+)?(?:\s|$)", re.IGNORECASE)
+# Mirrors the terminal's "Panic close" button, driven by a Telegram command.
+PANIC_COMMAND_PATTERN = re.compile(r"^/panic(?:@\w+)?(?:\s|$)", re.IGNORECASE)
 COMMAND_MAX_AGE_SECONDS = 5 * 60
 
 
 class PanicCloseHandler:
     def __init__(
-        self, config: Config, store: WorkflowStore, api: ProductionApi
+        self,
+        config: Config,
+        store: WorkflowStore,
+        api: ProductionApi,
+        entry_store: WorkflowStore | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.api = api
+        # Entry writes live in their own database and are keyed by symbol.
+        self.entry_store = entry_store
 
     async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
@@ -40,22 +46,18 @@ class PanicCloseHandler:
         if recipient and recipient.casefold() != context.bot.username.casefold():
             return
         if user.id != self.config.approver_id:
-            await message.reply_text(
-                "Only the configured approver can panic-close bots."
-            )
+            await message.reply_text("Only the configured approver can use /panic.")
             return
         if (
             len(parts) != 2
             or re.fullmatch(r"[A-Za-z0-9]+USDTM", parts[1], re.IGNORECASE) is None
         ):
-            await message.reply_text(
-                "Usage: /panic-close FOLKSUSDTM (or /panic_close FOLKSUSDTM)"
-            )
+            await message.reply_text("Usage: /panic FOLKSUSDTM")
             return
         age = time() - message.date.timestamp()
         if age > COMMAND_MAX_AGE_SECONDS or age < -30:
             await message.reply_text(
-                "This command is stale. Send a fresh panic-close command."
+                "This command is stale. Send a fresh /panic command."
             )
             return
         symbol = parts[1].upper()
@@ -66,6 +68,17 @@ class PanicCloseHandler:
             )
             return
         try:
+            # An entry still being written may create this symbol's bot after a
+            # close finds none, so ask for a retry once that write settles.
+            if self.entry_store is not None and self.entry_store.awaiting_response(
+                symbol, time()
+            ):
+                self.store.finish_panic_command(chat_id, message_id, status="finished")
+                await message.reply_text(
+                    f"An entry for {symbol} is being opened. "
+                    "Send /panic again once it has finished."
+                )
+                return
             bots = await to_thread(self.api.active_futures_bots)
             candidates = [
                 bot

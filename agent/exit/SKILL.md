@@ -75,18 +75,20 @@ preparation for this workflow while the background assessment is in progress.
 
 ## Telegram panic close
 
-The configured approver can send `/panic-close FOLKSUSDTM` or
-`/panic_close FOLKSUSDTM` in the configured chat while the exit listener is running.
-This command directly authorizes deactivation and needs no additional
+The configured approver can send `/panic FOLKSUSDTM` in the configured chat
+while the exit listener is running. It mirrors the terminal's "Panic close"
+button. This command directly authorizes deactivation and needs no additional
 confirmation. It chooses the newest active futures
 `agent` or legacy `terminal` bot for that exact symbol by creation time, pins its UUID and rechecks
 it before calling binbot's existing `/bot/deactivate/{uuid}` panic-close flow.
 It does not fall back to an older bot if that selected bot closes meanwhile.
 Other strategies remain outside this command's scope.
 
-Use `/panic_close@YourBotUsername FOLKSUSDTM` in groups where Telegram's privacy
-mode requires a recognized bot command; the hyphen form is accepted as text when
-Telegram delivers it. Symbols are case-insensitive. Forwarded and edited messages,
+Use `/panic@YourBotUsername FOLKSUSDTM` in groups where Telegram's privacy
+mode requires a recognized bot command. The old `/panic-close` and `/panic_close`
+commands are no longer accepted. If an entry for the symbol is still being
+opened, the command is refused without writing; send it again once the entry
+finishes. Symbols are case-insensitive. Forwarded and edited messages,
 and commands older than five minutes, cannot execute. The sender and chat must
 match the configured panic-close identity.
 

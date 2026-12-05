@@ -18,6 +18,7 @@ from agent.exit.proposals import (
 )
 from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, Config, RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
+from agent.shared.market_wide import MarketWideCache
 from agent.shared.production import (
     MANAGED_MANUAL_BOT_NAMES,
     ProductionApi,
@@ -71,6 +72,7 @@ async def prepare_assessments(
     bot_id: UUID | None = None,
 ) -> list[dict]:
     """Fetch fresh evidence for the active bots and save it for the deciding agent."""
+    shared = MarketWideCache()
     bots = await asyncio.to_thread(api.active_futures_bots)
     if symbol:
         bots = [bot for bot in bots if bot.pair == symbol.upper()]
@@ -138,6 +140,7 @@ async def prepare_assessments(
                 market,
                 benchmark,
                 bot=bot,
+                shared=shared,
             )
             if candle_fallbacks:
                 evidence["candle_fallbacks"] = candle_fallbacks
@@ -224,13 +227,19 @@ async def submit_decision(
         now=time(),
     ):
         store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
-        await send_auto_approval_notice(
-            telegram_bot,
-            config,
-            proposal,
-            success=False,
-            error="Proposal could not be claimed safely",
-        )
+        try:
+            await send_auto_approval_notice(
+                telegram_bot,
+                config,
+                proposal,
+                success=False,
+                error="Proposal could not be claimed safely",
+            )
+        except Exception as delivery_error:
+            logger.warning(
+                "Auto-approval skipped notice delivery failed (%s)",
+                type(delivery_error).__name__,
+            )
         return {"status": "auto-approval-skipped", "proposal": proposal.id}
     write_task = asyncio.create_task(
         asyncio.to_thread(
@@ -260,13 +269,19 @@ async def submit_decision(
             f"Auto-approval for proposal {proposal.id} failed or is "
             f"unconfirmed ({type(error).__name__}); inspect before retrying",
         )
-        await send_auto_approval_notice(
-            telegram_bot,
-            config,
-            proposal,
-            success=False,
-            error=f"{type(error).__name__}; inspect bot before retrying",
-        )
+        try:
+            await send_auto_approval_notice(
+                telegram_bot,
+                config,
+                proposal,
+                success=False,
+                error=f"{type(error).__name__}; inspect bot before retrying",
+            )
+        except Exception as delivery_error:
+            logger.warning(
+                "Auto-approval failure notice delivery failed (%s)",
+                type(delivery_error).__name__,
+            )
         return {"status": "auto-approval-failed", "proposal": proposal.id}
     store.finish(proposal.id, applied=True)
     await asyncio.to_thread(

@@ -100,7 +100,7 @@ def run_worker(config: Config) -> None:
         runner.run(config.check_telegram())
         store = WorkflowStore()
         entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
-        commands = PanicCloseHandler(config, store, api)
+        commands = PanicCloseHandler(config, store, api, entry_store)
         runtime = WorkflowRuntime(config, api, store, entry_store)
         builder = (
             ApplicationBuilder()

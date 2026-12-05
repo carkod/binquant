@@ -15,7 +15,7 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Telegram -->|panic-close command| Commands["exit/commands.py"]
+    Telegram -->|/panic command| Commands["exit/commands.py"]
     Commands -->|deactivate bot| Shared
     Entry -->|auto-approved entry| Shared
     Exit -->|auto-approved Update deal| Shared
@@ -41,9 +41,9 @@ symbol or bot UUID in the request does not narrow it. To restrict it, say so
 explicitly, for example "only FOLKSUSDTM".
 
 Ask the agent to start, stop, or check the Telegram command listener. While it
-is running, send `/panic-close FOLKSUSDTM` (`/panic_close FOLKSUSDTM` also works)
-to immediately deactivate the newest active `agent` or legacy `terminal` bot for
-that symbol. Only the configured approver can authorize panic-close commands.
+is running, send `/panic FOLKSUSDTM` to immediately deactivate the newest active `agent` or legacy `terminal` bot for
+that symbol. It mirrors the terminal's "Panic close" button. Only the configured approver can
+send `/panic`. It waits if an entry for that symbol is still being opened.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot

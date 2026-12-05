@@ -107,8 +107,12 @@ Telegram receives a result message marked `AUTO-APPROVED`; failed or uncertain
 creation is reported for inspection and never retried automatically. The funds
 check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker
-displays, persists and verifies the exact decision parameters through creation
+rounds prices to the symbol's exchange price precision and percentages to two
+decimals, then displays, persists and verifies those parameters through creation
 and activation; the decision rules for those values are in `prompt.md`.
+The worker builds the parameters and proposal before it records an ENTER. If
+that fails, it records `ENTRY_NOT_EXECUTED` with the reason, returns
+`not-executed`, and creates no bot and sends no message. Report the reason.
 The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another

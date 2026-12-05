@@ -1,7 +1,9 @@
 """Compact entry notices and validated entry parameters."""
 
 from html import escape
+from math import isfinite
 from time import time
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,11 +38,27 @@ class EntryProposal(BaseModel):
         )
 
 
+def _mapping(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if isfinite(value) else None
+
+
 def gate_description(evidence: dict) -> list[str]:
-    """Describe the worker's actual gates, without a second model interpretation."""
-    confirmation = evidence.get("entry_confirmation", {})
-    votes = confirmation.get("votes", {})
-    direction = evidence["candidate"]["position"].upper()
+    """Describe the worker's actual gates, without a second model interpretation.
+
+    Every field is optional here: a line whose inputs are missing or malformed is
+    left out, so describing the evidence can never stop an eligible entry.
+    """
+    confirmation = _mapping(evidence.get("entry_confirmation"))
+    votes = _mapping(confirmation.get("votes"))
+    observations = _mapping(confirmation.get("observations"))
+    candidate = _mapping(evidence.get("candidate"))
+    direction = str(candidate.get("position", "")).upper()
     # Successful proposals have already passed the worker's hard gates, and the
     # direction is stated in the message title. Keep the bullets for useful
     # evidence and score context only.
@@ -50,7 +68,7 @@ def gate_description(evidence: dict) -> list[str]:
         ("recent_tape", "Recent tape"),
         ("symbol_cvd", "Symbol CVD"),
     ):
-        value = confirmation.get("observations", {}).get(name)
+        value = _number(observations.get(name))
         result = (
             "supports"
             if votes.get(name)
@@ -60,45 +78,53 @@ def gate_description(evidence: dict) -> list[str]:
         )
         detail = f" ({value:+.3g})" if value is not None else ""
         lines.append(f"{label}: {result} {direction}{detail}")
-    if confirmation:
-        lines.append(f"Flow agreement: {confirmation['agreeing']}/3 (2 required)")
-    liquidity = evidence.get("liquidity", {})
-    tape = liquidity.get("tape", {})
-    if "oldest_at" in tape:
+    agreeing = _number(confirmation.get("agreeing"))
+    if agreeing is not None:
+        lines.append(f"Flow agreement: {agreeing:g}/3 (2 required)")
+    liquidity = _mapping(evidence.get("liquidity"))
+    tape = _mapping(liquidity.get("tape"))
+    count = _number(tape.get("count"))
+    newest, oldest = _number(tape.get("newest_at")), _number(tape.get("oldest_at"))
+    if count is not None and newest is not None and oldest is not None:
+        lines.append(f"Tape sample: {count:g} trades over {newest - oldest:.1f}s")
+    book = _mapping(liquidity.get("book"))
+    spread = _number(book.get("spread_bps"))
+    depth = _mapping(_mapping(book.get("depth")).get("50"))
+    bid, ask = _number(depth.get("bid_usdt")), _number(depth.get("ask_usdt"))
+    if spread is not None and bid is not None and ask is not None:
         lines.append(
-            f"Tape sample: {tape['count']} trades over {tape['newest_at'] - tape['oldest_at']:.1f}s"
+            f"Liquidity: {spread:.1f} bps spread; 50 bps depth ${bid:.0f} bid / ${ask:.0f} ask (score only)"
         )
-    book = liquidity.get("book", {})
-    if "spread_bps" in book:
-        depth = book["depth"]["50"]
-        lines.append(
-            f"Liquidity: {book['spread_bps']:.1f} bps spread; 50 bps depth ${depth['bid_usdt']:.0f} bid / ${depth['ask_usdt']:.0f} ask (score only)"
-        )
+    elif spread is not None:
+        lines.append(f"Liquidity: {spread:.1f} bps spread (score only)")
     if "entry_structure" in evidence:
         lines.append(
             f"Swing structure: {'confirmed' if evidence['entry_structure'] else 'unconfirmed'} (optional)"
         )
-    quality = evidence.get("trend_quality", {})
-    if quality.get("directional_efficiency_1h") is not None:
+    quality = _mapping(evidence.get("trend_quality"))
+    efficiency = _number(quality.get("directional_efficiency_1h"))
+    wicks = _number(quality.get("wick_share_1h"))
+    if efficiency is not None:
+        wick_detail = f"; wicks {wicks:.0%}" if wicks is not None else ""
         lines.append(
-            f"Trend quality: efficiency {quality['directional_efficiency_1h']:.2f}; wicks {quality['wick_share_1h']:.0%} (score only)"
+            f"Trend quality: efficiency {efficiency:.2f}{wick_detail} (score only)"
         )
-    candidate = evidence["candidate"]
     if "rank" in candidate:
         lines.append(
-            f"Ranking: {candidate['side']} #{candidate['rank']} (score context)"
+            f"Ranking: {candidate.get('side', 'unknown')} #{candidate['rank']} (score context)"
         )
-    if "leader_score_context" in candidate:
-        lines.append(candidate["leader_score_context"])
+    if leader_context := candidate.get("leader_score_context"):
+        lines.append(str(leader_context))
     if market_context := evidence.get("market_trend_context"):
-        lines.append(market_context)
-    breadth = evidence.get("entry_breadth", {})
-    if "gainers" in breadth:
-        lines.append(
-            f"Breadth: {breadth['gainers']} rising / {breadth['losers']} falling (optional)"
-        )
-    lines.extend(f"Score deduction: {gate}" for gate in evidence.get("soft_gates", []))
-    if not evidence.get("soft_gates"):
+        lines.append(str(market_context))
+    breadth = _mapping(evidence.get("entry_breadth"))
+    gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
+    if gainers is not None and losers is not None:
+        lines.append(f"Breadth: {gainers:g} rising / {losers:g} falling (optional)")
+    soft_gates = evidence.get("soft_gates")
+    soft_gates = soft_gates if isinstance(soft_gates, list) else []
+    lines.extend(f"Score deduction: {gate}" for gate in soft_gates)
+    if not soft_gates:
         lines.append("Optional score gates: no deductions")
     return lines
 
