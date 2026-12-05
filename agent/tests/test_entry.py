@@ -1,7 +1,6 @@
 import asyncio
 import json
 from copy import deepcopy
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from time import sleep
 from types import SimpleNamespace
@@ -748,6 +747,7 @@ def prepared(tmp_path, monkeypatch):
     api = Mock()
     api.active_futures_bots.return_value = []
     mock_entry_parameters(api)
+    api.open_entry.return_value = SimpleNamespace(id=uuid4())
     store = WorkflowStore(tmp_path / "state.sqlite3")
     return api, store, evidence
 
@@ -914,13 +914,12 @@ async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
 
 
 @pytest.mark.asyncio
-async def test_temporary_auto_approval_creates_bot_and_reports_status(
+async def test_auto_approval_without_window_creates_bot_and_reports_status(
     config, prepared, monkeypatch
 ):
     api, store, evidence = prepared
     api.open_entry.return_value = SimpleNamespace(id=uuid4())
     monkeypatch.setattr(worker, "time", lambda: STAMP)
-    temporary_config = replace(config, auto_approve_until=STAMP + 60)
     parameters = api.entry_parameters(
         SYMBOL,
         "long",
@@ -942,12 +941,12 @@ async def test_temporary_auto_approval_creates_bot_and_reports_status(
     telegram = Mock(send_message=AsyncMock())
 
     status = await worker.auto_approve_entry(
-        temporary_config, api, store, telegram, proposal, evidence
+        config, api, store, telegram, proposal, evidence
     )
 
     assert status == "auto-approved"
     api.open_entry.assert_called_once()
-    assert api.open_entry.call_args.args[1] == STAMP + 60
+    assert api.open_entry.call_args.args[1] == STAMP + 120
     message = telegram.send_message.await_args.kwargs
     assert "AUTO-APPROVED · bot activated" in message["text"]
     assert message["reply_markup"] is None
@@ -977,7 +976,7 @@ async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, pr
     )
     task = asyncio.create_task(
         worker.auto_approve_entry(
-            replace(config, auto_approve_until=STAMP + 60),
+            config,
             api,
             store,
             Mock(send_message=AsyncMock()),
@@ -999,7 +998,8 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     result = await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
     assert result["notified"] is True
     message = telegram.send_message.await_args.kwargs
-    assert f'href="{result["dashboard_url"]}"' in message["text"]
+    assert config.bot_dashboard_url(api.open_entry.return_value.id) in message["text"]
+    assert "AUTO-APPROVED" in message["text"]
     assert "<b>available funds</b>: 100 USDT" in message["text"]
     assert message["text"].index("available funds") < message["text"].index("Score")
     assert "· LONG" in message["text"]
@@ -1052,12 +1052,13 @@ async def test_uncertain_delivery_keeps_record_and_requires_inspection_before_an
 ):
     api, store, _ = prepared
     telegram = Mock(send_message=AsyncMock(side_effect=TimedOut()))
-    with pytest.raises(RuntimeError, match="uncertain"):
-        await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
-    assert store.previous_decision(SYMBOL)["action"] == "ENTER"
+    await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
+    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    assert store.recent_status()[0]["status"] == "applied"
     with pytest.raises(ValueError, match="prepare first"):
         await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
     assert telegram.send_message.await_count == 1
+    api.open_entry.assert_called_once()
 
 
 def test_decision_prices_must_be_finite_and_match_action():
@@ -1401,6 +1402,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["eligible_until"] == STAMP + 90
     mock_entry_parameters(api)
+    api.open_entry.return_value = SimpleNamespace(id=uuid4())
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
     submitted = await worker.submit_entry(

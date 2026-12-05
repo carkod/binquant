@@ -22,37 +22,6 @@ BOT_STATUS_POLL_SECONDS = 15
 logger = logging.getLogger(__name__)
 
 
-async def send_exit_notice(
-    bot: Bot,
-    config: Config,
-    proposal: ExitProposal,
-    *,
-    status_line: str,
-) -> None:
-    link = config.bot_dashboard_url(proposal.bot_id)
-    lines = [
-        f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
-        "",
-        f"<b>{escape(status_line)}</b>",
-    ]
-    lines.extend(
-        f"<b>{key}</b>: {str(getattr(proposal.before, key)).removesuffix('.0')} → "
-        f"<b>{str(value).removesuffix('.0')}</b>"
-        for key, value in proposal.changes.items()
-    )
-    try:
-        await send_html_message(
-            bot,
-            chat_id=config.chat_id,
-            text="\n".join(lines),
-            reply_markup=None,
-        )
-    except TelegramError as error:
-        raise RuntimeError(
-            f"Telegram delivery failed ({type(error).__name__})"
-        ) from None
-
-
 async def send_auto_approval_notice(
     bot: Bot,
     config: Config,
@@ -61,7 +30,7 @@ async def send_auto_approval_notice(
     success: bool,
     error: str | None = None,
 ) -> None:
-    """Report the result of an authorized temporary automatic update."""
+    """Report the result of an automatic update."""
     link = config.bot_dashboard_url(proposal.bot_id)
     status = (
         "✅ <b>AUTO-APPROVED · parameters updated</b>"

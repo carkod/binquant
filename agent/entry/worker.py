@@ -55,19 +55,6 @@ async def auto_approve_entry(
     proposal: EntryProposal,
     evidence: dict,
 ) -> str:
-    auto_deadline = config.auto_approve_until
-    now = time()
-    if auto_deadline is None or now >= auto_deadline:
-        await send_auto_entry_notice(
-            telegram_bot,
-            config,
-            proposal,
-            status_line="⚠️ AUTO-APPROVAL SKIPPED · approval window has expired",
-        )
-        return "auto-approval-skipped"
-    proposal = proposal.model_copy(
-        update={"expires_at": min(proposal.expires_at, auto_deadline)}
-    )
     payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
     store.create(payload, config.chat_id)
     if not store.begin_auto_approval(
@@ -150,8 +137,7 @@ async def auto_approve_entry(
     await asyncio.to_thread(
         api.log,
         opened.id,
-        f"Entry proposal {proposal.id} auto-approved until "
-        f"{config.auto_approve_until}; bot activated",
+        f"Entry proposal {proposal.id} auto-approved; bot activated",
     )
     try:
         await send_auto_entry_notice(
@@ -495,7 +481,7 @@ async def submit_entry(
             expires_at=evidence["eligible_until"],
             gate_analysis=gate_description(evidence),
         )
-        if config.auto_approval_active(time()) and proposal.has_sufficient_funds:
+        if proposal.has_sufficient_funds:
             status = await auto_approve_entry(
                 config, api, store, telegram_bot, proposal, evidence
             )
@@ -503,19 +489,12 @@ async def submit_entry(
                 logger.warning(
                     "Entry proposal auto-approval did not complete (%s)", status
                 )
-        elif config.auto_approval_active(time()):
-            await send_entry_notice(
-                telegram_bot,
-                config,
-                proposal,
-                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
-            )
         else:
             await send_entry_notice(
                 telegram_bot,
                 config,
                 proposal,
-                status_line="AUTO-APPROVAL INACTIVE · recommendation not executed",
+                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
             )
         notified = True
     return {
