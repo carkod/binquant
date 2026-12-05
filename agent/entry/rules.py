@@ -38,7 +38,12 @@ PRICE_CROSSING_PENALTY_CAP = 20
 def price_crossing_quality(
     raw_candles: dict[int, list], price: float, now: float
 ) -> dict:
-    """Assess repeated crossings of one fixed price using native completed bars."""
+    """Assess repeated crossings of one fixed price using native completed bars.
+
+    Permissive by design: where history is missing, stale or has gaps, the count
+    is unknown (`None`) and nothing is enforced for that interval. Only a known
+    15m count at the limit blocks; known 5m and 3m counts only cost score.
+    """
     counts: dict[str, int | None] = {}
     analysis = []
     blockers = []
@@ -59,9 +64,7 @@ def price_crossing_quality(
         counts[str(minutes)] = count
         label = f"{minutes}m six-hour price crossings"
         if count is None:
-            analysis.append(f"{label}: unavailable (complete native history required)")
-            if minutes == 15:
-                blockers.append(f"{label}: complete native history required")
+            analysis.append(f"{label}: unavailable (incomplete history; not enforced)")
         elif minutes == 15:
             analysis.append(f"{label}: {count} (block at {PRICE_CROSSING_LIMIT})")
             if count >= PRICE_CROSSING_LIMIT:
@@ -86,8 +89,6 @@ def price_crossing_quality(
         "lookback_hours": 6,
         "counts": counts,
         "blocked": bool(blockers),
-        "crossing_limit_exceeded": counts["15"] is not None
-        and counts["15"] >= PRICE_CROSSING_LIMIT,
         "blockers": blockers,
         "soft_penalties": soft_penalties,
         "penalty_points": penalty,

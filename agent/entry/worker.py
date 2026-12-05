@@ -234,13 +234,10 @@ async def prepare_entries(
                 }
                 contract = market.sources.get("contract")
                 if contract is not None and isinstance(contract.data, dict):
+                    # Only decides which intervals to refetch; the assessment
+                    # that gates and scores runs on the final candles below.
                     crossing_history = price_crossing_quality(
-                        {
-                            minutes: market.sources[f"candles_{minutes}"].data
-                            for minutes in (15, 5, 3)
-                            if f"candles_{minutes}" in market.sources
-                            and not market.sources[f"candles_{minutes}"].error
-                        },
+                        crossing_candles(market),
                         contract.data.get("lastTradePrice", 0),
                         time(),
                     )
@@ -318,6 +315,19 @@ async def prepare_entries(
                         blockers.append(
                             "A confirmed flat exchange position is required"
                         )
+                    # Assess crossings once, on the final candle set (after any
+                    # fallback) and the validated contract price. Unknown history
+                    # is not enforced; a known 15m count at the limit blocks and
+                    # known 5m/3m counts cost score.
+                    crossings = price_crossing_quality(
+                        crossing_candles(market),
+                        evidence.get("contract", {}).get("lastTradePrice", 0),
+                        time(),
+                    )
+                    evidence["price_crossings"] = crossings
+                    blockers.extend(crossings["blockers"])
+                    soft_gates.extend(crossings["soft_penalties"])
+                    score -= crossings["penalty_points"]
                     pattern = entry_structure(
                         market.sources["candles_15"].data, candidate["position"], time()
                     )
@@ -381,23 +391,10 @@ async def prepare_entries(
             evidence["soft_gates"] = soft_gates
             evidence["score"] = min(100, max(0, score))
             if blockers:
-                crossing_blocked = evidence.get("price_crossings", {}).get(
-                    "crossing_limit_exceeded", False
-                )
-                previous_hold = store.previous_decision(pair) or {}
                 store.record_assessment(
-                    pair,
-                    evidence,
-                    {
-                        "action": "HOLD",
-                        "reason": blockers,
-                        "price_crossing_blocked": crossing_blocked,
-                    },
+                    pair, evidence, {"action": "HOLD", "reason": blockers}
                 )
-                result = {"symbol": pair, "status": "held", "reason": blockers}
-                if crossing_blocked and not previous_hold.get("price_crossing_blocked"):
-                    result["crossing_notice"] = evidence["price_crossings"]
-                results.append(result)
+                results.append({"symbol": pair, "status": "held", "reason": blockers})
                 continue
             path = evidence_path(pair)
             path.write_text(
@@ -429,6 +426,16 @@ async def prepare_entries(
             )
             results.append({"symbol": pair, "status": "error", "reason": reason})
     return results
+
+
+def crossing_candles(market) -> dict[int, list]:
+    """Raw candles per interval for the crossing check, skipping failed sources."""
+    return {
+        minutes: market.sources[f"candles_{minutes}"].data
+        for minutes in (15, 5, 3)
+        if f"candles_{minutes}" in market.sources
+        and not market.sources[f"candles_{minutes}"].error
+    }
 
 
 def failure_reason(error: Exception) -> str:
@@ -533,7 +540,6 @@ async def submit_entry(
             evidence["symbol"] != symbol
             or candidate["symbol"] != symbol
             or evidence["blockers"]
-            or evidence.get("price_crossings", {}).get("blocked", True)
             or not -10 <= now - evidence["captured_at"] <= 180
             or not 0 <= now - candidate["snapshot_recorded_at"] < 900
             or not 0 <= now - evidence["entry_breadth"]["observed_at"] <= 1200

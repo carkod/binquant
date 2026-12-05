@@ -110,6 +110,6 @@ candle history remain visible as blockers or unknown evidence.
 
 Entry checks six-hour crossings of the current price using completed native
 candles: 15m has a hard rejection threshold of three; 5m and 3m apply capped
-exponential score penalties. Missing complete 15m history blocks entry. Telegram
-includes the counts and sends a rejection notice on the first crossing hold,
-without opening a bot. The decision policy is in `agent/entry/prompt.md`.
+exponential score penalties. The check is permissive: where candle history is
+missing, stale or has gaps, that interval is not enforced. A rejected candidate
+is recorded as a hold and is not announced on Telegram. The decision policy is in `agent/entry/prompt.md`.

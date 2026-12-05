@@ -123,8 +123,8 @@ created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
 
-Crossing rejections follow the decision policy in `prompt.md`. The background
-runner sends a compact `ENTRY BLOCKED` notice with the six-hour counts when a
-candidate first fails the 15m crossing threshold. Consecutive crossing holds for
-the same symbol are suppressed until a subsequent assessment clears that hold.
-`prepare` remains read-only against production and returns the rejection reason.
+Crossing rejections follow the decision policy in `prompt.md`. A candidate that
+fails the 15m crossing threshold is held with the six-hour counts in its reason
+and no Telegram message is sent for it. Missing, stale or gappy candle history is
+not enforced: that interval's count is unknown and costs nothing. `prepare`
+remains read-only against production and returns the rejection reason.

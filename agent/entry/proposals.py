@@ -137,24 +137,6 @@ def gate_description(evidence: dict) -> list[str]:
     return lines
 
 
-async def send_crossing_block_notice(
-    bot: Bot, config: Config, symbol: str, crossings: dict
-) -> None:
-    """Explain a crossing rejection without proposing or opening a trade."""
-    link = f"{config.terminal_url}/bots/futures/new/{symbol}"
-    lines = [
-        f'<b>ENTRY BLOCKED · <a href="{escape(link, quote=True)}">{escape(symbol)}</a></b>',
-        f"Reference price: {crossings['price']:g}",
-        *[f"• {escape(reason)}" for reason in crossings["blockers"]],
-        *[
-            f"• {escape(line)}"
-            for line in crossings["analysis"]
-            if not line.startswith("15m")
-        ],
-    ]
-    await send_html_message(bot, config.chat_id, "\n".join(lines), None)
-
-
 async def send_entry_notice(
     bot: Bot,
     config: Config,
