@@ -6,7 +6,12 @@ import logging
 from time import time
 from uuid import UUID
 
-from pybinbot import BotModel, FuturesMarketSnapshot, MarketObservation
+from pybinbot import (
+    BotModel,
+    FuturesMarketSnapshot,
+    MarketObservation,
+    round_numbers,
+)
 from telegram import Bot
 
 from agent.exit.notifications import send_auto_approval_notice
@@ -21,6 +26,7 @@ from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.market_wide import MarketWideCache
 from agent.shared.production import (
     MANAGED_MANUAL_BOT_NAMES,
+    PERCENT_DECIMALS,
     ProductionApi,
     ProductionApiError,
     validate_manual_bot,
@@ -48,8 +54,13 @@ def decision_proposal(
         for key in type(before).model_fields
     ):
         return None
-    if any(round(value, 2) != value for value in after.model_dump().values()):
-        raise ValueError("AI parameters must have at most two decimal places")
+    if any(
+        round_numbers(value, PERCENT_DECIMALS) != value
+        for value in after.model_dump().values()
+    ):
+        raise ValueError(
+            f"AI parameters must have at most {PERCENT_DECIMALS} decimal places"
+        )
     return ExitProposal(
         bot_id=bot.id,
         symbol=bot.pair,

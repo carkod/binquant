@@ -20,6 +20,10 @@ from pybinbot import (
     Position,
     QuoteAssets,
     Status,
+    ceil_price_to_tick,
+    floor_price_to_tick,
+    resolve_tick_size,
+    round_numbers,
 )
 from requests import HTTPError
 
@@ -29,9 +33,10 @@ logger = logging.getLogger(__name__)
 
 ENTRY_BOT_NAME = "agent"
 MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
+# Bot percentages are settings, not exchange values: Binbot converts them to
+# prices from the actual fill and rounds those to the tick. Two decimals keep
+# entry-created bots on the same grid the exit workflow accepts and repeats.
 PERCENT_DECIMALS = 2
-# Rounding to the exchange grid may move a price by a tick, never by a percent.
-MAX_PRICE_ROUNDING_SHIFT = 0.01
 
 
 class ProductionApiError(RuntimeError):
@@ -180,11 +185,13 @@ class ProductionApi:
     ) -> BotBase:
         """Reuse account sizing and leverage; protection comes from the skill.
 
-        Prices follow the exchange precision stored in Binbot's symbol table and
-        percentages use two decimals, so the created bot matches what is sent.
+        Entry and invalidation are snapped to the tick stored in Binbot's symbol
+        table, which is re-ingested from KuCoin. They round away from each other,
+        so the stop distance is never shorter than decided. Percentages are
+        rounded down to two decimals with pybinbot's ``round_numbers``.
         """
-        trailing_profit = round(trailing_profit, PERCENT_DECIMALS)
-        trailing_deviation = round(trailing_deviation, PERCENT_DECIMALS)
+        trailing_profit = round_numbers(trailing_profit, PERCENT_DECIMALS)
+        trailing_deviation = round_numbers(trailing_deviation, PERCENT_DECIMALS)
         if not 0 < trailing_deviation < trailing_profit <= 100:
             raise ValueError(
                 "Trailing deviation must be positive and below trailing profit"
@@ -198,21 +205,19 @@ class ProductionApi:
             raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0 or invalidation <= 0:
             raise ValueError("Entry margin and price must be positive")
-        rounded_entry = round(entry, metadata.price_precision)
-        rounded_invalidation = round(invalidation, metadata.price_precision)
-        # A missing precision defaults to 0 in the symbol table; refuse to
-        # collapse real prices onto a coarse grid instead of trusting it.
-        if (
-            rounded_entry <= 0
-            or rounded_invalidation <= 0
-            or abs(rounded_entry - entry) / entry > MAX_PRICE_ROUNDING_SHIFT
-        ):
-            raise ValueError("Symbol price precision does not fit the entry price")
-        entry, invalidation = rounded_entry, rounded_invalidation
         direction = -1 if position == Position.short else 1
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry invalidation is on the wrong side")
-        stop_loss = round(abs(entry - invalidation) / entry * 100, PERCENT_DECIMALS)
+        tick_size = resolve_tick_size(None, metadata.price_precision)
+        if direction > 0:
+            entry = ceil_price_to_tick(entry, tick_size)
+            invalidation = floor_price_to_tick(invalidation, tick_size)
+        else:
+            entry = floor_price_to_tick(entry, tick_size)
+            invalidation = ceil_price_to_tick(invalidation, tick_size)
+        stop_loss = round_numbers(
+            abs(entry - invalidation) / entry * 100, PERCENT_DECIMALS
+        )
         if stop_loss <= 0:
             raise ValueError("Entry and invalidation are too close for the exchange")
         return BotBase(

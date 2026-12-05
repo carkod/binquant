@@ -106,10 +106,14 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     entry_api.client.create_bot.assert_not_called()
 
 
-def test_entry_parameters_round_to_exchange_precision(entry_api):
-    entry_api.client.get_single_symbol.return_value = SimpleNamespace(
-        futures_leverage=2, price_precision=3, qty_precision=0
+def symbol_with_precision(price_precision):
+    return SimpleNamespace(
+        futures_leverage=2, price_precision=price_precision, qty_precision=0
     )
+
+
+def test_long_levels_snap_to_the_stored_tick_without_shortening_the_stop(entry_api):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(3)
     p = entry_api.entry_parameters(
         "SOLUSDTM",
         "long",
@@ -118,26 +122,49 @@ def test_entry_parameters_round_to_exchange_precision(entry_api):
         trailing_profit=3.6049,
         trailing_deviation=1.2051,
     )
-    # Entry 100.123 and invalidation 96.988: 3.135 / 100.123 = 3.131%.
+    # Long: entry rounds up to 100.124 and invalidation down to 96.987, so the
+    # distance grows to 3.137. 3.137 / 100.124 = 3.1331% -> 3.13 (rounded down).
     assert p.stop_loss == 3.13
-    assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.21
+    # Percentages round down to two decimals with pybinbot's round_numbers.
+    assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
 
 
-def test_entry_parameters_reject_a_precision_that_collapses_the_price(entry_api):
-    entry_api.client.get_single_symbol.return_value = SimpleNamespace(
-        futures_leverage=2, price_precision=0, qty_precision=0
+def test_short_levels_round_the_opposite_way(entry_api):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(3)
+    p = entry_api.entry_parameters(
+        "SOLUSDTM",
+        "short",
+        100.12345,
+        103.20011,
+        trailing_profit=3,
+        trailing_deviation=1,
     )
-    with pytest.raises(ValueError, match="price precision"):
+    # Short: entry rounds down to 100.123 and invalidation up to 103.201.
+    # 3.078 / 100.123 = 3.0742% -> 3.07.
+    assert p.stop_loss == 3.07
+
+
+def test_levels_already_on_the_tick_are_unchanged(entry_api):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(1)
+    p = entry_api.entry_parameters(
+        "SOLUSDTM", "long", 100.0, 97.0, trailing_profit=2.3, trailing_deviation=1.1
+    )
+    # Binary floats used to turn 2.3 into 2.29; pybinbot now rounds in decimal.
+    assert p.stop_loss == 3.0
+    assert p.trailing_profit == 2.3 and p.trailing_deviation == 1.1
+
+
+def test_invalidation_below_one_tick_is_rejected(entry_api):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(0)
+    with pytest.raises(ValueError, match="below one exchange tick"):
         entry_api.entry_parameters(
             "SOLUSDTM", "long", 0.1234, 0.1198, trailing_profit=3, trailing_deviation=1
         )
 
 
-def test_entry_parameters_reject_levels_equal_after_rounding(entry_api):
-    entry_api.client.get_single_symbol.return_value = SimpleNamespace(
-        futures_leverage=2, price_precision=1, qty_precision=0
-    )
-    with pytest.raises(ValueError, match="wrong side"):
+def test_levels_closer_than_the_percentage_grid_are_rejected(entry_api):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(1)
+    with pytest.raises(ValueError, match="too close"):
         entry_api.entry_parameters(
             "SOLUSDTM",
             "long",

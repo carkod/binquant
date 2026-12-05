@@ -107,9 +107,12 @@ Telegram receives a result message marked `AUTO-APPROVED`; failed or uncertain
 creation is reported for inspection and never retried automatically. The funds
 check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker
-rounds prices to the symbol's exchange price precision and percentages to two
-decimals, then displays, persists and verifies those parameters through creation
-and activation; the decision rules for those values are in `prompt.md`.
+snaps entry and invalidation to the tick in Binbot's symbol table (the source of
+truth re-ingested from KuCoin), rounding them away from each other so the stop
+distance never shrinks, and rounds percentages down to two decimals with
+pybinbot's `round_numbers`. It then displays, persists and verifies those
+parameters through creation and activation; the decision rules for those values
+are in `prompt.md`.
 The worker builds the parameters and proposal before it records an ENTER. If
 that fails, it records `ENTRY_NOT_EXECUTED` with the reason, returns
 `not-executed`, and creates no bot and sends no message. Report the reason.
