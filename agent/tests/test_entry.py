@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+from aiohttp import ClientConnectionError
 import pytest
 from pybinbot import (
     FastestMoversSnapshot,
@@ -111,6 +112,7 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     clock = [STAMP]
     monkeypatch.setattr(worker, "time", lambda: clock[0])
+    monkeypatch.setattr("agent.shared.store.time", lambda: clock[0])
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 0
@@ -147,6 +149,53 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     assert rank.call_args.args[1] == latest
     assert result[0]["symbol"] == SYMBOL
     assert result[0]["reason"] == ["An active futures bot already uses this symbol"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [0, 100, None])
+@pytest.mark.parametrize("failure", ["stale", "unavailable", "timeout", "connection"])
+async def test_ranking_failure_does_not_hide_funds_hold(
+    tmp_path, monkeypatch, available, failure
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = available
+    if available is None:
+        api.available_funds.side_effect = ProductionApiError("Funds unavailable")
+    api.client.get_fastest_movers = AsyncMock()
+    error_type: type[Exception]
+    if failure == "stale":
+        api.client.get_fastest_movers.return_value = snapshot(
+            NOW - timedelta(minutes=15)
+        )
+        error_type = ValueError
+    else:
+        errors = {
+            "unavailable": ProductionApiError("Ranking unavailable"),
+            "timeout": TimeoutError(),
+            "connection": ClientConnectionError(),
+        }
+        error = errors[failure]
+        error_type = type(error)
+        api.client.get_fastest_movers.side_effect = error
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    last_valid = snapshot(NOW - timedelta(minutes=1))
+    store.observe(last_valid)
+
+    if available == 100:
+        with pytest.raises(error_type):
+            await worker.prepare_entries(api, store)
+    else:
+        result = await worker.prepare_entries(api, store)
+        assert result[0]["status"] == "held"
+        assert "funds" in result[0]["reason"]
+    api.available_funds.assert_called_once()
+    api.client.get_fastest_movers.assert_awaited_once()
+    api.client.get_market_breadth.assert_not_called()
+    api.market_snapshot.assert_not_called()
+    assert store.observe(snapshot(NOW)) == last_valid
 
 
 def snapshot(at=NOW, rising=(), falling=()):

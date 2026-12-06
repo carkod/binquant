@@ -7,6 +7,7 @@ import re
 from math import isfinite
 from time import time
 
+from aiohttp import ClientError
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
@@ -271,16 +272,25 @@ async def prepare_entries(
         [evidence_path(symbol)] if symbol else RUNTIME_DIR.glob("evidence-*.json")
     ):
         path.unlink(missing_ok=True)
-    async with asyncio.timeout(30):
-        # Keep ranking continuity even during long unfunded periods. Persist it
-        # independently of account checks and the other market-wide sources.
-        current = await shared.get(
-            FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
-        )
-        validate_ranking(current, time())
+    ranking_error: Exception | None = None
+    try:
+        async with asyncio.timeout(30):
+            # Keep ranking continuity even during long unfunded periods. Persist
+            # valid snapshots independently of account and other market reads.
+            current = await shared.get(
+                FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
+            )
+            validate_ranking(current, time())
+    except (ProductionApiError, ValueError, TimeoutError, ClientError) as error:
+        # A late or unavailable ranking must not hide an unfunded account. It
+        # still blocks funded candidates, and invalid rankings are never saved.
+        ranking_error = error
+    else:
         previous = store.observe(current)
     if hold := await entry_funds_hold(api):
         return [hold]
+    if ranking_error is not None:
+        raise ranking_error
     async with asyncio.timeout(30):
         # Independent reads run together; validation still precedes persistence.
         # The shared cache keeps recent copies so a refresh or the candidates of

@@ -116,6 +116,8 @@ scheduled entry model call first check available USDT
 against the configured base order margin. Insufficient or unavailable funds produce
 a local hold without model tokens (this is to save token usage) or Telegram messages;
 the next cycle rechecks.
+Stale or unavailable rankings do not hide a funds hold. For funded accounts,
+ranking failures still block candidate preparation, and invalid snapshots are never saved.
 Exit cycles with no active bots in scope also skip model and market-data preparation,
 while local take-profit and bot-status checks continue.
 Entry messages contain a linked symbol, direction, score, prices, margin, leverage and

@@ -104,6 +104,8 @@ USDT funds with `autotrade_settings.base_order_size` through the existing Binbot
 client. Insufficient or unavailable funds hold the assessment locally without
 candidate analysis, model calls or Telegram delivery; ranking snapshots continue
 and the next scheduled cycle checks funds again.
+Stale or unavailable rankings do not hide a funds hold. A funded account still
+requires valid rankings before candidate preparation; invalid snapshots are never saved.
 Before delivery, read available KuCoin USDT funds through `BinbotApi.get_available_fiat` and show `available funds: … USDT`
 above the Score line. Compare it with the proposal's required margin
 (`fiat_order_size`). If required margin exceeds available funds or the funds read
