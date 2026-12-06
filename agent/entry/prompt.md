@@ -14,8 +14,9 @@ of three confirmations in `entry_confirmation.votes`:
 
 The worker also requires fewer than three six-hour crossings of the fixed
 current contract price on completed native 15m candles. Three or more crossings
-block entry. Where six-hour 15m history is missing, stale or has gaps, the check
-is not enforced and the count stays unknown. Wicks crossing the price and gaps
+block entry. Where six-hour 15m history is missing, stale or has gaps, the count
+stays unknown and the candidate loses 15 points instead (listed as a soft gate),
+because the threshold could not be checked. Wicks crossing the price and gaps
 across it count, at most once per candle; exact touches do not.
 The `price_crossings` evidence contains counts for 15m, 5m and 3m. On 5m and 3m,
 counts below three cost nothing; otherwise the penalty is 2^(count - 3), capped

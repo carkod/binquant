@@ -50,7 +50,8 @@ def test_short_interval_penalties_are_exponential_and_capped(count, points):
 
 
 @pytest.mark.parametrize("missing", ["gap", "stale", "empty"])
-def test_missing_fifteen_minute_history_is_not_enforced(missing):
+def test_unknown_fifteen_minute_crossings_cost_one_soft_gate(missing):
+    """The hard 15m block cannot be checked, so the entry pays for not knowing."""
     rows = candles(15, 0)
     if missing == "gap":
         del rows[10]
@@ -61,8 +62,11 @@ def test_missing_fifteen_minute_history_is_not_enforced(missing):
     result = price_crossing_quality({15: rows}, 110, STAMP)
     assert result["counts"]["15"] is None
     assert not result["blocked"] and result["blockers"] == []
-    assert result["penalty_points"] == 0
-    assert "not enforced" in result["analysis"][0]
+    assert result["penalty_points"] == 15
+    assert result["soft_penalties"] == [result["analysis"][0]]
+    assert (
+        "unavailable" in result["analysis"][0] and "-15 score" in result["analysis"][0]
+    )
 
 
 def test_unknown_short_intervals_cost_nothing():
@@ -77,7 +81,7 @@ def test_a_gap_that_closes_on_the_price_is_undercounted_never_overcounted():
     The history sits at 98, then a candle opens at 101 (across the 100
     reference), peaks at 102 and closes exactly at its low of 100. The wick does
     not straddle 100 and a close on the price has no side, so nothing counts.
-    The error is towards permissive, which is the intended policy.
+    The error is towards undercounting, which never blocks a valid entry.
     """
     rows = candles(15, 0)
     for row in rows:

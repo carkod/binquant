@@ -44,6 +44,36 @@ class ProductionApiError(RuntimeError):
     pass
 
 
+class UnconfirmedWriteError(ProductionApiError):
+    """A write may have reached production, but its outcome is unknown or partial.
+
+    The caller must keep its lock until production shows the outcome: releasing
+    it would let another update, entry or panic close run before the first one
+    is known.
+    """
+
+
+# Longer than any HTTP timeout: an unconfirmed write that still shows no effect
+# after this long did not apply.
+UNCONFIRMED_WRITE_GRACE_SECONDS = 10 * 60
+
+
+@contextmanager
+def unconfirmed_write(action: str) -> Generator[None]:
+    """Report any failure here as a write production may have applied."""
+    try:
+        yield
+    except Exception as error:
+        # Worker-written ValueErrors and sanitized ProductionApiErrors are safe
+        # to repeat; anything else is reduced to its type.
+        detail = (
+            str(error)
+            if isinstance(error, ProductionApiError) or type(error) is ValueError
+            else type(error).__name__
+        )
+        raise UnconfirmedWriteError(f"{action} is unconfirmed: {detail}") from None
+
+
 @contextmanager
 def production_errors(action: str) -> Generator[None]:
     # HTTP client messages can contain URLs and tokens, so keep only the type.
@@ -296,51 +326,55 @@ class ProductionApi:
             raise ValueError("A confirmed flat exchange position is required")
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
-        with production_errors("bot creation"):
+        # A lost response may hide a created bot; an explicit rejection created none.
+        with unconfirmed_write("Bot creation"), production_errors("bot creation"):
             response = self.client.create_bot(parameters.model_dump(mode="json"))
         checked_write(response, "bot creation")
-        if (
-            not isinstance(response.data, BotModel)
-            or response.data.pair != parameters.pair
-        ):
-            raise ProductionApiError("Created bot identity could not be confirmed")
-        bot_id = response.data.id
-        on_created(bot_id)
-        for field in (
-            "pair",
-            "position",
-            "name",
-            "market_type",
-            "fiat_order_size",
-            "futures_leverage",
-            "stop_loss",
-            "trailing",
-            "trailing_profit",
-            "trailing_deviation",
-        ):
-            if getattr(response.data, field) != getattr(parameters, field):
-                raise ProductionApiError(
-                    "Created bot terms differ from the decision; inactive bot retained for inspection"
+
+        # The bot exists: any failure from here leaves it unconfirmed.
+        with unconfirmed_write("Entry"):
+            if (
+                not isinstance(response.data, BotModel)
+                or response.data.pair != parameters.pair
+            ):
+                raise ProductionApiError("Created bot identity could not be confirmed")
+            bot_id = response.data.id
+            on_created(bot_id)
+            for field in (
+                "pair",
+                "position",
+                "name",
+                "market_type",
+                "fiat_order_size",
+                "futures_leverage",
+                "stop_loss",
+                "trailing",
+                "trailing_profit",
+                "trailing_deviation",
+            ):
+                if getattr(response.data, field) != getattr(parameters, field):
+                    raise ProductionApiError(
+                        "Created bot terms differ from the decision; inactive bot retained for inspection"
+                    )
+            if expires_at <= time():
+                raise ValueError(
+                    "Entry expired after creation; inactive bot retained for inspection"
                 )
-        if expires_at <= time():
-            raise ValueError(
-                "Entry expired after creation; inactive bot retained for inspection"
-            )
-        with production_errors("entry activation"):
-            response = self.client.activate_bot(str(bot_id))
-        checked_write(response, "entry activation")
-        opened = self.get_bot(bot_id)
-        if (
-            opened.pair != parameters.pair
-            or opened.position != parameters.position
-            or opened.status not in {Status.active, Status.pending}
-            or not opened.trailing
-            or opened.trailing_profit != parameters.trailing_profit
-            or opened.trailing_deviation != parameters.trailing_deviation
-        ):
-            raise ProductionApiError(
-                "Entry activation could not be confirmed; inspect the created bot"
-            )
+            with production_errors("entry activation"):
+                response = self.client.activate_bot(str(bot_id))
+            checked_write(response, "entry activation")
+            opened = self.get_bot(bot_id)
+            if (
+                opened.pair != parameters.pair
+                or opened.position != parameters.position
+                or opened.status not in {Status.active, Status.pending}
+                or not opened.trailing
+                or opened.trailing_profit != parameters.trailing_profit
+                or opened.trailing_deviation != parameters.trailing_deviation
+            ):
+                raise ProductionApiError(
+                    "Entry activation could not be confirmed; inspect the created bot"
+                )
         return opened
 
     def log(self, bot_id: UUID, message: str) -> None:
@@ -405,30 +439,33 @@ class ProductionApi:
         payload = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
         payload.update(changes)
         payload["name"] = ENTRY_BOT_NAME
-        with production_errors("bot edit"):
+        # A lost response may hide a saved edit; an explicit rejection did not save.
+        with unconfirmed_write("Bot edit"), production_errors("bot edit"):
             response = self.client.edit_bot(str(bot.id), payload)
         checked_write(response, "bot edit")
-        self.log(bot.id, f"Saved approved parameters {changes}")
 
-        # Terminal save and activation are separate HTTP operations.
-        saved_bot = self.get_bot(bot.id)
-        validate_manual_bot(saved_bot)
-        if saved_bot.name != ENTRY_BOT_NAME or any(
-            getattr(saved_bot, key) != value for key, value in after.items()
-        ):
-            raise ValueError("Bot parameters changed while saving this update")
-        if expires_at <= time():
-            raise ValueError(
-                "The proposal expired after saving; activation was not attempted"
-            )
-        with production_errors("Update deal"):
-            response = self.client.activate_bot(str(bot.id))
-        checked_write(response, "Update deal")
-        updated_bot = self.get_bot(bot.id)
-        validate_manual_bot(updated_bot)
-        if updated_bot.name != ENTRY_BOT_NAME or any(
-            getattr(updated_bot, key) != value for key, value in after.items()
-        ):
-            raise ProductionApiError(
-                "The updated bot parameters could not be confirmed"
-            )
+        # The edit is saved: any failure from here leaves a partial update.
+        with unconfirmed_write("Update deal"):
+            self.log(bot.id, f"Saved approved parameters {changes}")
+            # Terminal save and activation are separate HTTP operations.
+            saved_bot = self.get_bot(bot.id)
+            validate_manual_bot(saved_bot)
+            if saved_bot.name != ENTRY_BOT_NAME or any(
+                getattr(saved_bot, key) != value for key, value in after.items()
+            ):
+                raise ValueError("Bot parameters changed while saving this update")
+            if expires_at <= time():
+                raise ValueError(
+                    "The proposal expired after saving; activation was not attempted"
+                )
+            with production_errors("Update deal"):
+                response = self.client.activate_bot(str(bot.id))
+            checked_write(response, "Update deal")
+            updated_bot = self.get_bot(bot.id)
+            validate_manual_bot(updated_bot)
+            if updated_bot.name != ENTRY_BOT_NAME or any(
+                getattr(updated_bot, key) != value for key, value in after.items()
+            ):
+                raise ProductionApiError(
+                    "The updated bot parameters could not be confirmed"
+                )

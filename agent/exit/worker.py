@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 from time import time
+from typing import Literal
 from uuid import UUID
 
 from pybinbot import (
     BotModel,
     FuturesMarketSnapshot,
     MarketObservation,
+    Status,
     round_numbers,
 )
 from telegram import Bot
@@ -27,6 +29,7 @@ from agent.shared.market_wide import MarketWideCache
 from agent.shared.production import (
     MANAGED_MANUAL_BOT_NAMES,
     PERCENT_DECIMALS,
+    UNCONFIRMED_WRITE_GRACE_SECONDS,
     ProductionApi,
     ProductionApiError,
     validate_manual_bot,
@@ -71,6 +74,77 @@ def decision_proposal(
     )
 
 
+async def reconcile_uncertain_exits(
+    api: ProductionApi, store: WorkflowStore, now: float
+) -> None:
+    """Release locks of unconfirmed writes once production shows their outcome.
+
+    An exit update is applied when the bot shows the new parameters, superseded
+    when it shows parameters from neither side, and failed when the bot is no
+    longer active or, after the grace period, still shows the old parameters.
+    A panic close is completed once the bot is closed with no position, and
+    failed if the bot is still active after the grace period. A bot production
+    cannot read keeps its lock.
+    """
+    for row in store.uncertain_proposals():
+        proposal = ExitProposal.model_validate(row["payload"])
+        try:
+            bot = await asyncio.to_thread(api.get_bot, proposal.bot_id)
+        except Exception as error:
+            logger.warning(
+                "Cannot reconcile proposal %s yet (%s)", row["id"], type(error).__name__
+            )
+            continue
+        settled = now - (row["decided_at"] or now) >= UNCONFIRMED_WRITE_GRACE_SECONDS
+        current = exit_parameters(bot)
+        status: Literal["applied", "failed", "superseded"]
+        if bot.status != Status.active:
+            status, reason = "failed", "bot is no longer active"
+        elif current == proposal.after:
+            status, reason = "applied", "production shows the new parameters"
+        elif current != proposal.before:
+            status, reason = "superseded", "parameters changed outside this proposal"
+        elif settled:
+            status, reason = "failed", "production still shows the old parameters"
+        else:
+            continue
+        store.resolve_uncertain(row["id"], status=status, reason=reason)
+        await asyncio.to_thread(
+            api.log,
+            bot.id,
+            f"Unconfirmed proposal {row['id']} resolved as {status}: {reason}",
+        )
+    for command in store.uncertain_panic_commands():
+        try:
+            bot = await asyncio.to_thread(api.get_bot, UUID(command["bot_id"]))
+        except Exception as error:
+            logger.warning(
+                "Cannot reconcile panic close for %s yet (%s)",
+                command["symbol"],
+                type(error).__name__,
+            )
+            continue
+        closed = (
+            bot.status in {Status.completed, Status.closed, Status.inactive}
+            and bot.deal.current_position_qty == 0
+        )
+        if closed:
+            outcome, reason = "completed", "bot is closed with no position"
+        elif (
+            bot.status == Status.active
+            and now - command["recorded_at"] >= UNCONFIRMED_WRITE_GRACE_SECONDS
+        ):
+            outcome, reason = "failed", "bot is still active"
+        else:
+            continue
+        store.finish_panic_command(
+            command["chat_id"], command["message_id"], status=outcome, error=reason
+        )
+        await asyncio.to_thread(
+            api.log, bot.id, f"Unconfirmed panic close resolved as {outcome}: {reason}"
+        )
+
+
 def evidence_path(bot_id: UUID):
     return RUNTIME_DIR / f"evidence-{bot_id}.json"
 
@@ -83,6 +157,7 @@ async def prepare_assessments(
     bot_id: UUID | None = None,
 ) -> list[dict]:
     """Fetch fresh evidence for the active bots and save it for the deciding agent."""
+    await reconcile_uncertain_exits(api, store, time())
     shared = MarketWideCache()
     bots = await asyncio.to_thread(api.active_futures_bots)
     if symbol:
@@ -268,17 +343,23 @@ async def submit_decision(
         try:
             await asyncio.shield(write_task)
         except Exception as error:
-            store.finish(proposal.id, applied=False, error=type(error).__name__)
+            store.finish_failed_write(proposal.id, error)
         else:
             store.finish(proposal.id, applied=True)
         raise
     except Exception as error:
-        store.finish(proposal.id, applied=False, error=type(error).__name__)
+        if store.finish_failed_write(proposal.id, error):
+            outcome = (
+                "is unconfirmed; the bot stays locked until production shows "
+                "the outcome"
+            )
+        else:
+            outcome = "failed; nothing was saved"
         await asyncio.to_thread(
             api.log,
             proposal.bot_id,
-            f"Auto-approval for proposal {proposal.id} failed or is "
-            f"unconfirmed ({type(error).__name__}); inspect before retrying",
+            f"Auto-approval for proposal {proposal.id} {outcome} "
+            f"({type(error).__name__})",
         )
         try:
             await send_auto_approval_notice(
@@ -286,7 +367,7 @@ async def submit_decision(
                 config,
                 proposal,
                 success=False,
-                error=f"{type(error).__name__}; inspect bot before retrying",
+                error=f"{type(error).__name__}; {outcome}",
             )
         except Exception as delivery_error:
             logger.warning(

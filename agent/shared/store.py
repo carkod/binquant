@@ -9,11 +9,13 @@ from contextlib import closing
 from pathlib import Path
 from sqlite3 import connect
 from time import time
+from typing import Literal
 from uuid import UUID
 
 from pybinbot import FastestMoversSnapshot
 
 from agent.shared.config import DATABASE_PATH
+from agent.shared.production import UnconfirmedWriteError
 
 
 class WorkflowStore:
@@ -179,7 +181,7 @@ class WorkflowStore:
         with closing(connect(self.path)) as db:
             row = db.execute(
                 "SELECT 1 FROM proposals WHERE bot_id = ? AND "
-                "status = 'applying' "
+                "status IN ('applying', 'uncertain') "
                 "UNION ALL SELECT 1 FROM panic_commands WHERE bot_id = ? "
                 "AND status IN ('applying', 'uncertain') LIMIT 1",
                 (str(bot_id), str(bot_id)),
@@ -216,7 +218,7 @@ class WorkflowStore:
                 "SELECT 1 FROM panic_commands WHERE bot_id = ? "
                 "AND status IN ('applying', 'uncertain') "
                 "UNION ALL SELECT 1 FROM proposals WHERE bot_id = ? "
-                "AND status = 'applying' LIMIT 1",
+                "AND status IN ('applying', 'uncertain') LIMIT 1",
                 (str(bot_id), str(bot_id)),
             ).fetchone()
             if blocked:
@@ -387,7 +389,7 @@ class WorkflowStore:
                 "WHERE id = ? AND status = 'sending' AND expires_at > ? AND chat_id = ? "
                 "AND NOT EXISTS (SELECT 1 FROM proposals other "
                 "WHERE other.bot_id = proposals.bot_id AND other.id != proposals.id "
-                "AND other.status = 'applying') "
+                "AND other.status IN ('applying', 'uncertain')) "
                 "AND NOT EXISTS (SELECT 1 FROM panic_commands "
                 "WHERE panic_commands.bot_id = proposals.bot_id "
                 "AND panic_commands.status IN ('applying', 'uncertain'))",
@@ -404,6 +406,88 @@ class WorkflowStore:
                 "WHERE id = ? AND status IN ('sending', 'applying')",
                 ("applied" if applied else "failed", error, proposal_id),
             )
+
+    def finish_failed_write(self, proposal_id: str, error: Exception) -> bool:
+        """Settle a write that raised; return True when it is left uncertain.
+
+        A write production may have applied keeps its lock as 'uncertain' until
+        reconciliation sees the outcome. Anything else definitely did not apply.
+        """
+        if not isinstance(error, UnconfirmedWriteError):
+            self.finish(proposal_id, applied=False, error=type(error).__name__)
+            return False
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "UPDATE proposals SET status = 'uncertain', error = ? "
+                "WHERE id = ? AND status = 'applying'",
+                (str(error), proposal_id),
+            )
+        return True
+
+    def uncertain_proposals(self) -> list[dict]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT id, bot_id, payload, decided_at, error FROM proposals "
+                "WHERE status = 'uncertain' ORDER BY rowid"
+            ).fetchall()
+        return [
+            {
+                "id": row[0],
+                "bot_id": row[1],
+                "payload": json.loads(row[2]),
+                "decided_at": row[3],
+                "error": row[4],
+            }
+            for row in rows
+        ]
+
+    def resolve_uncertain(
+        self,
+        proposal_id: str,
+        *,
+        status: Literal["applied", "failed", "superseded"],
+        reason: str,
+    ) -> None:
+        """Record the outcome production showed and release the lock."""
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "UPDATE proposals SET status = ?, error = ? "
+                "WHERE id = ? AND status = 'uncertain'",
+                (status, reason, proposal_id),
+            )
+
+    def uncertain_panic_commands(self) -> list[dict]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT chat_id, message_id, bot_id, symbol, recorded_at "
+                "FROM panic_commands WHERE status = 'uncertain' ORDER BY rowid"
+            ).fetchall()
+        return [
+            dict(
+                zip(
+                    ("chat_id", "message_id", "bot_id", "symbol", "recorded_at"),
+                    row,
+                    strict=True,
+                )
+            )
+            for row in rows
+        ]
+
+    def release_uncertain(self, subject: str) -> int:
+        """Operator release after inspecting a bot (exit) or symbol (entry)."""
+        with closing(connect(self.path)) as db, db:
+            proposals = db.execute(
+                "UPDATE proposals SET status = 'failed', error = 'released by operator' "
+                "WHERE bot_id = ? AND status = 'uncertain'",
+                (subject,),
+            )
+            panics = db.execute(
+                "UPDATE panic_commands SET status = 'failed', "
+                "error = 'released by operator' "
+                "WHERE bot_id = ? AND status = 'uncertain'",
+                (subject,),
+            )
+        return proposals.rowcount + panics.rowcount
 
     def observe(self, snapshot: FastestMoversSnapshot) -> FastestMoversSnapshot | None:
         """Keep the previous distinct observation, including across repeated prepares."""

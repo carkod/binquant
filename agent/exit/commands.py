@@ -9,6 +9,8 @@ from pybinbot import MarketType, Status
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from agent.entry.worker import reconcile_uncertain_entries
+from agent.exit.worker import reconcile_uncertain_exits
 from agent.shared.config import Config
 from agent.shared.production import MANAGED_MANUAL_BOT_NAMES, ProductionApi
 from agent.shared.store import WorkflowStore
@@ -68,6 +70,11 @@ class PanicCloseHandler:
             )
             return
         try:
+            # Release locks whose outcome production already shows, so only a
+            # write that is still unknown can hold the close back.
+            await reconcile_uncertain_exits(self.api, self.store, time())
+            if self.entry_store is not None:
+                await reconcile_uncertain_entries(self.api, self.entry_store, time())
             # An entry still being written may create this symbol's bot after a
             # close finds none, so ask for a retry once that write settles.
             if self.entry_store is not None and self.entry_store.awaiting_response(

@@ -128,6 +128,7 @@ delivery.
 
 Crossing rejections follow the decision policy in `prompt.md`. A candidate that
 fails the 15m crossing threshold is held with the six-hour counts in its reason
-and no Telegram message is sent for it. Missing, stale or gappy candle history is
-not enforced: that interval's count is unknown and costs nothing. `prepare`
+and no Telegram message is sent for it. Missing, stale or gappy 15m history leaves
+the count unknown and costs 15 points (one soft gate); unknown 5m and 3m counts
+cost nothing. `prepare`
 remains read-only against production and returns the rejection reason.

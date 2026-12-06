@@ -33,6 +33,9 @@ LEADERBOARD_EARLY_OPPORTUNITY_BONUS = 5
 LEADERBOARD_NOT_TOP_TEN_PENALTY = 5
 PRICE_CROSSING_LIMIT = 3
 PRICE_CROSSING_PENALTY_CAP = 20
+# The 15m count is the only one that can block. When it cannot be computed the
+# block cannot be checked, so the entry pays one soft gate instead.
+UNKNOWN_15M_CROSSING_PENALTY = 15
 
 
 def price_crossing_quality(
@@ -40,9 +43,10 @@ def price_crossing_quality(
 ) -> dict:
     """Assess repeated crossings of one fixed price using native completed bars.
 
-    Permissive by design: where history is missing, stale or has gaps, the count
-    is unknown (`None`) and nothing is enforced for that interval. Only a known
-    15m count at the limit blocks; known 5m and 3m counts only cost score.
+    Where history is missing, stale or has gaps, the count is unknown (`None`).
+    A known 15m count at the limit blocks; an unknown 15m count costs one soft
+    gate, because the block could not be checked. Known 5m and 3m counts only
+    cost score, and unknown ones are not enforced.
     """
     counts: dict[str, int | None] = {}
     analysis = []
@@ -63,7 +67,15 @@ def price_crossing_quality(
             count = None
         counts[str(minutes)] = count
         label = f"{minutes}m six-hour price crossings"
-        if count is None:
+        if count is None and minutes == 15:
+            note = (
+                f"{label}: unavailable (incomplete history; "
+                f"-{UNKNOWN_15M_CROSSING_PENALTY} score)"
+            )
+            analysis.append(note)
+            soft_penalties.append(note)
+            penalty += UNKNOWN_15M_CROSSING_PENALTY
+        elif count is None:
             analysis.append(f"{label}: unavailable (incomplete history; not enforced)")
         elif minutes == 15:
             analysis.append(f"{label}: {count} (block at {PRICE_CROSSING_LIMIT})")

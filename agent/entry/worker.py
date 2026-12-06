@@ -10,7 +10,7 @@ from time import time
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
-from pybinbot import MarketObservation, Position
+from pybinbot import MarketObservation, Position, Status
 from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
@@ -42,7 +42,12 @@ from agent.shared.market_wide import (
     GAINERS_LOSERS,
     MarketWideCache,
 )
-from agent.shared.production import ProductionApi, ProductionApiError
+from agent.shared.production import (
+    ENTRY_BOT_NAME,
+    UNCONFIRMED_WRITE_GRACE_SECONDS,
+    ProductionApi,
+    ProductionApiError,
+)
 from agent.shared.store import WorkflowStore
 
 logger = logging.getLogger(__name__)
@@ -104,12 +109,12 @@ async def auto_approve_entry(
         try:
             opened = await asyncio.shield(write_task)
         except Exception as error:
-            store.finish(proposal.id, applied=False, error=type(error).__name__)
+            store.finish_failed_write(proposal.id, error)
         else:
             store.finish(proposal.id, applied=True)
         raise
     except Exception as error:
-        store.finish(proposal.id, applied=False, error=type(error).__name__)
+        unconfirmed = store.finish_failed_write(proposal.id, error)
         store.record_assessment(
             proposal.symbol,
             evidence,
@@ -118,7 +123,13 @@ async def auto_approve_entry(
                 "proposal_id": proposal.id,
                 "created_bot_id": created_ids[0] if created_ids else None,
                 "error": type(error).__name__,
+                "unconfirmed": unconfirmed,
             },
+        )
+        outcome = (
+            f"{proposal.symbol} stays locked until production shows the outcome"
+            if unconfirmed
+            else "nothing was opened"
         )
         try:
             await send_auto_entry_notice(
@@ -126,8 +137,7 @@ async def auto_approve_entry(
                 config,
                 proposal,
                 status_line=(
-                    "⚠️ AUTO-APPROVAL FAILED · inspect before retrying "
-                    f"({type(error).__name__})"
+                    f"⚠️ AUTO-APPROVAL FAILED · {outcome} ({type(error).__name__})"
                 ),
                 bot_id=created_ids[0] if created_ids else None,
             )
@@ -167,6 +177,63 @@ async def auto_approve_entry(
     return "auto-approved"
 
 
+async def reconcile_uncertain_entries(
+    api: ProductionApi, store: WorkflowStore, now: float
+) -> None:
+    """Release symbol locks of unconfirmed entries once production shows the outcome.
+
+    The entry is applied when its created bot (pinned, or else an agent bot for
+    the symbol created since the decision) is active or pending, and failed when
+    none is after the grace period. Unreadable production keeps every lock.
+    """
+    uncertain = store.uncertain_proposals()
+    if not uncertain:
+        return
+    try:
+        bots = await asyncio.to_thread(api.client.get_bots, status=Status.all)
+    except Exception as error:
+        logger.warning("Cannot reconcile entries yet (%s)", type(error).__name__)
+        return
+    for row in uncertain:
+        decided_at = row["decided_at"] or now
+        created_id = row["payload"].get("created_bot_id")
+        candidates = [
+            bot
+            for bot in bots
+            if str(bot.id) == created_id
+            or (
+                created_id is None
+                and bot.pair == row["bot_id"]
+                and bot.name == ENTRY_BOT_NAME
+                # Allow for clock differences between this host and Binbot.
+                and bot.created_at >= (decided_at - 60) * 1000
+            )
+        ]
+        opened = next(
+            (
+                bot
+                for bot in candidates
+                if bot.status in {Status.active, Status.pending}
+            ),
+            None,
+        )
+        if opened is not None:
+            store.resolve_uncertain(
+                row["id"], status="applied", reason=f"bot {opened.id} is open"
+            )
+            await asyncio.to_thread(
+                api.log,
+                opened.id,
+                f"Unconfirmed entry proposal {row['id']} resolved as applied",
+            )
+        elif now - decided_at >= UNCONFIRMED_WRITE_GRACE_SECONDS:
+            store.resolve_uncertain(
+                row["id"],
+                status="failed",
+                reason="no open bot after the grace period",
+            )
+
+
 async def prepare_entries(
     api: ProductionApi,
     store: WorkflowStore,
@@ -174,6 +241,7 @@ async def prepare_entries(
     symbol: str | None = None,
     shared: MarketWideCache | None = None,
 ) -> list[dict]:
+    await reconcile_uncertain_entries(api, store, time())
     shared = shared or MarketWideCache()
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     # A failed or held refresh must not leave an earlier actionable recommendation.
@@ -234,6 +302,10 @@ async def prepare_entries(
             )
         elif pair in active:
             blockers.append("An active futures bot already uses this symbol")
+        elif store.awaiting_response(pair, time()):
+            blockers.append(
+                "An earlier entry for this symbol is in flight or unconfirmed"
+            )
         try:
             if not blockers:
                 market = await asyncio.to_thread(api.market_snapshot, pair)
@@ -326,9 +398,9 @@ async def prepare_entries(
                             "A confirmed flat exchange position is required"
                         )
                     # Assess crossings once, on the final candle set (after any
-                    # fallback) and the validated contract price. Unknown history
-                    # is not enforced; a known 15m count at the limit blocks and
-                    # known 5m/3m counts cost score.
+                    # fallback) and the validated contract price. A known 15m
+                    # count at the limit blocks and an unknown one costs a soft
+                    # gate; known 5m/3m counts cost score.
                     crossings = price_crossing_quality(
                         crossing_candles(market),
                         evidence.get("contract", {}).get("lastTradePrice", 0),
