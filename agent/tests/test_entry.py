@@ -23,6 +23,8 @@ from agent.entry import worker
 from agent.entry.decisions import EntryDecision
 from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.rules import (
+    PRICE_ACTION_PENALTY,
+    SPIKE_FADE_PCT,
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
@@ -32,6 +34,7 @@ from agent.entry.rules import (
     leaderboard_score_adjustment,
     market_trend_score_adjustment,
     momentum_matches_any_timeframe,
+    price_action_quality,
     ranked_candidates,
     trend_quality,
 )
@@ -1721,3 +1724,65 @@ async def test_malformed_gate_evidence_does_not_stop_an_eligible_entry(
     assert result["status"] == "recorded" and result["notified"] is True
     api.open_entry.assert_called_once()
     assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+def test_price_action_quality_ignores_a_price_at_the_last_close(position):
+    candles = trends(position)
+    live = candles["15"]["recent_candles"][-1][4]
+    quality = price_action_quality(
+        {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
+    )
+    assert quality["soft_penalties"] == []
+    assert quality["penalty_points"] == 0
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+def test_price_action_quality_penalizes_drift_against_the_entry(position):
+    candles = trends(position)
+    last_close = candles["15"]["recent_candles"][-1][4]
+    against = -1 if position == Position.long else 1
+    live = last_close * (1 + against * 0.006)
+    quality = price_action_quality(
+        {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
+    )
+    assert quality["drift_vs_last_close_pct"] == pytest.approx(-0.6)
+    assert len(quality["soft_penalties"]) == 1
+    assert quality["penalty_points"] == PRICE_ACTION_PENALTY
+    # The same distance in the entry direction is not a penalty.
+    live = last_close * (1 - against * 0.006)
+    quality = price_action_quality(
+        {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
+    )
+    assert quality["penalty_points"] == 0
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+def test_price_action_quality_penalizes_a_move_that_has_already_reversed(position):
+    candles = trends(position)
+    rows = candles["15"]["recent_candles"]
+    # Spike: the last hour holds an extreme 10% beyond the current price.
+    direction = 1 if position == Position.long else -1
+    if direction > 0:
+        rows[-2][2] = rows[-1][4] * 1.10
+    else:
+        rows[-2][3] = rows[-1][4] * 0.90
+    live = rows[-1][4]
+    quality = price_action_quality(
+        {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
+    )
+    assert quality["retreat_from_one_hour_extreme_pct"] > SPIKE_FADE_PCT
+    assert len(quality["soft_penalties"]) == 1
+    assert quality["penalty_points"] == PRICE_ACTION_PENALTY
+
+
+def test_price_action_quality_costs_nothing_without_a_path_or_price():
+    assert price_action_quality(
+        {"candles": {}, "contract": {"lastTradePrice": 100}}, "long", STAMP
+    ) == {"soft_penalties": [], "penalty_points": 0}
+    assert (
+        price_action_quality({"candles": trends(), "contract": {}}, "long", STAMP)[
+            "penalty_points"
+        ]
+        == 0
+    )

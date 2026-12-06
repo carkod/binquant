@@ -165,6 +165,11 @@ the hard threshold cannot be checked, so the candidate loses 15 points (one soft
 gate); unknown 5m and 3m counts cost nothing. A rejected candidate
 is recorded as a hold and is not announced on Telegram. The decision policy is in `agent/entry/prompt.md`.
 
+Entry also deducts 10 points when the live price is more than 0.5% beyond the
+last completed short-interval close against the entry direction, and 10 points
+when it has retreated 3% or more from the one-hour extreme (a fading spike).
+Both are score-only and cost nothing when the one-hour path or price is unknown.
+
 ## Scheduled model and input size
 
 Both scheduled decision workflows explicitly use `gpt-6.1-sol` with low reasoning
