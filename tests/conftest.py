@@ -1,10 +1,18 @@
 import pytest
+from copy import deepcopy
 from importlib import import_module
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
+
+
+@pytest.fixture(scope="session")
+def binbot_api_template():
+    # Building the complete class and instance specs dominates test setup.
+    # Keep this pristine; every patched module receives its own fresh graph.
+    return create_autospec(import_module("pybinbot").BinbotApi)
 
 
 @pytest.fixture(autouse=True)
-def mock_binbot_api():
+def mock_binbot_api(binbot_api_template):
     # Patch BinbotApi in all relevant modules to prevent real HTTP requests
     modules = [
         import_module("consumers.klines_provider"),
@@ -12,8 +20,13 @@ def mock_binbot_api():
         import_module("producers.klines_connector"),
         import_module("shared.streaming.websocket_factory"),
     ]
-    patchers = [patch.object(module, "BinbotApi", autospec=True) for module in modules]
-    mocks = [p.start() for p in patchers]
+    mocks = [deepcopy(binbot_api_template) for _ in modules]
+    patchers = [
+        patch.object(module, "BinbotApi", new=mock)
+        for module, mock in zip(modules, mocks, strict=True)
+    ]
+    for patcher in patchers:
+        patcher.start()
     for mock in mocks:
         mock.return_value._login_service_account.return_value = None
     yield

@@ -13,7 +13,7 @@ from uuid import UUID
 from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
-from agent.entry.worker import prepare_entries, submit_entry
+from agent.entry.worker import entry_funds_hold, prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
 from agent.exit.commands import process_take_profit_targets
 from agent.exit.notifications import poll_bot_status_watches
@@ -261,6 +261,12 @@ async def assess_once(
                     continue
                 row = refreshed[0]
                 path = Path(row["evidence_file"])
+            # A previous candidate may have used the remaining margin. Never
+            # spend model tokens on the next entry without a fresh funds read.
+            if workflow == "entry" and (hold := await entry_funds_hold(api)):
+                path.unlink(missing_ok=True)
+                results.append({**row, **hold})
+                continue
             decision = await decide_from_evidence(workflow, path)
             if isinstance(decision, EntryDecision):
                 if notify:

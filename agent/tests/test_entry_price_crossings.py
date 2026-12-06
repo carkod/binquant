@@ -110,6 +110,8 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=()):
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
     mock_entry_parameters(api)
     api.open_entry.return_value = SimpleNamespace(id="bot")
@@ -285,6 +287,8 @@ async def test_runner_sends_no_telegram_notice_for_a_crossing_hold(
         "reason": ["15m six-hour price crossings: 3 >= 3"],
     }
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = enabled
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)

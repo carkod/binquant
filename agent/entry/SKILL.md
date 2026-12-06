@@ -97,6 +97,15 @@ symbol, direction, score, entry, invalidation,
 USDT margin, leverage, stop/trailing parameters and an explicit Open dashboard
 link. Telegram uses brief analysis bullets, omitting passed hard gates and
 information already implied by the title or other fields; full reasoning remains in SQLite.
+Each cycle validates and saves the latest fastest-mover ranking, even with
+insufficient or unavailable funds, to preserve ranking continuity. Before candidate
+market preparation and each background model call, compare available KuCoin
+USDT funds with `autotrade_settings.base_order_size` through the existing Binbot
+client. Insufficient or unavailable funds hold the assessment locally without
+candidate analysis, model calls or Telegram delivery; ranking snapshots continue
+and the next scheduled cycle checks funds again.
+Stale or unavailable rankings do not hide a funds hold. A funded account still
+requires valid rankings before candidate preparation; invalid snapshots are never saved.
 Before delivery, read available KuCoin USDT funds through `BinbotApi.get_available_fiat` and show `available funds: … USDT`
 above the Score line. Compare it with the proposal's required margin
 (`fiat_order_size`). If required margin exceeds available funds or the funds read

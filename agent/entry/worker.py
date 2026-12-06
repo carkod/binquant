@@ -7,6 +7,7 @@ import re
 from math import isfinite
 from time import time
 
+from aiohttp import ClientError
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
@@ -234,6 +235,28 @@ async def reconcile_uncertain_entries(
             )
 
 
+async def entry_funds_hold(api: ProductionApi) -> dict | None:
+    """Avoid candidate analysis or modeling when account margin is unavailable."""
+    try:
+        required, available = await asyncio.gather(
+            asyncio.to_thread(api.entry_required_margin),
+            asyncio.to_thread(api.available_funds),
+        )
+    except (ProductionApiError, ValueError) as error:
+        return {
+            "status": "held",
+            "reason": f"Entry funds unavailable ({type(error).__name__})",
+        }
+    if available < required:
+        return {
+            "status": "held",
+            "reason": "Available USDT funds are below the required entry margin",
+            "available_funds": available,
+            "required_funds": required,
+        }
+    return None
+
+
 async def prepare_entries(
     api: ProductionApi,
     store: WorkflowStore,
@@ -249,6 +272,25 @@ async def prepare_entries(
         [evidence_path(symbol)] if symbol else RUNTIME_DIR.glob("evidence-*.json")
     ):
         path.unlink(missing_ok=True)
+    ranking_error: Exception | None = None
+    try:
+        async with asyncio.timeout(30):
+            # Keep ranking continuity even during long unfunded periods. Persist
+            # valid snapshots independently of account and other market reads.
+            current = await shared.get(
+                FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
+            )
+            validate_ranking(current, time())
+    except (ProductionApiError, ValueError, TimeoutError, ClientError) as error:
+        # A late or unavailable ranking must not hide an unfunded account. It
+        # still blocks funded candidates, and invalid rankings are never saved.
+        ranking_error = error
+    else:
+        previous = store.observe(current)
+    if hold := await entry_funds_hold(api):
+        return [hold]
+    if ranking_error is not None:
+        raise ranking_error
     async with asyncio.timeout(30):
         # Independent reads run together; validation still precedes persistence.
         # The shared cache keeps recent copies so a refresh or the candidates of
@@ -256,8 +298,7 @@ async def prepare_entries(
         # Binbot's active symbols are the ones that can take new trades: not
         # delisted, scheduled for delisting, pre-market, blacklisted or in
         # cooldown. Read them first; an unreadable list stops the cycle.
-        current, series, history_rows, tradeable_symbols = await asyncio.gather(
-            shared.get(FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)),
+        series, history_rows, tradeable_symbols = await asyncio.gather(
             shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
             shared.get(
                 GAINERS_LOSERS,
@@ -266,8 +307,6 @@ async def prepare_entries(
             asyncio.to_thread(api.client.get_symbols, active=True),
         )
         tradeable = {symbol.id for symbol in tradeable_symbols}
-        validate_ranking(current, time())
-        previous = store.observe(current)
         if series is None:
             raise ValueError("Market breadth unavailable")
         breadth = entry_breadth(series.model_dump(mode="json"), time())

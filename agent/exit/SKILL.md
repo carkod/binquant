@@ -10,6 +10,10 @@ schedules live in `agent/`. Reuse the published pybinbot dependency through
 `agent/shared/production.py` and the single `WorkflowStore`. Entry assessments
 use the separate [entry skill](../entry/SKILL.md).
 
+When no active bots match the scope, the scheduled worker skips model analysis
+and market-data preparation. Local take-profit and bot-status checks still run;
+market data is fetched when a bot needs assessment.
+
 ## Choose the requested operation
 
 - `/exit-params`: start recurring assessments for all active bots with
