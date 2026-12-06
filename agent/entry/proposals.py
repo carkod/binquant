@@ -118,8 +118,8 @@ def gate_description(evidence: dict) -> list[str]:
     if market_context := evidence.get("market_trend_context"):
         lines.append(str(market_context))
     crossings = _mapping(evidence.get("price_crossings"))
-    if isinstance(crossings.get("analysis"), list):
-        lines.extend(str(line) for line in crossings["analysis"])
+    if summary := crossings.get("summary"):
+        lines.append(str(summary))
     breadth = _mapping(evidence.get("entry_breadth"))
     gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
     if gainers is not None and losers is not None:
