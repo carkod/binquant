@@ -720,13 +720,9 @@ class ProductionApi:
             raise ValueError("Bot parameters changed after this proposal was created")
         # A lost response may hide a saved edit; an explicit rejection did not save.
         with unconfirmed_write("Bot edit"), production_errors("bot edit"):
-            response = self.client.edit_bot(
-                bot.id,
-                stop_loss=after["stop_loss"],
-                trailing_profit=after["trailing_profit"],
-                trailing_deviation=after["trailing_deviation"],
-                name=ENTRY_BOT_NAME,
-            )
+            # Send only what the proposal changes. Re-sending an unchanged
+            # parameter would overwrite a newer value saved after the check above.
+            response = self.client.edit_bot(bot.id, name=ENTRY_BOT_NAME, **changes)
         checked_write(response, "bot edit")
 
         # The edit is saved: any failure from here leaves a partial update.

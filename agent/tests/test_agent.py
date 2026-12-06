@@ -237,16 +237,53 @@ def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
     assert writes == ["edit_bot", "activate_bot"]
     (bot_id,) = api.client.edit_bot.call_args.args
     assert bot_id == bot.id
-    # Only the three exit parameters (and the owning name) are sent; Binbot
-    # keeps every other field, so sizing and leverage are never touched.
+    # Only what the proposal changes (and the owning name) is sent. The
+    # unchanged trailing_profit is left out, and Binbot keeps every other field,
+    # so sizing and leverage are never touched.
     assert api.client.edit_bot.call_args.kwargs == {
         "stop_loss": 2.5,
         "trailing_deviation": 1,
-        "trailing_profit": 4,
         "name": "agent",
     }
     api.client.activate_bot.assert_called_once_with(str(bot.id))
     assert bot == original
+
+
+@pytest.mark.parametrize(
+    "after,expected",
+    [
+        (
+            {"stop_loss": 3, "trailing_profit": 4, "trailing_deviation": 1},
+            ["trailing_deviation"],
+        ),
+        (
+            {"stop_loss": 2.5, "trailing_profit": 4, "trailing_deviation": 2},
+            ["stop_loss"],
+        ),
+        (
+            {"stop_loss": 3, "trailing_profit": 5, "trailing_deviation": 2},
+            ["trailing_profit"],
+        ),
+    ],
+)
+def test_update_deal_never_resends_a_parameter_the_proposal_leaves_unchanged(
+    config, bot, after, expected
+):
+    """An unchanged stop re-sent here would overwrite one saved after the check."""
+    saved = bot.model_copy(update={**after, "name": "agent"})
+    api = production(config, [bot, saved, saved])
+
+    api.update_deal(
+        bot_id=bot.id,
+        symbol=bot.pair,
+        before=exit_parameters(bot).model_dump(),
+        after=after,
+        expires_at=time() + 900,
+    )
+
+    sent = api.client.edit_bot.call_args.kwargs
+    assert sorted(set(sent) - {"name"}) == sorted(expected)
+    assert sent["name"] == "agent"
 
 
 def test_rejected_update_deal_is_reported_as_a_failure(config, bot, proposal):

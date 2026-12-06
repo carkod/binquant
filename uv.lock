@@ -196,7 +196,7 @@ requires-dist = [
     { name = "numpy", specifier = "==2.5.4" },
     { name = "pandas", specifier = "==3.1.1" },
     { name = "passlib" },
-    { name = "pybinbot", specifier = ">=2.3.0" },
+    { name = "pybinbot", specifier = ">=2.3.1" },
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.2.0" },
     { name = "python-jose" },
@@ -779,7 +779,7 @@ wheels = [
 
 [[package]]
 name = "pybinbot"
-version = "2.3.0"
+version = "2.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -794,9 +794,9 @@ dependencies = [
     { name = "requests" },
     { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/62/bd/2e4dd926dc660349ef3395366f578a6267c4ffc90c174e3ae00bed9c0916/pybinbot-2.3.0.tar.gz", hash = "sha256:f1461360e9d0d4eae03341dbec9cf6f02fe82d3bb20709f2b3c7c712a842c375", size = 119245, upload-time = "2026-12-06T18:05:22.075Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/50/0d/2f881e016ff69138e5c82f984cbaa62bbb5a8a9895a5c6ad596736dfa92c/pybinbot-2.3.1.tar.gz", hash = "sha256:369df5155d4d0914c8d75ca1001421d26ecab8c717ca63829724d245fd410009", size = 118289, upload-time = "2026-12-06T18:28:52.031Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f1/4e/41db97dcd26c3643d858e6d9c6d310f3b8c2b0514258f23e8af75ee6f212/pybinbot-2.3.0-py3-none-any.whl", hash = "sha256:58570f26a47577674434f68671676675a278a821085d0532e942cda38ab0a75e", size = 95715, upload-time = "2026-12-06T18:05:20.269Z" },
+    { url = "https://files.pythonhosted.org/packages/96/bd/030fba0f8d91a6ae618befdd06a4a9b67b66242cf7db3f1f7f4ff2d66b7b/pybinbot-2.3.1-py3-none-any.whl", hash = "sha256:92957c7013c7844eab4ee91544887cd9d38af978d70b59666df79e9199470f61", size = 95349, upload-time = "2026-12-06T18:28:50.839Z" },
 ]
 
 [[package]]
