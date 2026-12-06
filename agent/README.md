@@ -110,9 +110,12 @@ delivery; other values enable it. Local results include the decisions and reason
 Use `--symbol SYMBOL` on either `watch`, or `--bot-id UUID` on exit `watch`,
 to restrict the scope; exit `watch` assesses all active bots without them.
 The legacy `--notify` option is accepted but does not override the account setting.
-Entry preparation and each scheduled entry model call first check available USDT
+Each entry cycle validates and saves the latest fastest-mover ranking to preserve
+continuity, even when funds are low or unavailable. Candidate preparation and each
+scheduled entry model call first check available USDT
 against the configured base order margin. Insufficient or unavailable funds produce
-a local hold without model tokens or Telegram messages; the next cycle rechecks.
+a local hold without model tokens (this is to save token usage) or Telegram messages;
+the next cycle rechecks.
 Exit cycles with no active bots in scope also skip model and market-data preparation,
 while local take-profit and bot-status checks continue.
 Entry messages contain a linked symbol, direction, score, prices, margin, leverage and

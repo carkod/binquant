@@ -235,7 +235,7 @@ async def reconcile_uncertain_entries(
 
 
 async def entry_funds_hold(api: ProductionApi) -> dict | None:
-    """Avoid preparing or modeling entries that cannot fund the account margin."""
+    """Avoid candidate analysis or modeling when account margin is unavailable."""
     try:
         required, available = await asyncio.gather(
             asyncio.to_thread(api.entry_required_margin),
@@ -271,6 +271,14 @@ async def prepare_entries(
         [evidence_path(symbol)] if symbol else RUNTIME_DIR.glob("evidence-*.json")
     ):
         path.unlink(missing_ok=True)
+    async with asyncio.timeout(30):
+        # Keep ranking continuity even during long unfunded periods. Persist it
+        # independently of account checks and the other market-wide sources.
+        current = await shared.get(
+            FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
+        )
+        validate_ranking(current, time())
+        previous = store.observe(current)
     if hold := await entry_funds_hold(api):
         return [hold]
     async with asyncio.timeout(30):
@@ -280,8 +288,7 @@ async def prepare_entries(
         # Binbot's active symbols are the ones that can take new trades: not
         # delisted, scheduled for delisting, pre-market, blacklisted or in
         # cooldown. Read them first; an unreadable list stops the cycle.
-        current, series, history_rows, tradeable_symbols = await asyncio.gather(
-            shared.get(FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)),
+        series, history_rows, tradeable_symbols = await asyncio.gather(
             shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
             shared.get(
                 GAINERS_LOSERS,
@@ -290,8 +297,6 @@ async def prepare_entries(
             asyncio.to_thread(api.client.get_symbols, active=True),
         )
         tradeable = {symbol.id for symbol in tradeable_symbols}
-        validate_ranking(current, time())
-        previous = store.observe(current)
         if series is None:
             raise ValueError("Market breadth unavailable")
         breadth = entry_breadth(series.model_dump(mode="json"), time())

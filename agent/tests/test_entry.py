@@ -78,8 +78,11 @@ async def test_unfunded_preparation_skips_market_analysis_and_removes_old_eviden
     tmp_path, monkeypatch, available
 ):
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
     api = Mock()
     api.entry_required_margin.return_value = 10
+    current = snapshot(falling=(SYMBOL,))
+    api.client.get_fastest_movers = AsyncMock(return_value=current)
     if available is None:
         api.available_funds.side_effect = ProductionApiError("Unavailable")
     else:
@@ -94,7 +97,56 @@ async def test_unfunded_preparation_skips_market_analysis_and_removes_old_eviden
     assert "funds" in result[0]["reason"]
     assert not path.exists()
     api.market_snapshot.assert_not_called()
-    api.client.get_fastest_movers.assert_not_called()
+    api.client.get_fastest_movers.assert_awaited_once_with(limit=10)
+    assert store.observe(snapshot(NOW + timedelta(minutes=15))) == current
+    api.client.get_market_breadth.assert_not_called()
+    api.client.get_gainers_losers_series.assert_not_called()
+    api.client.get_symbols.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    clock = [STAMP]
+    monkeypatch.setattr(worker, "time", lambda: clock[0])
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 0
+    api.client.get_fastest_movers = AsyncMock()
+    database = tmp_path / "entry.sqlite3"
+    for minutes in range(0, 61, 15):
+        at = NOW + timedelta(minutes=minutes)
+        clock[0] = at.timestamp()
+        latest = snapshot(at, falling=(SYMBOL,))
+        api.client.get_fastest_movers.return_value = latest
+        result = await worker.prepare_entries(api, WorkflowStore(database))
+        assert result[0]["status"] == "held"
+        assert "funds" in result[0]["reason"]
+    api.market_snapshot.assert_not_called()
+    api.client.get_market_breadth.assert_not_called()
+
+    at = NOW + timedelta(minutes=75)
+    clock[0] = at.timestamp()
+    api.available_funds.return_value = 10
+    api.client.get_fastest_movers.return_value = snapshot(at, falling=(SYMBOL,))
+    api.client.get_market_breadth = AsyncMock(
+        return_value=MarketBreadthSeries.model_validate(breadth(at=at))
+    )
+    api.client.get_gainers_losers_series = AsyncMock(
+        return_value=[GainersLosersSnapshot.model_validate(leader(at=at))]
+    )
+    api.client.get_symbols.return_value = [SimpleNamespace(id=SYMBOL)]
+    api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]
+    rank = Mock(wraps=worker.ranked_candidates)
+    monkeypatch.setattr(worker, "ranked_candidates", rank)
+
+    result = await worker.prepare_entries(api, WorkflowStore(database))
+
+    assert rank.call_args.args[1] == latest
+    assert result[0]["symbol"] == SYMBOL
+    assert result[0]["reason"] == ["An active futures bot already uses this symbol"]
 
 
 def snapshot(at=NOW, rising=(), falling=()):
