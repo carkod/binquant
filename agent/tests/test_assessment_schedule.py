@@ -428,6 +428,8 @@ async def test_background_cycle_respects_explicit_account_delivery_disable(
     }
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(
@@ -493,6 +495,8 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
 
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(
@@ -534,6 +538,8 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     store = WorkflowStore(tmp_path / "entry.sqlite3")
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
     api.telegram_delivery_enabled.return_value = True
     api.available_funds.return_value = 100
@@ -692,6 +698,8 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
             reason="Observed momentum.",
         )
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
@@ -721,9 +729,84 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
 async def test_exit_scope_is_pinned_to_the_requested_uuid(bot, store, monkeypatch):
     other = bot.model_copy(update={"id": uuid4()})
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.active_futures_bots.return_value = [bot, other]
     monkeypatch.setattr("agent.exit.worker.RUNTIME_DIR", store.path.parent)
     api.market_snapshot.side_effect = RuntimeError("held for scope test")
     result = await prepare_assessments(api, store, bot_id=bot.id)
     assert [row["bot_id"] for row in result] == [str(bot.id)]
     assert store.previous_decision(other.id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("balances", [[0, 0], [100, 0]])
+async def test_entry_model_is_skipped_when_margin_is_unavailable(
+    config, tmp_path, monkeypatch, balances
+):
+    rows = []
+    for symbol in ["SOLUSDTM", "BTCUSDTM"]:
+        path = tmp_path / f"{symbol}.json"
+        path.write_text(
+            json.dumps(
+                {"evidence": {"symbol": symbol, "score": 80, "captured_at": time()}}
+            )
+        )
+        rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = True
+    api.entry_required_margin.return_value = 10
+    api.available_funds.side_effect = balances
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    monkeypatch.setattr(
+        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
+    )
+    decide = AsyncMock(return_value=hold("entry"))
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    submit = AsyncMock(return_value={"status": "recorded"})
+    monkeypatch.setattr(decision_runner, "submit_entry", submit)
+    telegram = AsyncMock()
+    telegram.__aenter__.return_value = telegram
+    monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
+
+    results = await decision_runner.assess_once("entry")
+
+    expected = 1 if balances[0] == 100 else 0
+    assert decide.await_count == expected
+    assert submit.await_count == expected
+    assert results[-1]["status"] == "held"
+    assert results[-1]["required_funds"] == 10
+    telegram.send_message.assert_not_awaited()
+    for row in rows[expected:]:
+        assert not Path(row["evidence_file"]).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filtered_out", [False, True])
+async def test_exit_without_active_bots_skips_model_and_market_reads_but_polls_status(
+    config, bot, store, tmp_path, monkeypatch, filtered_out
+):
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = False
+    api.active_futures_bots.return_value = [bot] if filtered_out else []
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
+    monkeypatch.setattr("agent.exit.worker.RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(store, "pending_bot_status_events", Mock(return_value=[{}]))
+    poll = AsyncMock()
+    decide = AsyncMock()
+    monkeypatch.setattr(decision_runner, "poll_bot_status_watches", poll)
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    results = await decision_runner.assess_once(
+        "exit", bot_id=uuid4() if filtered_out else None
+    )
+
+    assert results == []
+    decide.assert_not_awaited()
+    api.market_snapshot.assert_not_called()
+    api.market_candle_fallbacks.assert_not_called()
+    api.available_funds.assert_not_called()
+    poll.assert_awaited_once_with(None, store, api, config)

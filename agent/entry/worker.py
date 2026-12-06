@@ -234,6 +234,28 @@ async def reconcile_uncertain_entries(
             )
 
 
+async def entry_funds_hold(api: ProductionApi) -> dict | None:
+    """Avoid preparing or modeling entries that cannot fund the account margin."""
+    try:
+        required, available = await asyncio.gather(
+            asyncio.to_thread(api.entry_required_margin),
+            asyncio.to_thread(api.available_funds),
+        )
+    except (ProductionApiError, ValueError) as error:
+        return {
+            "status": "held",
+            "reason": f"Entry funds unavailable ({type(error).__name__})",
+        }
+    if available < required:
+        return {
+            "status": "held",
+            "reason": "Available USDT funds are below the required entry margin",
+            "available_funds": available,
+            "required_funds": required,
+        }
+    return None
+
+
 async def prepare_entries(
     api: ProductionApi,
     store: WorkflowStore,
@@ -249,6 +271,8 @@ async def prepare_entries(
         [evidence_path(symbol)] if symbol else RUNTIME_DIR.glob("evidence-*.json")
     ):
         path.unlink(missing_ok=True)
+    if hold := await entry_funds_hold(api):
+        return [hold]
     async with asyncio.timeout(30):
         # Independent reads run together; validation still precedes persistence.
         # The shared cache keeps recent copies so a refresh or the candidates of

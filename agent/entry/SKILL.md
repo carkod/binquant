@@ -97,6 +97,10 @@ symbol, direction, score, entry, invalidation,
 USDT margin, leverage, stop/trailing parameters and an explicit Open dashboard
 link. Telegram uses brief analysis bullets, omitting passed hard gates and
 information already implied by the title or other fields; full reasoning remains in SQLite.
+Before market preparation and each background model call, compare available KuCoin
+USDT funds with `autotrade_settings.base_order_size` through the existing Binbot
+client. Insufficient or unavailable funds hold the assessment locally without
+model analysis or Telegram delivery; the next scheduled cycle checks again.
 Before delivery, read available KuCoin USDT funds through `BinbotApi.get_available_fiat` and show `available funds: … USDT`
 above the Score line. Compare it with the proposal's required margin
 (`fiat_order_size`). If required margin exceeds available funds or the funds read

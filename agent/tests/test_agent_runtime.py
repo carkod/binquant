@@ -129,6 +129,8 @@ def market_snapshot(now):
 
 
 def mock_production(api, now, bot):
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     from pybinbot import FastestMoversSnapshot
     from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
     from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (

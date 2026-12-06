@@ -85,6 +85,7 @@ def test_telegram_delivery_defaults_on_unless_account_explicitly_disables_it(
 
 
 def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
+    assert entry_api.entry_required_margin() == 10
     p = entry_api.entry_parameters(
         "SOLUSDTM", "short", 100, 104, trailing_profit=3.6, trailing_deviation=1.2
     )

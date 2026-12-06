@@ -52,6 +52,7 @@ def entry_proposal_clock(monkeypatch):
 
 
 def mock_entry_parameters(api):
+    api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
@@ -69,6 +70,31 @@ def mock_entry_parameters(api):
             trailing_deviation=protection["trailing_deviation"],
         )
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [0, 9.99, None])
+async def test_unfunded_preparation_skips_market_analysis_and_removes_old_evidence(
+    tmp_path, monkeypatch, available
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    if available is None:
+        api.available_funds.side_effect = ProductionApiError("Unavailable")
+    else:
+        api.available_funds.return_value = available
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    path = worker.evidence_path(SYMBOL)
+    path.write_text("stale actionable evidence")
+
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "held"
+    assert "funds" in result[0]["reason"]
+    assert not path.exists()
+    api.market_snapshot.assert_not_called()
+    api.client.get_fastest_movers.assert_not_called()
 
 
 def snapshot(at=NOW, rising=(), falling=()):
@@ -1463,6 +1489,8 @@ async def test_prepare_warmup_persists_snapshot_and_holds_for_next_observation(
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     current = snapshot(falling=(SYMBOL,))
     api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
     api.client.get_fastest_movers = AsyncMock(return_value=current)
     api.client.get_market_breadth = AsyncMock(
         return_value=MarketBreadthSeries.model_validate(breadth())

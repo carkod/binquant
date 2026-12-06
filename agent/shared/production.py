@@ -446,6 +446,17 @@ class ProductionApi:
             dynamic_position_sizing=False,
         )
 
+    def entry_required_margin(self) -> float:
+        """Read the same unleveraged margin used by entry_parameters."""
+        with production_errors("entry settings read"):
+            settings = self.client.get_autotrade_settings()
+        if settings.fiat != "USDT" or settings.exchange_id != "kucoin":
+            raise ValueError("Entry creation requires KuCoin USDT settings")
+        margin = settings.base_order_size
+        if not isfinite(margin) or margin <= 0:
+            raise ValueError("Entry margin must be positive and finite")
+        return float(margin)
+
     def available_funds(self) -> float:
         """Read available KuCoin USDT through Binbot's authenticated account API."""
         with production_errors("KuCoin USDT available funds read"):
