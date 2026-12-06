@@ -48,6 +48,11 @@ def main() -> None:
     )
     commands.add_parser("stop", help="Stop recurring entry assessments")
     commands.add_parser("status", help="Inspect recurring entry assessments")
+    release = commands.add_parser(
+        "release",
+        help="Release a symbol's unconfirmed entry after inspecting it in production",
+    )
+    release.add_argument("--symbol", required=True, type=str.upper)
     prepare = commands.add_parser(
         "prepare", help="Prepare Rising and Falling entries with breadth context"
     )
@@ -76,6 +81,10 @@ def main() -> None:
         return
     if args.command == "status":
         print(json.dumps(schedule_status("entry"), indent=2))
+        return
+    if args.command == "release":
+        released = WorkflowStore(ENTRY_DATABASE_PATH).release_uncertain(args.symbol)
+        print(json.dumps({"symbol": args.symbol, "released": released}))
         return
     configure_logging()
     asyncio.run(run(args))

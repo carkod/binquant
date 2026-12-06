@@ -19,6 +19,7 @@ from agent.shared.config import Config
 from agent.shared.production import (
     ProductionApi,
     ProductionApiError,
+    UnconfirmedWriteError,
     validate_manual_bot,
 )
 from agent.shared.store import WorkflowStore
@@ -193,7 +194,6 @@ def test_configuration_requires_a_dedicated_agent_telegram_token(
         "BINBOT_API_BASE": "https://api.production.example",
         "SERVICE_EMAIL": "service@production.example",
         "SERVICE_PASSWORD": "service-password",
-        "TELEGRAM_BOT_KEY": "signal-token",
         "TELEGRAM_USER_ID": "123",
     }
     if agent_token is not None:
@@ -300,7 +300,7 @@ def test_exit_activation_rechecks_deadline_after_save(
     api.client.get_bot.side_effect = read_bot
     api.client.edit_bot.side_effect = edit_bot
     api.log = Mock(side_effect=log)
-    with pytest.raises(ValueError, match="expired after saving"):
+    with pytest.raises(UnconfirmedWriteError, match="expired after saving"):
         api.update_deal(
             bot_id=bot.id,
             symbol=bot.pair,
@@ -345,7 +345,7 @@ def test_bot_that_closes_between_save_and_activation_is_not_reactivated(
 ):
     closed = bot.model_copy(update={"status": "completed"})
     api = production(config, [bot, closed])
-    with pytest.raises(ValueError, match="active futures"):
+    with pytest.raises(UnconfirmedWriteError, match="active futures"):
         api.update_deal(
             bot_id=proposal.bot_id,
             symbol=proposal.symbol,

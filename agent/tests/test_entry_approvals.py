@@ -9,7 +9,11 @@ from telegram.error import NetworkError
 
 from agent.entry.worker import auto_approve_entry
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
-from agent.shared.production import ProductionApi, ProductionApiError
+from agent.shared.production import (
+    ProductionApi,
+    ProductionApiError,
+    UnconfirmedWriteError,
+)
 from agent.tests.test_agent import bot as bot, config as config, store as store
 
 
@@ -343,7 +347,7 @@ def test_expiry_after_creation_preserves_inactive_bot(
     def pin(_bot_id):
         now[0] = entry_proposal.expires_at + 1
 
-    with pytest.raises(ValueError, match="inactive bot retained"):
+    with pytest.raises(UnconfirmedWriteError, match="inactive bot retained"):
         entry_api.open_entry(entry_proposal.parameters, entry_proposal.expires_at, pin)
     entry_api.client.create_bot.assert_called_once()
     entry_api.client.activate_bot.assert_not_called()

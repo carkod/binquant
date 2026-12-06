@@ -207,6 +207,11 @@ def main() -> None:
         "untrack-status", help="Stop status notifications for one bot"
     )
     untrack_status.add_argument("--bot-id", type=UUID, required=True)
+    release = commands.add_parser(
+        "release",
+        help="Release a bot's unconfirmed writes after inspecting it in production",
+    )
+    release.add_argument("--bot-id", type=UUID, required=True)
     for command, help_text in (
         ("start", "Start the persistent local Telegram command listener"),
         ("stop", "Stop the background listener"),
@@ -257,6 +262,10 @@ def main() -> None:
         status["panic_commands"] = store.recent_panic_commands() if store else []
         status["bot_status_watches"] = store.watched_bot_statuses() if store else []
         print(json.dumps(status, indent=2))
+        return
+    if args.command == "release":
+        released = WorkflowStore().release_uncertain(str(args.bot_id))
+        print(json.dumps({"bot_id": str(args.bot_id), "released": released}))
         return
     config = Config()
     configure_logging()

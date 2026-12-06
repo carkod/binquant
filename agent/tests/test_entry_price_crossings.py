@@ -50,7 +50,8 @@ def test_short_interval_penalties_are_exponential_and_capped(count, points):
 
 
 @pytest.mark.parametrize("missing", ["gap", "stale", "empty"])
-def test_missing_fifteen_minute_history_is_not_enforced(missing):
+def test_unknown_fifteen_minute_crossings_cost_one_soft_gate(missing):
+    """The hard 15m block cannot be checked, so the entry pays for not knowing."""
     rows = candles(15, 0)
     if missing == "gap":
         del rows[10]
@@ -61,8 +62,11 @@ def test_missing_fifteen_minute_history_is_not_enforced(missing):
     result = price_crossing_quality({15: rows}, 110, STAMP)
     assert result["counts"]["15"] is None
     assert not result["blocked"] and result["blockers"] == []
-    assert result["penalty_points"] == 0
-    assert "not enforced" in result["analysis"][0]
+    assert result["penalty_points"] == 15
+    assert result["soft_penalties"] == [
+        "15m six-hour price crossings: unavailable (incomplete history; -15 score)"
+    ]
+    assert "failed 15m (no complete history, -15 score)" in result["summary"]
 
 
 def test_unknown_short_intervals_cost_nothing():
@@ -77,7 +81,7 @@ def test_a_gap_that_closes_on_the_price_is_undercounted_never_overcounted():
     The history sits at 98, then a candle opens at 101 (across the 100
     reference), peaks at 102 and closes exactly at its low of 100. The wick does
     not straddle 100 and a close on the price has no side, so nothing counts.
-    The error is towards permissive, which is the intended policy.
+    The error is towards undercounting, which never blocks a valid entry.
     """
     rows = candles(15, 0)
     for row in rows:
@@ -209,12 +213,40 @@ async def test_a_gap_in_the_fifteen_minute_history_is_not_enforced(
     assert outcome["status"] == "recorded"
 
 
-def test_crossing_analysis_appears_in_the_proposal_text():
+def test_crossings_are_one_line_in_the_proposal_text():
     quality = price_crossing_quality(
         {15: candles(15, 2), 5: candles(5, 6), 3: candles(3, 7)}, 110, STAMP
     )
     lines = gate_description({"price_crossings": quality})
-    assert all(line in lines for line in quality["analysis"])
+    assert [line for line in lines if "crossings" in line] == [quality["summary"]]
+
+
+@pytest.mark.parametrize(
+    "counts,summary",
+    [
+        ({15: 2, 5: 1, 3: 0}, "Price crossings (6h): all passed"),
+        (
+            {15: 2, 5: 4, 3: 0},
+            "Price crossings (6h): passed 15m, 3m; failed 5m (4 crossings, -2 score)",
+        ),
+        (
+            {15: 3, 5: 1, 3: 6},
+            "Price crossings (6h): passed 5m; failed 15m (3 crossings, blocks entry), "
+            "3m (6 crossings, -8 score)",
+        ),
+        (
+            {15: 2},
+            "Price crossings (6h): passed 15m; not checked 5m, 3m (no complete history)",
+        ),
+    ],
+)
+def test_crossing_summary_names_what_passed_and_what_did_not(counts, summary):
+    result = price_crossing_quality(
+        {minutes: candles(minutes, count) for minutes, count in counts.items()},
+        110,
+        STAMP,
+    )
+    assert result["summary"] == summary
 
 
 @pytest.mark.asyncio

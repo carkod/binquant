@@ -33,6 +33,9 @@ LEADERBOARD_EARLY_OPPORTUNITY_BONUS = 5
 LEADERBOARD_NOT_TOP_TEN_PENALTY = 5
 PRICE_CROSSING_LIMIT = 3
 PRICE_CROSSING_PENALTY_CAP = 20
+# The 15m count is the only one that can block. When it cannot be computed the
+# block cannot be checked, so the entry pays one soft gate instead.
+UNKNOWN_15M_CROSSING_PENALTY = 15
 
 
 def price_crossing_quality(
@@ -40,12 +43,15 @@ def price_crossing_quality(
 ) -> dict:
     """Assess repeated crossings of one fixed price using native completed bars.
 
-    Permissive by design: where history is missing, stale or has gaps, the count
-    is unknown (`None`) and nothing is enforced for that interval. Only a known
-    15m count at the limit blocks; known 5m and 3m counts only cost score.
+    Where history is missing, stale or has gaps, the count is unknown (`None`).
+    A known 15m count at the limit blocks; an unknown 15m count costs one soft
+    gate, because the block could not be checked. Known 5m and 3m counts only
+    cost score, and unknown ones are not enforced.
     """
     counts: dict[str, int | None] = {}
-    analysis = []
+    passed: list[str] = []
+    failed: list[str] = []
+    unchecked: list[str] = []
     blockers = []
     soft_penalties = []
     penalty = 0
@@ -62,28 +68,45 @@ def price_crossing_quality(
         except TypeError, ValueError, OverflowError:
             count = None
         counts[str(minutes)] = count
-        label = f"{minutes}m six-hour price crossings"
-        if count is None:
-            analysis.append(f"{label}: unavailable (incomplete history; not enforced)")
-        elif minutes == 15:
-            analysis.append(f"{label}: {count} (block at {PRICE_CROSSING_LIMIT})")
-            if count >= PRICE_CROSSING_LIMIT:
-                blockers.append(
-                    f"{label}: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
-                )
-        else:
-            points = (
-                min(
-                    PRICE_CROSSING_PENALTY_CAP,
-                    2 ** min(count - PRICE_CROSSING_LIMIT, 5),
-                )
-                if count >= PRICE_CROSSING_LIMIT
-                else 0
+        interval = f"{minutes}m"
+        label = f"{interval} six-hour price crossings"
+        if count is None and minutes == 15:
+            failed.append(
+                f"{interval} (no complete history, "
+                f"-{UNKNOWN_15M_CROSSING_PENALTY} score)"
             )
-            analysis.append(f"{label}: {count} (-{points} score)")
-            if points:
-                soft_penalties.append(f"{label}: {count} (-{points} score)")
-                penalty += points
+            soft_penalties.append(
+                f"{label}: unavailable (incomplete history; "
+                f"-{UNKNOWN_15M_CROSSING_PENALTY} score)"
+            )
+            penalty += UNKNOWN_15M_CROSSING_PENALTY
+        elif count is None:
+            unchecked.append(interval)
+        elif count < PRICE_CROSSING_LIMIT:
+            passed.append(interval)
+        elif minutes == 15:
+            failed.append(f"{interval} ({count} crossings, blocks entry)")
+            blockers.append(
+                f"{label}: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
+            )
+        else:
+            points = min(
+                PRICE_CROSSING_PENALTY_CAP, 2 ** min(count - PRICE_CROSSING_LIMIT, 5)
+            )
+            failed.append(f"{interval} ({count} crossings, -{points} score)")
+            soft_penalties.append(f"{label}: {count} (-{points} score)")
+            penalty += points
+    if len(passed) == len(counts):
+        summary = "Price crossings (6h): all passed"
+    else:
+        parts = []
+        if passed:
+            parts.append(f"passed {', '.join(passed)}")
+        if failed:
+            parts.append(f"failed {', '.join(failed)}")
+        if unchecked:
+            parts.append(f"not checked {', '.join(unchecked)} (no complete history)")
+        summary = f"Price crossings (6h): {'; '.join(parts)}"
     return {
         "price": price,
         "lookback_hours": 6,
@@ -92,7 +115,7 @@ def price_crossing_quality(
         "blockers": blockers,
         "soft_penalties": soft_penalties,
         "penalty_points": penalty,
-        "analysis": analysis,
+        "summary": summary,
     }
 
 
