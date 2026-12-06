@@ -113,3 +113,14 @@ candles: 15m has a hard rejection threshold of three; 5m and 3m apply capped
 exponential score penalties. The check is permissive: where candle history is
 missing, stale or has gaps, that interval is not enforced. A rejected candidate
 is recorded as a hold and is not announced on Telegram. The decision policy is in `agent/entry/prompt.md`.
+
+## Scheduled model and input size
+
+Both scheduled decision workflows explicitly use `gpt-6.1-sol` with low reasoning
+in `shared/decision_runner.py`; they do not inherit the model from the user's
+Codex config. Python continues to calculate gates and scores and validate all
+production writes. Model input removes duplicated position fields and repeated
+record keys, using `columns`/`rows` tables without dropping observations or
+candles. Full evidence remains in the local SQLite history and prepared files.
+Changing model or reasoning effort may change decision quality; input
+compaction preserves the evidence and all existing deterministic checks remain.
