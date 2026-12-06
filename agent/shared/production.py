@@ -1,12 +1,19 @@
 """Production API reads, bot logs and approved Update deal writes for local skills."""
 
 import logging
+import threading
+from asyncio import CancelledError, sleep
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from decimal import ROUND_FLOOR, Decimal
 from math import isfinite
-from time import time
+from time import monotonic, time
+from time import sleep as pause
+from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
+
+from aiohttp import ClientConnectionError, ClientTimeout
 
 from pybinbot import (
     BinbotApi,
@@ -27,6 +34,8 @@ from pybinbot import (
     round_numbers,
 )
 from requests import HTTPError
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import Timeout as RequestsTimeout
 
 from agent.shared.config import Config
 
@@ -113,9 +122,164 @@ def bot_status_value(status: Status | str) -> str:
     return str(getattr(status, "value", status))
 
 
+# Every production read must give up: a request that waits forever holds its
+# worker thread, and a held thread keeps the whole assessment process alive.
+REQUEST_TIMEOUT_SECONDS = (5, 30)  # connect, read
+FETCH_TIMEOUT = ClientTimeout(total=30, connect=5)
+
+# A dropped connection is retried for reads only, so one network blip does not
+# cost the run (and the ranking snapshot it would record). Read timeouts are not
+# retried: they would overrun the per-read budget. Writes are never retried;
+# an uncertain write must be inspected, not repeated.
+READ_RETRIES = 2
+READ_RETRY_BACKOFF_SECONDS = 0.5
+SLOW_READ_SECONDS = 5.0
+
+
+class RequestStats:
+    """Counts of notable reads in one run, safe to update from worker threads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts = {"retries": 0, "failures": 0, "slow": 0}
+
+    def record(self, kind: str) -> None:
+        with self._lock:
+            self._counts[kind] += 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self._counts = dict.fromkeys(self._counts, 0)
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._counts)
+
+
+REQUEST_STATS = RequestStats()
+
+
+def _describe(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
+    """Method and endpoint path of a call; never the query string or headers."""
+    url = kwargs.get("url", args[0] if args else "")
+    method = kwargs.get("method", args[1] if len(args) > 1 else "GET")
+    return str(method).upper(), urlsplit(str(url)).path or "/"
+
+
+def _attempts(method: str) -> int:
+    """Tries for a call: reads get retries, anything else exactly one."""
+    return 1 + READ_RETRIES if method == "GET" else 1
+
+
+def _note_success(method: str, path: str, started: float) -> None:
+    elapsed = monotonic() - started
+    if elapsed >= SLOW_READ_SECONDS:
+        REQUEST_STATS.record("slow")
+        logger.warning("slow read: %s %s took %.1fs", method, path, elapsed)
+
+
+def _note_failure(
+    method: str, path: str, started: float, attempt: int, attempts: int, error: str
+) -> None:
+    """Log a failed attempt; error is a type name, never a message or URL."""
+    elapsed = monotonic() - started
+    if attempt < attempts - 1:
+        REQUEST_STATS.record("retries")
+        logger.warning(
+            "read retry: %s %s attempt %d/%d failed after %.1fs (%s)",
+            method,
+            path,
+            attempt + 1,
+            attempts,
+            elapsed,
+            error,
+        )
+    else:
+        REQUEST_STATS.record("failures")
+        logger.warning(
+            "read failed: %s %s after %.1fs on attempt %d/%d (%s)",
+            method,
+            path,
+            elapsed,
+            attempt + 1,
+            attempts,
+            error,
+        )
+
+
+class BoundedBinbotApi(BinbotApi):
+    """BinbotApi whose requests always carry a timeout, and reads a few retries.
+
+    pybinbot's `request` and `fetch` pass no timeout unless a method sets one, so
+    the rest wait on a stalled connection indefinitely. An explicit timeout from a
+    caller (some reads allow 90 s) is kept. Failed, retried and slow reads are
+    logged by endpoint path only, so a stall can be traced later.
+    """
+
+    def request(self, *args: Any, **kwargs: Any) -> dict[Any, Any]:
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT_SECONDS)
+        method, path = _describe(args, kwargs)
+        attempts = _attempts(method)
+        for attempt in range(attempts):
+            started = monotonic()
+            try:
+                result = super().request(*args, **kwargs)
+            except RequestsConnectionError as error:
+                _note_failure(
+                    method, path, started, attempt, attempts, type(error).__name__
+                )
+                if attempt == attempts - 1:
+                    raise
+                pause(READ_RETRY_BACKOFF_SECONDS * 2**attempt)
+            except RequestsTimeout as error:
+                _note_failure(
+                    method, path, started, attempts - 1, attempts, type(error).__name__
+                )
+                raise
+            else:
+                _note_success(method, path, started)
+                return result
+        raise AssertionError("unreachable")
+
+    async def fetch(self, *args: Any, **kwargs: Any) -> dict[Any, Any]:
+        kwargs.setdefault("timeout", FETCH_TIMEOUT)
+        method, path = _describe(args, kwargs)
+        attempts = _attempts(method)
+        for attempt in range(attempts):
+            started = monotonic()
+            try:
+                result = await super().fetch(*args, **kwargs)
+            except ClientConnectionError as error:
+                _note_failure(
+                    method, path, started, attempt, attempts, type(error).__name__
+                )
+                if attempt == attempts - 1:
+                    raise
+                await sleep(READ_RETRY_BACKOFF_SECONDS * 2**attempt)
+            except TimeoutError as error:
+                _note_failure(
+                    method, path, started, attempts - 1, attempts, type(error).__name__
+                )
+                raise
+            except CancelledError:
+                # A caller's timeout stopped this read mid-flight: the stall.
+                REQUEST_STATS.record("failures")
+                logger.warning(
+                    "read cancelled: %s %s after %.1fs",
+                    method,
+                    path,
+                    monotonic() - started,
+                )
+                raise
+            else:
+                _note_success(method, path, started)
+                return result
+        raise AssertionError("unreachable")
+
+
 class ProductionApi:
     def __init__(self, config: Config) -> None:
-        self.client = BinbotApi(
+        self.client = BoundedBinbotApi(
             base_url=config.api_base_url,
             service_email=config.service_email,
             service_password=config.service_password,
@@ -392,7 +556,7 @@ class ProductionApi:
             )
 
     def panic_close(self, bot_id: UUID, symbol: str) -> BotModel:
-        """Deactivate this exact managed bot once after a human Telegram command."""
+        """Deactivate this exact managed bot after an authorized local exit command."""
         bot = self.get_bot(bot_id)
         if (
             bot.pair != symbol
@@ -414,6 +578,106 @@ class ProductionApi:
         ):
             raise ProductionApiError("Panic close could not be confirmed")
         return closed
+
+    def current_price(self, symbol: str) -> float:
+        """Public last-trade price through pybinbot's native KuCoin client."""
+        with production_errors("current price read"):
+            price = self.kucoin_futures.get_ticker_price(symbol)
+        if not isfinite(price) or price <= 0:
+            raise ProductionApiError("Invalid current price")
+        return price
+
+    def break_even_price(self, bot: BotModel) -> float:
+        """Estimate a tick-aligned exit including incurred costs and a taker close."""
+        with production_errors("break-even inputs"):
+            position = self.client.get_futures_position(bot.pair)
+            contract = self.kucoin_futures.get_symbol_info(bot.pair)
+        if (
+            position.current_qty is None
+            or position.current_qty == 0
+            or (position.current_qty < 0) != (bot.position == Position.short)
+            or position.avg_entry_price is None
+            or not isfinite(position.avg_entry_price)
+            or abs(position.avg_entry_price - bot.deal.opening_price) > 1e-10
+        ):
+            raise ValueError(
+                "Exchange position does not match the bot's opening price and direction"
+            )
+        multiplier = float(contract.multiplier)
+        fee = float(contract.taker_fee_rate)
+        tick = float(contract.tick_size)
+        pnl = float(position.realised_pnl)
+        if (
+            not all(isfinite(value) for value in (multiplier, fee, tick, pnl))
+            or multiplier <= 0
+            or tick <= 0
+            or not 0 <= fee < 1
+        ):
+            raise ValueError("Valid multiplier, fees and tick size are required")
+        cost_per_unit = max(0, -pnl) / (abs(position.current_qty) * multiplier)
+        if bot.position == Position.short:
+            price = (bot.deal.opening_price - cost_per_unit) / (1 + fee)
+            return floor_price_to_tick(price, tick)
+        price = (bot.deal.opening_price + cost_per_unit) / (1 - fee)
+        return ceil_price_to_tick(price, tick)
+
+    def configure_fixed_take_profit(
+        self, bot: BotModel, target_price: float
+    ) -> BotModel:
+        """Disable trailing for a local target; the exit schedule owns execution."""
+        validate_manual_bot(bot)
+        current = self.get_bot(bot.id)
+        validate_manual_bot(current)
+        before = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
+        if any(
+            getattr(current, key) != getattr(bot, key)
+            for key in BotBase.model_fields
+            if key not in {"logs", "updated_at"}
+        ):
+            raise ValueError("Bot settings changed before take-profit configuration")
+        direction = -1 if bot.position == Position.short else 1
+        profit = (target_price / bot.deal.opening_price - 1) * 100 * direction
+        if not isfinite(target_price) or target_price <= 0 or not 0 <= profit <= 100:
+            raise ValueError(
+                "Take-profit target must be at or beyond break-even and within 100% of entry"
+            )
+        payload = {
+            **before,
+            "trailing": False,
+            "take_profit": round_numbers(profit, PERCENT_DECIMALS),
+        }
+        with (
+            unconfirmed_write("Fixed take-profit edit"),
+            production_errors("fixed take-profit edit"),
+        ):
+            response = self.client.edit_bot(str(bot.id), payload)
+        checked_write(response, "fixed take-profit edit")
+        with unconfirmed_write("Fixed take-profit activation"):
+            saved = self.get_bot(bot.id)
+            validate_manual_bot(saved)
+            saved_payload = BotBase.model_validate(saved.model_dump()).model_dump(
+                mode="json"
+            )
+            if any(
+                saved_payload[key] != value
+                for key, value in payload.items()
+                if key not in {"updated_at", "logs"}
+            ):
+                raise ValueError("Bot settings changed while saving take profit")
+            with production_errors("fixed take-profit activation"):
+                response = self.client.activate_bot(str(bot.id))
+            checked_write(response, "fixed take-profit activation")
+            updated = self.get_bot(bot.id)
+            validate_manual_bot(updated)
+            if (
+                updated.trailing
+                or updated.take_profit != payload["take_profit"]
+                or updated.stop_loss != bot.stop_loss
+            ):
+                raise ProductionApiError(
+                    "Fixed take-profit settings could not be confirmed"
+                )
+        return updated
 
     def update_deal(
         self,

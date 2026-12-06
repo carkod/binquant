@@ -84,7 +84,8 @@ async def reconcile_uncertain_exits(
     longer active or, after the grace period, still shows the old parameters.
     A panic close is completed once the bot is closed with no position, and
     failed if the bot is still active after the grace period. A bot production
-    cannot read keeps its lock.
+    cannot read keeps its lock. Configuration and unknown legacy operations
+    require explicit operator release: bot settings alone cannot prove activation.
     """
     for row in store.uncertain_proposals():
         proposal = ExitProposal.model_validate(row["payload"])
@@ -115,6 +116,10 @@ async def reconcile_uncertain_exits(
             f"Unconfirmed proposal {row['id']} resolved as {status}: {reason}",
         )
     for command in store.uncertain_panic_commands():
+        # Active/inactive status cannot verify a two-stage settings update.
+        # Unknown legacy local commands may also have been configuration writes.
+        if command["operation_kind"] not in {"panic_close", "take_profit_close"}:
+            continue
         try:
             bot = await asyncio.to_thread(api.get_bot, UUID(command["bot_id"]))
         except Exception as error:
@@ -169,6 +174,9 @@ async def prepare_assessments(
     results = []
     for bot in bots:
         result: dict = {"bot_id": str(bot.id), "symbol": bot.pair}
+        if store.has_take_profit_target(bot.id):
+            results.append({**result, "status": "take-profit-managed"})
+            continue
         if store.awaiting_response(bot.id, time()):
             results.append({**result, "status": "write-in-progress"})
             continue
@@ -273,6 +281,8 @@ async def submit_decision(
     decision: ExitDecision,
 ) -> dict:
     """Validate an agent decision against its prepared evidence; propose it if needed."""
+    if store.has_take_profit_target(bot_id):
+        return {"status": "take-profit-managed", "action": "HOLD", "proposal": None}
     path = evidence_path(bot_id)
     if not path.is_file():
         raise RuntimeError("No prepared evidence for this bot; run 'prepare' first")

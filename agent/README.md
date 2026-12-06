@@ -3,7 +3,7 @@
 ```mermaid
 flowchart TD
     Entry["entry/main.py — recommendations"] --> Config["shared/config.py"]
-    Exit["exit/main.py — exits and listener"] --> Config
+    Exit["exit/main.py — exits and local commands"] --> Config
     Config --> Environment["binquant .env, optional .env.local and process environment"]
     Entry --> Shared["shared/production.py and shared/context.py"]
     Exit --> Shared
@@ -15,7 +15,7 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Telegram -->|/panic command| Commands["exit/commands.py"]
+    Codex["Codex /panic and /take-profit"] --> Commands["exit/commands.py"]
     Commands -->|deactivate bot| Shared
     Entry -->|auto-approved entry| Shared
     Exit -->|auto-approved Update deal| Shared
@@ -40,16 +40,43 @@ Ask your coding agent to run either skill:
 symbol or bot UUID in the request does not narrow it. To restrict it, say so
 explicitly, for example "only FOLKSUSDTM".
 
-Ask the agent to start, stop, or check the Telegram command listener. While it
-is running, send `/panic FOLKSUSDTM` to immediately deactivate the newest active `agent` or legacy `terminal` bot for
-that symbol. It mirrors the terminal's "Panic close" button. Only the configured approver can
-send `/panic`. It waits if an entry for that symbol is still being opened.
+Run `/panic SYMBOL` or `/panic UUID` in Codex to close the selected managed bot
+immediately. Run `/take-profit UUID --break-even`, `--price PRICE` or
+`--percent PERCENT` to disable trailing and arm a local fixed target. Thin Codex
+slash-command routers under `.agents/skills` point to the exit workflow.
+
+The corresponding terminal commands are:
+
+```sh
+uv run python -m agent.exit.main panic --bot-id UUID
+uv run python -m agent.exit.main take-profit --bot-id UUID --break-even
+uv run python -m agent.exit.main take-profit --bot-id UUID --price PRICE
+uv run python -m agent.exit.main take-profit --bot-id UUID --cancel
+```
+
+The take-profit command performs an initial check, then the existing exit
+schedule checks every 15 minutes and closes through BinbotApi when the observed
+price reaches the target. This avoids reliance on a missing derived take-profit
+price in streaming. A brief touch between checks may be missed; execution price,
+fees and future funding can change the realized result. Local targets persist
+across restarts and reserve the bot from routine model updates. Cancelling a
+target stops monitoring without restoring previous bot settings.
+
+There is no Telegram command listener. Outbound result messages remain enabled
+by the account preference. `track-status --bot-id UUID` observes lifecycle changes
+on the same 15-minute exit schedule, including pending bots. `status` lists
+operations and targets. Inspect production before using `release --bot-id UUID`
+for an unconfirmed or stranded write; never automatically repeat a close. Unconfirmed
+take-profit configuration has its own persisted operation kind and cannot be
+released by the close reconciler's grace period. Inspect the saved settings and
+exchange protection, then explicitly release before replacing that target.
+The SQLite schema migrates existing records to version 2; ambiguous old local
+operations stay locked rather than being assumed to be closes.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
 filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
-skills" to stop the corresponding schedules. The Telegram command listener is
-separate and remains available for panic-close and bot-status tracking.
+skills" to stop the corresponding schedules. Stopping the exit schedule also stops local take-profit and status checks.
 
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
 installed Codex CLI logged in with `codex login`, and this computer awake and
@@ -57,7 +84,20 @@ online. Linux timers can continue after logout when user lingering is enabled,
 and catch up one missed run after the host resumes. They cannot assess while
 the host is asleep. Both schedulers use the existing prompt, schema, production
 client and decision validation. Overlapping runs are skipped; expired evidence
-and failures wait for the next fresh assessment. Telegram signal delivery follows
+and failures wait for the next fresh assessment. A run is bounded: every
+production request times out (5 s to connect, 30 s to read), and a read that loses
+its connection is retried twice with a short backoff (writes and read timeouts
+are never retried). An assessment stops after 10 minutes and is recorded as
+`AssessmentTimeout`, the process then exits without waiting for worker threads,
+and a watchdog ends it after 11 minutes if even that fails. The systemd unit also
+sets `TimeoutStartSec`; an installed unit keeps its old text until the schedule
+is restarted with `unwatch` then `watch`.
+
+Each workflow also writes `agent/runtime/logs/entry.log` or `exit.log`: run
+start and finish with request counts, and every retried, failed, cancelled or
+slow (5 s or more) read, by method and endpoint path only (never a query
+string, host or token). The file rotates every Monday at 00:00 UTC and keeps
+eight weeks. Each run's result JSON includes `request_stats`. Telegram signal delivery follows
 Binbot's `autotrade_settings.telegram_signals`: only explicit `false` disables
 delivery; other values enable it. Local results include the decisions and reasons.
 

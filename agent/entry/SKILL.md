@@ -18,16 +18,14 @@ A normal invocation starts an immediate background assessment and repeats every
 15 minutes until explicitly stopped. Run `uv run python -m agent.entry.main watch`,
 preserving an optional `--symbol SYMBOL`. Telegram delivery follows Binbot's
 `autotrade_settings.telegram_signals`: an explicit `false` disables it; any
-other value enables it. The Telegram command listener is unrelated to entry
-execution and does not handle entry callbacks.
+other value enables it. Telegram delivery is outbound only.
 Use `uv run python -m agent.entry.main status` to inspect scheduling and the
 latest result. Wait for the first result and summarize its actual outcome;
 starting a schedule alone is not a completed assessment. Starting again with
 the same options is idempotent. A different scope requires stopping first.
 
 For "stop entry-strategies" or "stop running this skill", run
-`uv run python -m agent.entry.main stop`. This leaves exit assessments and the
-Telegram command listener alone. A request to stop both skills stops both schedules.
+`uv run python -m agent.entry.main stop`. This leaves exit assessments and target checks running. A request to stop both skills stops both schedules.
 
 The local scheduler uses a macOS launchd job or a Linux systemd user timer. Each
 run uses the installed, logged-in Codex CLI to decide from fresh prepared

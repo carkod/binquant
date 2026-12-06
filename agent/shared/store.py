@@ -17,13 +17,15 @@ from pybinbot import FastestMoversSnapshot
 from agent.shared.config import DATABASE_PATH
 from agent.shared.production import UnconfirmedWriteError
 
+ExitOperationKind = Literal["panic_close", "take_profit_close", "take_profit_config"]
+
 
 class WorkflowStore:
     def __init__(self, path: Path = DATABASE_PATH) -> None:
         self.path = path
         with closing(connect(self.path)) as db, db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError(
                     "Workflow database schema is newer than this agent; update the agent before opening it"
                 )
@@ -69,6 +71,15 @@ class WorkflowStore:
                 )
             """)
             db.execute("""
+                CREATE TABLE IF NOT EXISTS take_profit_targets (
+                    bot_id TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    command_id INTEGER,
+                    updated_at REAL NOT NULL
+                )
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS panic_commands (
                     chat_id INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
@@ -78,9 +89,22 @@ class WorkflowStore:
                     status TEXT NOT NULL,
                     recorded_at REAL NOT NULL,
                     error TEXT,
+                    operation_kind TEXT NOT NULL DEFAULT 'legacy_unknown',
                     PRIMARY KEY (chat_id, message_id)
                 )
             """)
+            command_columns = {
+                row[1] for row in db.execute("PRAGMA table_info(panic_commands)")
+            }
+            if "operation_kind" not in command_columns:
+                db.execute(
+                    "ALTER TABLE panic_commands ADD COLUMN operation_kind TEXT NOT NULL DEFAULT 'legacy_unknown'"
+                )
+            # Old non-local identities were exclusively Telegram panic closes.
+            # Local identity 0 mixed closes and configuration: keep it unknown.
+            db.execute(
+                "UPDATE panic_commands SET operation_kind = 'panic_close' WHERE chat_id != 0 AND operation_kind = 'legacy_unknown'"
+            )
             db.execute("""
                 CREATE TABLE IF NOT EXISTS bot_status_watches (
                     bot_id TEXT PRIMARY KEY,
@@ -123,6 +147,7 @@ class WorkflowStore:
                     "status",
                     "recorded_at",
                     "error",
+                    "operation_kind",
                 },
             }.items():
                 columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -130,7 +155,7 @@ class WorkflowStore:
                     raise RuntimeError(
                         f"Incompatible workflow {table} schema; preserve the database and inspect it before resetting"
                     )
-            db.execute("PRAGMA user_version = 1")
+            db.execute("PRAGMA user_version = 2")
         self.cleanup(time())
 
     def cleanup(self, now: float) -> None:
@@ -146,7 +171,7 @@ class WorkflowStore:
             )
             db.execute(
                 "DELETE FROM panic_commands WHERE recorded_at < ? "
-                "AND status NOT IN ('applying', 'uncertain')",
+                "AND status NOT IN ('applying', 'uncertain') AND chat_id != 0",
                 (now - 7 * 86400,),
             )
         self.prune_completed(now)
@@ -198,15 +223,24 @@ class WorkflowStore:
             )
 
     def claim_panic_command(
-        self, chat_id: int, message_id: int, user_id: int, symbol: str
+        self,
+        chat_id: int,
+        message_id: int,
+        user_id: int,
+        symbol: str,
+        *,
+        operation_kind: ExitOperationKind = "panic_close",
     ) -> bool:
-        """Consume each authorized Telegram message once, including across restarts."""
+        """Consume an exit operation once; identity 0 is reserved for local commands.
+
+        Existing Telegram identities remain readable for historical operations.
+        """
         with closing(connect(self.path)) as db, db:
             result = db.execute(
                 "INSERT OR IGNORE INTO panic_commands "
-                "(chat_id, message_id, user_id, symbol, status, recorded_at) "
-                "VALUES (?, ?, ?, ?, 'claimed', ?)",
-                (chat_id, message_id, user_id, symbol, time()),
+                "(chat_id, message_id, user_id, symbol, status, recorded_at, operation_kind) "
+                "VALUES (?, ?, ?, ?, 'claimed', ?, ?)",
+                (chat_id, message_id, user_id, symbol, time(), operation_kind),
             )
         return result.rowcount == 1
 
@@ -250,10 +284,18 @@ class WorkflowStore:
     def recent_panic_commands(self) -> list[dict]:
         with closing(connect(self.path)) as db:
             rows = db.execute(
-                "SELECT chat_id, message_id, symbol, bot_id, status, error "
+                "SELECT chat_id, message_id, symbol, bot_id, status, error, operation_kind "
                 "FROM panic_commands ORDER BY rowid DESC LIMIT 10"
             ).fetchall()
-        keys = ("chat_id", "message_id", "symbol", "bot_id", "status", "error")
+        keys = (
+            "chat_id",
+            "message_id",
+            "symbol",
+            "bot_id",
+            "status",
+            "error",
+            "operation_kind",
+        )
         return [dict(zip(keys, row, strict=True)) for row in rows]
 
     def watch_bot_status(
@@ -267,6 +309,79 @@ class WorkflowStore:
                 (str(bot_id), symbol, status, now),
             )
         return result.rowcount == 1
+
+    def save_take_profit_target(self, bot_id: UUID, payload: dict) -> None:
+        with closing(connect(self.path)) as db, db:
+            saved = db.execute(
+                "INSERT INTO take_profit_targets VALUES (?, ?, 'configuring', NULL, ?) "
+                "ON CONFLICT(bot_id) DO UPDATE SET payload = excluded.payload, "
+                "status = 'configuring', command_id = NULL, updated_at = excluded.updated_at "
+                "WHERE take_profit_targets.status IN ('active', 'completed', 'cancelled', 'released')",
+                (str(bot_id), json.dumps(payload, allow_nan=False), time()),
+            )
+            if saved.rowcount != 1:
+                raise ValueError(
+                    "Unresolved target must be inspected and explicitly released before replacement"
+                )
+
+    def take_profit_targets(self) -> list[dict]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT bot_id, payload, status, command_id FROM take_profit_targets "
+                "WHERE status NOT IN ('completed', 'cancelled') ORDER BY bot_id"
+            ).fetchall()
+        return [
+            {
+                "bot_id": row[0],
+                "payload": json.loads(row[1]),
+                "status": row[2],
+                "command_id": row[3],
+            }
+            for row in rows
+        ]
+
+    def has_take_profit_target(self, bot_id: UUID) -> bool:
+        with closing(connect(self.path)) as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM take_profit_targets WHERE bot_id = ? "
+                    "AND status NOT IN ('completed', 'cancelled')",
+                    (str(bot_id),),
+                ).fetchone()
+                is not None
+            )
+
+    def begin_take_profit_close(
+        self, bot_id: UUID, payload: dict, command_id: int
+    ) -> bool:
+        """Move a target to `closing` only if it is still active and unchanged.
+
+        One statement checks the status and the exact payload (target price and
+        position), so a target cancelled or replaced since it was loaded cannot
+        be turned into a close. Returns whether this caller now owns the close.
+        """
+        with closing(connect(self.path)) as db, db:
+            claimed = db.execute(
+                "UPDATE take_profit_targets SET status = 'closing', command_id = ?, "
+                "updated_at = ? WHERE bot_id = ? AND status = 'active' AND payload = ?",
+                (
+                    command_id,
+                    time(),
+                    str(bot_id),
+                    json.dumps(payload, allow_nan=False),
+                ),
+            )
+        return claimed.rowcount == 1
+
+    def set_take_profit_status(
+        self, bot_id: UUID, status: str, command_id: int | None = None
+    ) -> None:
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "UPDATE take_profit_targets SET status = ?, command_id = COALESCE(?, command_id), "
+                "updated_at = ? WHERE bot_id = ?",
+                (status, command_id, time(), str(bot_id)),
+            )
 
     def unwatch_bot_status(self, bot_id: UUID) -> bool:
         with closing(connect(self.path)) as db, db:
@@ -392,7 +507,10 @@ class WorkflowStore:
                 "AND other.status IN ('applying', 'uncertain')) "
                 "AND NOT EXISTS (SELECT 1 FROM panic_commands "
                 "WHERE panic_commands.bot_id = proposals.bot_id "
-                "AND panic_commands.status IN ('applying', 'uncertain'))",
+                "AND panic_commands.status IN ('applying', 'uncertain')) "
+                "AND NOT EXISTS (SELECT 1 FROM take_profit_targets "
+                "WHERE take_profit_targets.bot_id = proposals.bot_id "
+                "AND take_profit_targets.status NOT IN ('completed', 'cancelled'))",
                 (user_id, now, proposal_id, now, chat_id),
             )
         return result.rowcount == 1
@@ -459,13 +577,20 @@ class WorkflowStore:
     def uncertain_panic_commands(self) -> list[dict]:
         with closing(connect(self.path)) as db:
             rows = db.execute(
-                "SELECT chat_id, message_id, bot_id, symbol, recorded_at "
+                "SELECT chat_id, message_id, bot_id, symbol, recorded_at, operation_kind "
                 "FROM panic_commands WHERE status = 'uncertain' ORDER BY rowid"
             ).fetchall()
         return [
             dict(
                 zip(
-                    ("chat_id", "message_id", "bot_id", "symbol", "recorded_at"),
+                    (
+                        "chat_id",
+                        "message_id",
+                        "bot_id",
+                        "symbol",
+                        "recorded_at",
+                        "operation_kind",
+                    ),
                     row,
                     strict=True,
                 )
@@ -478,16 +603,21 @@ class WorkflowStore:
         with closing(connect(self.path)) as db, db:
             proposals = db.execute(
                 "UPDATE proposals SET status = 'failed', error = 'released by operator' "
-                "WHERE bot_id = ? AND status = 'uncertain'",
+                "WHERE bot_id = ? AND status IN ('applying', 'uncertain')",
                 (subject,),
             )
             panics = db.execute(
                 "UPDATE panic_commands SET status = 'failed', "
                 "error = 'released by operator' "
-                "WHERE bot_id = ? AND status = 'uncertain'",
+                "WHERE bot_id = ? AND status IN ('applying', 'uncertain')",
                 (subject,),
             )
-        return proposals.rowcount + panics.rowcount
+            targets = db.execute(
+                "UPDATE take_profit_targets SET status = 'released', updated_at = ? "
+                "WHERE bot_id = ? AND status IN ('configuring', 'closing', 'uncertain')",
+                (time(), subject),
+            )
+        return proposals.rowcount + panics.rowcount + targets.rowcount
 
     def observe(self, snapshot: FastestMoversSnapshot) -> FastestMoversSnapshot | None:
         """Keep the previous distinct observation, including across repeated prepares."""

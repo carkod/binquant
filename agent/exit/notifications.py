@@ -1,7 +1,7 @@
 """Telegram result notices and bot-status notifications."""
 
 import logging
-from asyncio import sleep, to_thread
+from asyncio import to_thread
 from html import escape
 from time import time
 from uuid import UUID
@@ -16,8 +16,6 @@ from agent.shared.config import Config
 from agent.shared.production import ProductionApi, bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
-
-BOT_STATUS_POLL_SECONDS = 15
 
 logger = logging.getLogger(__name__)
 
@@ -53,31 +51,8 @@ async def send_auto_approval_notice(
     await send_html_message(bot, config.chat_id, "\n".join(lines), None)
 
 
-async def maintain_proposals(
-    bot: Bot,
-    store: WorkflowStore,
-    api: ProductionApi,
-    entry_store: WorkflowStore | None = None,
-    *,
-    config: Config,
-) -> None:
-    last_status_poll = 0.0
-    while True:
-        try:
-            store.cleanup(time())
-            if entry_store is not None:
-                entry_store.cleanup(time())
-            now = time()
-            if now - last_status_poll >= BOT_STATUS_POLL_SECONDS:
-                await poll_bot_status_watches(bot, store, api, config)
-                last_status_poll = now
-        except Exception as error:
-            logger.error("Proposal cleanup failed (%s)", type(error).__name__)
-        await sleep(1)
-
-
 async def poll_bot_status_watches(
-    bot: Bot,
+    bot: Bot | None,
     store: WorkflowStore,
     api: ProductionApi,
     config: Config,
@@ -95,6 +70,8 @@ async def poll_bot_status_watches(
                 watch["bot_id"],
                 type(error).__name__,
             )
+    if bot is None:
+        return
     for event in store.pending_bot_status_events():
         link = config.bot_dashboard_url(event["bot_id"])
         try:

@@ -15,6 +15,10 @@ from telegram import Bot
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
+from agent.exit.commands import process_take_profit_targets
+from agent.exit.notifications import poll_bot_status_watches
+from agent.shared.telegram_notifications import send_html_message
+from html import escape
 from agent.exit.worker import prepare_assessments, submit_decision
 from agent.shared.config import (
     AGENT_DIR,
@@ -157,8 +161,57 @@ async def assess_once(
     api = ProductionApi(config)
     # The account switch is authoritative for both scheduled and one-off cycles.
     # A missing value defaults to enabled; only explicit False disables delivery.
-    notify = api.telegram_delivery_enabled()
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)
+    target_results = []
+    if workflow == "exit":
+        # The scope filters model assessments only. An armed target is an
+        # explicit commitment: checking just the in-scope ones would leave the
+        # others active on screen and never executed after a filtered restart.
+        target_results = await process_take_profit_targets(
+            api, store, WorkflowStore(ENTRY_DATABASE_PATH), config
+        )
+    # Explicit local targets execute even when Telegram delivery is disabled or
+    # its settings endpoint is unavailable. Model-driven writes still require
+    # the normal delivery preference to be read successfully.
+    try:
+        notify = api.telegram_delivery_enabled()
+    except Exception as error:
+        if workflow == "exit":
+            return [
+                *target_results,
+                {
+                    "status": "error",
+                    "reason": f"Delivery settings unavailable ({type(error).__name__})",
+                },
+            ]
+        raise
+    if workflow == "exit":
+        needs_notice = (
+            store.watched_bot_statuses()
+            or store.pending_bot_status_events()
+            or any(
+                row["status"] in {"take-profit-closed", "target-error"}
+                for row in target_results
+            )
+        )
+        if notify and needs_notice:
+            try:
+                async with Bot(config.telegram_token) as telegram:
+                    await poll_bot_status_watches(telegram, store, api, config)
+                    for row in target_results:
+                        if row["status"] in {"take-profit-closed", "target-error"}:
+                            link = config.bot_dashboard_url(row["bot_id"])
+                            await send_html_message(
+                                telegram,
+                                config.chat_id,
+                                f'<b>TAKE PROFIT · <a href="{escape(link, quote=True)}">{escape(row["symbol"])}</a></b>\n{escape(row["status"])}\nTarget: {row["target_price"]:g}',
+                                None,
+                            )
+            except Exception as error:
+                for row in target_results:
+                    row["notification_error"] = type(error).__name__
+        elif needs_notice:
+            await poll_bot_status_watches(None, store, api, config)
     if workflow == "entry":
         prepared = await prepare_entries(api, store, symbol=symbol)
     else:
@@ -176,7 +229,7 @@ async def assess_once(
             ),
             reverse=True,
         )
-    results = []
+    results = list(target_results)
     for row in prepared:
         if row["status"] != "ready":
             results.append(row)

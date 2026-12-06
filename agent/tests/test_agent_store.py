@@ -141,3 +141,26 @@ def test_incompatible_table_shape_is_not_silently_reset(tmp_path):
         db.execute("ALTER TABLE snapshots RENAME COLUMN payload TO incompatible")
     with pytest.raises(RuntimeError, match="Incompatible workflow snapshots schema"):
         WorkflowStore(path)
+
+
+def test_legacy_command_migration_does_not_guess_local_operation_kind(tmp_path):
+    path = tmp_path / "legacy.sqlite3"
+    with closing(connect(path)) as db, db:
+        db.execute("PRAGMA user_version = 1")
+        db.execute(
+            "CREATE TABLE panic_commands (chat_id INTEGER, message_id INTEGER, user_id INTEGER, symbol TEXT, bot_id TEXT, status TEXT, recorded_at REAL, error TEXT, PRIMARY KEY(chat_id, message_id))"
+        )
+        for chat_id in (0, 123):
+            db.execute(
+                "INSERT INTO panic_commands VALUES (?, 1, 0, 'SOLUSDTM', 'bot', 'uncertain', ?, 'old write')",
+                (chat_id, time()),
+            )
+    store = WorkflowStore(path)
+    kinds = {
+        row["chat_id"]: row["operation_kind"]
+        for row in store.uncertain_panic_commands()
+    }
+    assert kinds == {0: "legacy_unknown", 123: "panic_close"}
+    assert store.awaiting_response("bot", time())
+    with closing(connect(path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2

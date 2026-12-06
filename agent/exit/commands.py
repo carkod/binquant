@@ -1,157 +1,360 @@
-"""Direct emergency close commands from the configured Telegram approver."""
+"""Explicit local panic and fixed take-profit operations; no incoming Telegram commands."""
 
-import re
-from asyncio import to_thread
-from html import escape
+import asyncio
+from collections.abc import Callable
+from decimal import Decimal
+from functools import partial
+from math import isfinite
 from time import time
+from uuid import UUID, uuid4
 
-from pybinbot import MarketType, Status
-from telegram import Update
-from telegram.ext import ContextTypes
+from pybinbot import BotModel, Position, Status
 
 from agent.entry.worker import reconcile_uncertain_entries
 from agent.exit.worker import reconcile_uncertain_exits
 from agent.shared.config import Config
-from agent.shared.production import MANAGED_MANUAL_BOT_NAMES, ProductionApi
-from agent.shared.store import WorkflowStore
+from agent.shared.production import (
+    ProductionApi,
+    UnconfirmedWriteError,
+    validate_manual_bot,
+)
+from agent.shared.store import ExitOperationKind, WorkflowStore
 
-# Mirrors the terminal's "Panic close" button, driven by a Telegram command.
-PANIC_COMMAND_PATTERN = re.compile(r"^/panic(?:@\w+)?(?:\s|$)", re.IGNORECASE)
-COMMAND_MAX_AGE_SECONDS = 5 * 60
+
+def select_bot(
+    api: ProductionApi, *, bot_id: UUID | None = None, symbol: str | None = None
+) -> BotModel:
+    if (bot_id is None) == (symbol is None):
+        raise ValueError("Provide exactly one bot UUID or symbol")
+    if bot_id is not None:
+        bot = api.get_bot(bot_id)
+    else:
+        candidates = [
+            bot
+            for bot in api.active_futures_bots()
+            if bot.pair == str(symbol).upper() and bot.name in {"agent", "terminal"}
+        ]
+        if not candidates:
+            raise ValueError("No active agent or terminal bot found for this symbol")
+        bot = max(candidates, key=lambda item: (item.created_at, str(item.id)))
+    validate_manual_bot(bot)
+    return bot
 
 
-class PanicCloseHandler:
-    def __init__(
-        self,
-        config: Config,
-        store: WorkflowStore,
-        api: ProductionApi,
-        entry_store: WorkflowStore | None = None,
-    ) -> None:
-        self.config = config
-        self.store = store
-        self.api = api
-        # Entry writes live in their own database and are keyed by symbol.
-        self.entry_store = entry_store
+async def claim_command(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    bot: BotModel,
+    command_id: int,
+    *,
+    operation_kind: ExitOperationKind = "panic_close",
+) -> str:
+    await reconcile_uncertain_exits(api, store, time())
+    await reconcile_uncertain_entries(api, entry_store, time())
+    if any(
+        row["bot_id"] == str(bot.id)
+        and row["status"] in {"configuring", "closing", "uncertain"}
+        for row in store.take_profit_targets()
+    ):
+        return "write-in-progress"
+    # The old table also preserves unfinished closes from the removed Telegram
+    # listener. Local commands use identity 0 and a caller-visible request ID.
+    if not store.claim_panic_command(
+        0, command_id, 0, bot.pair, operation_kind=operation_kind
+    ):
+        return "already-handled"
+    if entry_store.awaiting_response(bot.pair, time()) or not store.begin_panic_close(
+        0, command_id, bot.id
+    ):
+        store.finish_panic_command(0, command_id, status="finished")
+        return "write-in-progress"
+    return "claimed"
 
-    async def handle(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        message = update.message
-        user = update.effective_user
-        if message is None or user is None or message.chat.id != self.config.chat_id:
-            return
-        if message.forward_origin is not None:
-            return
-        parts = (message.text or "").split()
-        if not parts or PANIC_COMMAND_PATTERN.match(parts[0]) is None:
-            return
-        command, _, recipient = parts[0].partition("@")
-        if recipient and recipient.casefold() != context.bot.username.casefold():
-            return
-        if user.id != self.config.approver_id:
-            await message.reply_text("Only the configured approver can use /panic.")
-            return
-        if (
-            len(parts) != 2
-            or re.fullmatch(r"[A-Za-z0-9]+USDTM", parts[1], re.IGNORECASE) is None
-        ):
-            await message.reply_text("Usage: /panic FOLKSUSDTM")
-            return
-        age = time() - message.date.timestamp()
-        if age > COMMAND_MAX_AGE_SECONDS or age < -30:
-            await message.reply_text(
-                "This command is stale. Send a fresh /panic command."
-            )
-            return
-        symbol = parts[1].upper()
-        chat_id, message_id = message.chat.id, message.message_id
-        if not self.store.claim_panic_command(chat_id, message_id, user.id, symbol):
-            await message.reply_text(
-                "This command was already handled; it will not run again."
-            )
-            return
+
+async def apply_command(
+    store: WorkflowStore,
+    command_id: int,
+    operation: Callable[[], BotModel],
+    *,
+    close: bool,
+) -> BotModel:
+    task = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        result = await asyncio.shield(task)
+    except asyncio.CancelledError:
         try:
-            # Release locks whose outcome production already shows, so only a
-            # write that is still unknown can hold the close back.
-            await reconcile_uncertain_exits(self.api, self.store, time())
-            if self.entry_store is not None:
-                await reconcile_uncertain_entries(self.api, self.entry_store, time())
-            # An entry still being written may create this symbol's bot after a
-            # close finds none, so ask for a retry once that write settles.
-            if self.entry_store is not None and self.entry_store.awaiting_response(
-                symbol, time()
-            ):
-                self.store.finish_panic_command(chat_id, message_id, status="finished")
-                await message.reply_text(
-                    f"An entry for {symbol} is being opened. "
-                    "Send /panic again once it has finished."
-                )
-                return
-            bots = await to_thread(self.api.active_futures_bots)
-            candidates = [
-                bot
-                for bot in bots
-                if bot.pair == symbol
-                and bot.name in MANAGED_MANUAL_BOT_NAMES
-                and bot.status == Status.active
-                and bot.market_type == MarketType.FUTURES
-            ]
-            if not candidates:
-                self.store.finish_panic_command(chat_id, message_id, status="finished")
-                await message.reply_text(
-                    f"No active agent or terminal futures bot found for {symbol}."
-                )
-                return
-            bot = max(
-                candidates,
-                key=lambda candidate: (candidate.created_at, str(candidate.id)),
-            )
-            if not self.store.begin_panic_close(chat_id, message_id, bot.id):
-                self.store.finish_panic_command(chat_id, message_id, status="finished")
-                link = self.config.bot_dashboard_url(bot.id)
-                await message.reply_text(
-                    f'<a href="{escape(link, quote=True)}">{escape(symbol)} bot</a> '
-                    "has an in-flight or unconfirmed operation. Inspect it before "
-                    "sending another close.",
-                    parse_mode="HTML",
-                )
-                return
+            result = await asyncio.shield(task)
         except Exception as error:
-            self.store.finish_panic_command(
-                chat_id, message_id, status="failed", error=type(error).__name__
-            )
-            await message.reply_text("Could not select a bot. No panic close was sent.")
-            return
-        await to_thread(
-            self.api.log,
-            bot.id,
-            f"Telegram {command} {symbol} from user {user.id}, message {message_id}: panic close requested",
-        )
-        try:
-            await to_thread(self.api.panic_close, bot.id, symbol)
-        except Exception as error:
-            # The API may have accepted a write even when its response was lost.
-            self.store.finish_panic_command(
-                chat_id, message_id, status="uncertain", error=type(error).__name__
-            )
-            await to_thread(
-                self.api.log,
-                bot.id,
-                "Panic close failed or is unconfirmed; inspect the bot before retrying",
-            )
-            link = self.config.bot_dashboard_url(bot.id)
-            result = (
-                f'Panic close for <a href="{escape(link, quote=True)}">'
-                f"{escape(symbol)} bot</a> could not be confirmed. "
-                "Inspect the bot before retrying."
+            store.finish_panic_command(
+                0, command_id, status="uncertain", error=type(error).__name__
             )
         else:
-            self.store.finish_panic_command(chat_id, message_id, status="completed")
-            await to_thread(
-                self.api.log, bot.id, "Panic close confirmed; bot deactivated"
+            store.finish_panic_command(0, command_id, status="completed")
+        raise
+    except Exception as error:
+        # A close may have reached the backend even when the response was lost.
+        status = (
+            "uncertain"
+            if close or isinstance(error, UnconfirmedWriteError)
+            else "failed"
+        )
+        store.finish_panic_command(
+            0, command_id, status=status, error=type(error).__name__
+        )
+        raise
+    store.finish_panic_command(0, command_id, status="completed")
+    return result
+
+
+async def panic(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    config: Config,
+    *,
+    bot_id: UUID | None = None,
+    symbol: str | None = None,
+    request_id: int | None = None,
+) -> dict:
+    bot = await asyncio.to_thread(select_bot, api, bot_id=bot_id, symbol=symbol)
+    command_id = request_id if request_id is not None else uuid4().int % (2**63 - 1)
+    if not 0 < command_id < 2**63:
+        raise ValueError("Request ID must be a positive signed 64-bit integer")
+    status = await claim_command(api, store, entry_store, bot, command_id)
+    result = {
+        "bot_id": str(bot.id),
+        "symbol": bot.pair,
+        "request_id": command_id,
+        "dashboard_url": config.bot_dashboard_url(bot.id),
+    }
+    if status != "claimed":
+        return {**result, "status": status}
+    try:
+        await apply_command(
+            store, command_id, lambda: api.panic_close(bot.id, bot.pair), close=True
+        )
+    except Exception as error:
+        return {**result, "status": "uncertain", "error": type(error).__name__}
+    store.set_take_profit_status(bot.id, "completed")
+    api.log(bot.id, f"Local /panic confirmed; request {command_id}")
+    return {**result, "status": "closed"}
+
+
+async def take_profit(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    config: Config,
+    *,
+    bot_id: UUID | None = None,
+    symbol: str | None = None,
+    target_price: float | None = None,
+    percent: float | None = None,
+    break_even: bool = False,
+) -> dict:
+    if sum((target_price is not None, percent is not None, break_even)) != 1:
+        raise ValueError("Choose a target price, profit percentage, or break-even")
+    bot = await asyncio.to_thread(select_bot, api, bot_id=bot_id, symbol=symbol)
+    if break_even:
+        target_price = await asyncio.to_thread(api.break_even_price, bot)
+    elif percent is not None:
+        if not isfinite(percent) or not 0 <= percent <= 100:
+            raise ValueError("Profit percentage must be between 0 and 100")
+        direction = -1 if bot.position == Position.short else 1
+        # Decimal, not float: 100 * (1 + 10 / 100) is 110.00000000000001, which
+        # would make a quote exactly on the requested 10% wait for another tick.
+        target_price = float(
+            Decimal(str(bot.deal.opening_price))
+            * (1 + direction * Decimal(str(percent)) / 100)
+        )
+    assert target_price is not None
+    direction = -1 if bot.position == Position.short else 1
+    if (
+        not isfinite(target_price)
+        or target_price <= 0
+        or (target_price - bot.deal.opening_price) * direction < 0
+    ):
+        raise ValueError("Target must be a finite positive price at or beyond entry")
+    command_id = uuid4().int % (2**63 - 1)
+    status = await claim_command(
+        api, store, entry_store, bot, command_id, operation_kind="take_profit_config"
+    )
+    result = {
+        "bot_id": str(bot.id),
+        "symbol": bot.pair,
+        "request_id": command_id,
+        "target_price": target_price,
+        "dashboard_url": config.bot_dashboard_url(bot.id),
+    }
+    if status != "claimed":
+        return {**result, "status": status}
+    payload = {
+        "symbol": bot.pair,
+        "position": bot.position,
+        "opening_price": bot.deal.opening_price,
+        "opening_timestamp": bot.deal.opening_timestamp,
+        "target_price": target_price,
+    }
+    try:
+        store.save_take_profit_target(bot.id, payload)
+    except Exception:
+        store.finish_panic_command(
+            0, command_id, status="failed", error="target-save-failed"
+        )
+        raise
+    try:
+        await apply_command(
+            store,
+            command_id,
+            lambda: api.configure_fixed_take_profit(bot, target_price),
+            close=False,
+        )
+    except asyncio.CancelledError:
+        store.set_take_profit_status(bot.id, "uncertain", command_id)
+        raise
+    except Exception as error:
+        target_status = (
+            "uncertain" if isinstance(error, UnconfirmedWriteError) else "cancelled"
+        )
+        store.set_take_profit_status(bot.id, target_status, command_id)
+        return {**result, "status": target_status, "error": type(error).__name__}
+    store.set_take_profit_status(bot.id, "active", command_id)
+    api.log(
+        bot.id,
+        f"Local take-profit target {target_price:g} armed; trailing disabled; exit schedule checks every 15 minutes",
+    )
+    return {**result, "status": "target-armed", "check_interval_seconds": 900}
+
+
+async def process_take_profit_targets(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    config: Config,
+    *,
+    symbol: str | None = None,
+    bot_id: UUID | None = None,
+) -> list[dict]:
+    """Execute only persisted, explicitly armed local targets; never reissue uncertain closes."""
+    results = []
+    for row in store.take_profit_targets():
+        identifier = UUID(row["bot_id"])
+        target = row["payload"]
+        if (bot_id is not None and identifier != bot_id) or (
+            symbol and target["symbol"] != symbol.upper()
+        ):
+            continue
+        result = {
+            "bot_id": str(identifier),
+            "symbol": target["symbol"],
+            "target_price": target["target_price"],
+        }
+        try:
+            bot = await asyncio.to_thread(api.get_bot, identifier)
+            if (
+                bot.status in {Status.completed, Status.closed, Status.inactive}
+                and bot.deal.current_position_qty == 0
+            ):
+                store.set_take_profit_status(identifier, "completed")
+                results.append({**result, "status": "target-completed"})
+                continue
+            if row["status"] != "active":
+                results.append({**result, "status": "target-needs-inspection"})
+                continue
+            validate_manual_bot(bot)
+            if (
+                bot.pair != target["symbol"]
+                or bot.position != target["position"]
+                or bot.deal.opening_price != target["opening_price"]
+                or bot.deal.opening_timestamp != target["opening_timestamp"]
+            ):
+                store.set_take_profit_status(identifier, "uncertain")
+                raise ValueError("Target no longer matches the original position")
+            price = await asyncio.to_thread(api.current_price, bot.pair)
+            if not isfinite(price) or price <= 0:
+                raise ValueError("Current price is unavailable")
+            direction = -1 if bot.position == Position.short else 1
+            if (price - target["target_price"]) * direction < 0:
+                results.append(
+                    {**result, "status": "target-waiting", "current_price": price}
+                )
+                continue
+            command_id = uuid4().int % (2**63 - 1)
+            status = await claim_command(
+                api,
+                store,
+                entry_store,
+                bot,
+                command_id,
+                operation_kind="take_profit_close",
             )
-            link = self.config.bot_dashboard_url(bot.id)
-            result = (
-                f'Panic close confirmed: <a href="{escape(link, quote=True)}">'
-                f"{escape(symbol)} bot</a> is deactivated with no remaining position."
+            if status != "claimed":
+                results.append({**result, "status": status})
+                continue
+            # Reconciliation may have taken time. Confirm the price again only
+            # after owning the write lock, immediately before requesting a close.
+            try:
+                price = await asyncio.to_thread(api.current_price, bot.pair)
+                if not isfinite(price) or price <= 0:
+                    raise ValueError("Current price is unavailable")
+            except BaseException as error:
+                # Nothing was sent yet, so settle the claim as not sent. This
+                # includes cancellation (a stopped schedule or the run limit):
+                # an `applying` row would block every later close for this bot.
+                store.finish_panic_command(
+                    0,
+                    command_id,
+                    status="failed",
+                    error=(
+                        "price-recheck-failed"
+                        if isinstance(error, Exception)
+                        else "price-recheck-cancelled"
+                    ),
+                )
+                raise
+            if (price - target["target_price"]) * direction < 0:
+                store.finish_panic_command(
+                    0, command_id, status="finished", error="target-no-longer-reached"
+                )
+                results.append(
+                    {**result, "status": "target-waiting", "current_price": price}
+                )
+                continue
+            # The target was loaded before several awaited reads. Only an
+            # unchanged, still-active target may become a close; one cancelled
+            # or replaced meanwhile must not be overwritten and executed.
+            if not store.begin_take_profit_close(identifier, target, command_id):
+                store.finish_panic_command(
+                    0, command_id, status="finished", error="target-changed"
+                )
+                results.append({**result, "status": "target-changed"})
+                continue
+            try:
+                await apply_command(
+                    store,
+                    command_id,
+                    partial(api.panic_close, bot.id, bot.pair),
+                    close=True,
+                )
+            except BaseException:
+                store.set_take_profit_status(identifier, "uncertain", command_id)
+                raise
+            store.set_take_profit_status(identifier, "completed", command_id)
+            api.log(
+                bot.id,
+                f"Local take-profit target {target['target_price']:g} reached at observed price {price:g}; close confirmed",
             )
-        await message.reply_text(result, parse_mode="HTML")
+            results.append(
+                {
+                    **result,
+                    "status": "take-profit-closed",
+                    "current_price": price,
+                    "dashboard_url": config.bot_dashboard_url(bot.id),
+                }
+            )
+        except Exception as error:
+            results.append(
+                {**result, "status": "target-error", "error": type(error).__name__}
+            )
+    return results
