@@ -47,6 +47,7 @@ async def test_local_panic_pins_newest_bot_and_replayed_request_cannot_close_aga
         api, store, entry_store, config, symbol=bot.pair.lower(), request_id=123
     )
     assert result["status"] == "closed" and result["bot_id"] == str(bot.id)
+    assert store.recent_panic_commands()[0]["operation_kind"] == "panic_close"
     api.panic_close.assert_called_once_with(bot.id, bot.pair)
     assert (
         await panic(api, store, entry_store, config, symbol=bot.pair, request_id=123)
@@ -104,6 +105,7 @@ async def test_take_profit_checks_target_in_correct_direction_and_only_closes_on
         api, store, entry_store, config, bot_id=bot.id, target_price=target
     )
     assert result["status"] == "target-armed"
+    assert store.recent_panic_commands()[0]["operation_kind"] == "take_profit_config"
     api.configure_fixed_take_profit.assert_called_once_with(bot, target)
     assert WorkflowStore(store.path).take_profit_targets()[0]["status"] == "active"
     api.current_price.return_value = observed
@@ -113,6 +115,7 @@ async def test_take_profit_checks_target_in_correct_direction_and_only_closes_on
     )
     assert api.panic_close.call_count == int(reached)
     if reached:
+        assert store.recent_panic_commands()[0]["operation_kind"] == "take_profit_close"
         assert (
             await process_take_profit_targets(
                 api, WorkflowStore(store.path), entry_store, config
@@ -219,6 +222,88 @@ async def test_target_configuration_failure_never_arms_a_target(
     assert result["status"] == "uncertain"
     assert store.take_profit_targets()[0]["status"] == "uncertain"
     assert store.awaiting_response(bot.id, time())
+
+
+@pytest.mark.asyncio
+async def test_lost_take_profit_activation_stays_locked_after_grace_and_blocks_replacement(
+    config, bot, store, entry_store, monkeypatch
+):
+    from agent.exit.worker import reconcile_uncertain_exits
+    from agent.shared.production import UNCONFIRMED_WRITE_GRACE_SECONDS
+    from requests import Timeout
+
+    clock = [time()]
+    monkeypatch.setattr("agent.shared.store.time", lambda: clock[0])
+    monkeypatch.setattr("agent.exit.commands.time", lambda: clock[0])
+    saved = bot.model_copy(update={"trailing": False, "take_profit": 1})
+    api = ProductionApi.__new__(ProductionApi)
+    api.client = Mock()
+    api.client.get_bot.side_effect = [bot, bot, saved]
+    api.client.edit_bot.return_value = BotResponse(message="Saved")
+    api.client.activate_bot.side_effect = Timeout()
+    result = await take_profit(
+        api, store, entry_store, config, bot_id=bot.id, percent=1
+    )
+    assert result["status"] == "uncertain"
+    assert store.recent_panic_commands()[0]["operation_kind"] == "take_profit_config"
+    original = store.take_profit_targets()[0]
+    api.client.edit_bot.assert_called_once()
+    api.client.activate_bot.assert_called_once()
+
+    # The bot looks active with the edited settings, but that does not prove
+    # activation reached the exchange. Neither time nor a restart proves it.
+    api.client.get_bot.side_effect = None
+    api.client.get_bot.return_value = saved
+    clock[0] += UNCONFIRMED_WRITE_GRACE_SECONDS * 2
+    reopened = WorkflowStore(store.path)
+    await reconcile_uncertain_exits(api, reopened, clock[0])
+    assert reopened.awaiting_response(bot.id, clock[0])
+    assert reopened.recent_panic_commands()[0]["status"] == "uncertain"
+    api.client.get_bot.assert_called_with(str(bot.id))
+
+    again = await take_profit(
+        api, reopened, entry_store, config, bot_id=bot.id, percent=2
+    )
+    assert again["status"] == "write-in-progress"
+    assert reopened.take_profit_targets()[0] == original
+    api.client.edit_bot.assert_called_once()
+    api.client.activate_bot.assert_called_once()
+    refused_close = await panic(api, reopened, entry_store, config, bot_id=bot.id)
+    assert refused_close["status"] == "write-in-progress"
+    api.client.deactivate_bot.assert_not_called()
+
+    # Explicit operator release is the only way to authorize replacement when
+    # the two-stage configuration outcome cannot be independently confirmed.
+    assert reopened.release_uncertain(str(bot.id)) == 2
+    api.client.activate_bot.side_effect = None
+    api.client.activate_bot.return_value = BotResponse(message="Updated")
+    new_saved = saved.model_copy(update={"take_profit": 2})
+    api.client.get_bot.side_effect = [saved, saved, new_saved, new_saved]
+    final = await take_profit(
+        api, reopened, entry_store, config, bot_id=bot.id, percent=2
+    )
+    assert final["status"] == "target-armed"
+    assert reopened.take_profit_targets()[0]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_uncertain_legacy_target_with_already_failed_command_cannot_be_overwritten(
+    config, bot, api, store, entry_store
+):
+    payload = {"symbol": bot.pair, "target_price": bot.deal.opening_price * 1.01}
+    store.save_take_profit_target(bot.id, payload)
+    store.set_take_profit_status(bot.id, "uncertain", 999)
+    assert not store.awaiting_response(bot.id, time())
+    # Old reconciliation may already have removed the command's lock. The
+    # unresolved target itself must still require inspection and release.
+    result = await take_profit(
+        api, store, entry_store, config, bot_id=bot.id, percent=2
+    )
+    assert result["status"] == "write-in-progress"
+    with pytest.raises(ValueError, match="explicitly released"):
+        store.save_take_profit_target(bot.id, {**payload, "target_price": 200})
+    assert store.take_profit_targets()[0]["payload"] == payload
+    api.configure_fixed_take_profit.assert_not_called()
 
 
 @pytest.mark.asyncio

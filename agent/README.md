@@ -66,7 +66,12 @@ There is no Telegram command listener. Outbound result messages remain enabled
 by the account preference. `track-status --bot-id UUID` observes lifecycle changes
 on the same 15-minute exit schedule, including pending bots. `status` lists
 operations and targets. Inspect production before using `release --bot-id UUID`
-for an unconfirmed or stranded write; never automatically repeat a close.
+for an unconfirmed or stranded write; never automatically repeat a close. Unconfirmed
+take-profit configuration has its own persisted operation kind and cannot be
+released by the close reconciler's grace period. Inspect the saved settings and
+exchange protection, then explicitly release before replacing that target.
+The SQLite schema migrates existing records to version 2; ambiguous old local
+operations stay locked rather than being assumed to be closes.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot

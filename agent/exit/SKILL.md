@@ -79,8 +79,13 @@ computer must remain awake and online. No additional listener or schedule is use
 
 A local target owns that bot's exits: routine model assessments skip it, including
 previously prepared decisions. A changed position identity, unconfirmed save or
-close pauses the target for inspection instead of repeating the write. Completed
-and cancelled targets are inactive. Nothing here changes the normal entry or
+close pauses the target for inspection instead of repeating the write. Persisted
+operation kinds distinguish configuration from panic and target-triggered closes.
+An unconfirmed edit/activation is never reconciled as a failed close merely
+because the bot remains active: settings alone do not prove that exchange
+activation succeeded. Its lock remains until the operator inspects both stages
+and explicitly releases it. Unknown legacy local operations are treated the same
+way. Completed and cancelled targets are inactive. Nothing here changes the normal entry or
 exit prompts.
 
 To stop monitoring, use

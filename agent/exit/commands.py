@@ -17,7 +17,7 @@ from agent.shared.production import (
     UnconfirmedWriteError,
     validate_manual_bot,
 )
-from agent.shared.store import WorkflowStore
+from agent.shared.store import ExitOperationKind, WorkflowStore
 
 
 def select_bot(
@@ -46,12 +46,22 @@ async def claim_command(
     entry_store: WorkflowStore,
     bot: BotModel,
     command_id: int,
+    *,
+    operation_kind: ExitOperationKind = "panic_close",
 ) -> str:
     await reconcile_uncertain_exits(api, store, time())
     await reconcile_uncertain_entries(api, entry_store, time())
+    if any(
+        row["bot_id"] == str(bot.id)
+        and row["status"] in {"configuring", "closing", "uncertain"}
+        for row in store.take_profit_targets()
+    ):
+        return "write-in-progress"
     # The old table also preserves unfinished closes from the removed Telegram
     # listener. Local commands use identity 0 and a caller-visible request ID.
-    if not store.claim_panic_command(0, command_id, 0, bot.pair):
+    if not store.claim_panic_command(
+        0, command_id, 0, bot.pair, operation_kind=operation_kind
+    ):
         return "already-handled"
     if entry_store.awaiting_response(bot.pair, time()) or not store.begin_panic_close(
         0, command_id, bot.id
@@ -161,7 +171,9 @@ async def take_profit(
     ):
         raise ValueError("Target must be a finite positive price at or beyond entry")
     command_id = uuid4().int % (2**63 - 1)
-    status = await claim_command(api, store, entry_store, bot, command_id)
+    status = await claim_command(
+        api, store, entry_store, bot, command_id, operation_kind="take_profit_config"
+    )
     result = {
         "bot_id": str(bot.id),
         "symbol": bot.pair,
@@ -263,7 +275,14 @@ async def process_take_profit_targets(
                 )
                 continue
             command_id = uuid4().int % (2**63 - 1)
-            status = await claim_command(api, store, entry_store, bot, command_id)
+            status = await claim_command(
+                api,
+                store,
+                entry_store,
+                bot,
+                command_id,
+                operation_kind="take_profit_close",
+            )
             if status != "claimed":
                 results.append({**result, "status": status})
                 continue
