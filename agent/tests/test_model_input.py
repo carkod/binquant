@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from time import time
 
 import pytest
@@ -85,6 +86,64 @@ def test_non_finite_numbers_are_still_rejected():
     original["evidence"]["price"] = float("nan")
     with pytest.raises(ValueError):
         model_json(original)
+
+
+def test_record_tables_preserve_all_records_and_candle_prices():
+    records = [
+        {
+            "observed_at": 1764900000 + index,
+            "direction": "up",
+            "rank": index,
+            "price": 0.123456789,
+        }
+        for index in range(12)
+    ]
+    original = prepared()
+    original["evidence"]["leadership"] = {"appearances": records}
+    before = deepcopy(original)
+    packed = json.loads(model_json(original))["evidence"]
+    table = packed["leadership"]["appearances"]
+    restored = [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
+    assert restored == records
+    assert packed["candles"] == original["evidence"]["candles"]
+    assert original == before
+    assert len(json.dumps(table)) < len(json.dumps(records))
+
+
+def test_heterogeneous_records_are_preserved_without_missing_fields():
+    records = [{"a": 1}, {"a": 2, "coverage": 0.5}, {"a": 3}]
+    packed = json.loads(model_json({"evidence": {"recent": records}}))
+    assert packed["evidence"]["recent"] == records
+
+
+def test_duplicate_position_fields_removed_but_unknown_and_conflicting_fields_survive():
+    original = {
+        "evidence": {
+            "exchange_position": {
+                "current_qty": 30,
+                "mark_price": 100.0,
+                "realised_pnl": -0.5,
+                "common_response": {
+                    "code": "200000",
+                    "data": {
+                        "currentQty": 30,
+                        "markPrice": 101.0,
+                        "realisedPnl": -0.5,
+                        "aggRate": 0.03,
+                    },
+                },
+            }
+        }
+    }
+    before = deepcopy(original)
+    position = model_view(original)["evidence"]["exchange_position"]
+    assert position["current_qty"] == 30
+    assert position["realised_pnl"] == -0.5
+    assert position["common_response"] == {
+        "code": "200000",
+        "data": {"markPrice": 101.0, "aggRate": 0.03},
+    }
+    assert original == before
 
 
 @pytest.mark.asyncio
