@@ -1,6 +1,7 @@
 """Configuration for the local entry and exit agent workflows."""
 
 import logging
+from logging.handlers import TimedRotatingFileHandler
 from dataclasses import dataclass, field
 from os import environ
 from pathlib import Path
@@ -15,6 +16,10 @@ DATABASE_PATH = AGENT_DIR / "state.sqlite3"
 RUNTIME_DIR = AGENT_DIR / "runtime"
 ENTRY_DATABASE_PATH = AGENT_DIR / "entry.sqlite3"
 ENTRY_RUNTIME_DIR = RUNTIME_DIR / "entry"
+LOG_DIR = RUNTIME_DIR / "logs"
+# Rotate every Monday at 00:00 UTC and keep eight weeks.
+LOG_ROTATION = "W0"
+LOG_BACKUPS = 8
 APPROVAL_TIMEOUT_SECONDS = 15 * 60
 
 
@@ -153,8 +158,36 @@ class Config:
         return f"{self.terminal_url}/bots/futures/edit/{bot_id}"
 
 
-def configure_logging() -> None:
+def configure_logging(workflow: str | None = None) -> None:
+    """Log to the console and, for a workflow, to its own weekly-rotated file.
+
+    One file per workflow: entry and exit run as separate processes, and a file
+    rotated by two processes could lose lines. Safe to call more than once.
+
+    Call this after all imports: importing pybinbot resets the root logging
+    configuration, which would drop a file handler added earlier.
+    """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     # Telegram HTTP URLs contain the bot token; keep them out of info logs.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    if workflow is None:
+        return
+    path = LOG_DIR / f"{workflow}.log"
+    root = logging.getLogger()
+    if any(getattr(h, "baseFilename", None) == str(path) for h in root.handlers):
+        return
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    handler = TimedRotatingFileHandler(
+        path,
+        when=LOG_ROTATION,
+        utc=True,
+        backupCount=LOG_BACKUPS,
+        encoding="utf-8",
+        delay=True,
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    )
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)

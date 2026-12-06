@@ -3,22 +3,35 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 import plistlib
 import re
 import signal
 import subprocess
 import sys
+import threading
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from shutil import which
 from time import time
+from typing import Any, NoReturn
 from uuid import UUID
 
-from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config
+from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config, configure_logging
 from agent.shared.decision_runner import Workflow, assess_once
+from agent.shared.production import REQUEST_STATS
+
+logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 15 * 60
+# A run must finish well inside one interval. The in-process limit stops the
+# assessment; the watchdog ends the process if even that cannot run; systemd's
+# own timeout is the last resort for a process that ignores both.
+MAX_ASSESSMENT_SECONDS = 10 * 60
+WATCHDOG_GRACE_SECONDS = 60
+SYSTEMD_TIMEOUT_SECONDS = MAX_ASSESSMENT_SECONDS + 2 * WATCHDOG_GRACE_SECONDS
+WATCHDOG_EXIT_CODE = 70
 SCHEDULE_DIR = RUNTIME_DIR / "schedules"
 SYSTEMD_UNIT_DIR = Path.home() / ".config/systemd/user"
 
@@ -168,6 +181,9 @@ def _start_linux_schedule(workflow: Workflow, arguments: list[str]) -> dict:
             "",
             "[Service]",
             "Type=oneshot",
+            # oneshot services have no start timeout by default: a hung run
+            # would block every later timer activation.
+            f"TimeoutStartSec={SYSTEMD_TIMEOUT_SECONDS}",
             f"WorkingDirectory={REPOSITORY_DIR}",
             f"Environment={_unit_quote(f'HOME={Path.home()}')}",
             f"Environment={_unit_quote(f'PATH={os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")}')}",
@@ -321,30 +337,89 @@ def stop_schedule(workflow: Workflow) -> dict:
     return schedule_status(workflow)
 
 
-async def run_tick(args: argparse.Namespace) -> None:
+def exit_now(code: int = 0) -> NoReturn:
+    """End the process at once, without waiting for worker threads.
+
+    A request thread that never returns would otherwise keep the interpreter
+    alive at shutdown, and the scheduler would see the run as still going.
+    Logs are flushed first, because `os._exit` skips every normal shutdown step.
+    """
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
+def _watchdog_expired() -> NoReturn:
+    logger.error("assessment watchdog expired; ending the process")
+    print(json.dumps({"error": "AssessmentWatchdog"}), flush=True)
+    exit_now(WATCHDOG_EXIT_CODE)
+
+
+def start_watchdog(seconds: float) -> threading.Timer:
+    """End the process after `seconds` even if the event loop cannot respond."""
+    timer = threading.Timer(seconds, _watchdog_expired)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+async def run_tick(args: argparse.Namespace) -> dict:
     task = asyncio.current_task()
     assert task is not None
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     started = time()
+    REQUEST_STATS.reset()
+    logger.info("%s assessment started", args.workflow)
+    limit = asyncio.timeout(MAX_ASSESSMENT_SECONDS)
+    result: dict[str, Any]
     try:
-        results = await assess_once(
-            args.workflow, symbol=args.symbol, bot_id=args.bot_id, notify=args.notify
-        )
+        async with limit:
+            results = await assess_once(
+                args.workflow,
+                symbol=args.symbol,
+                bot_id=args.bot_id,
+                notify=args.notify,
+            )
         result = {"started_at": started, "finished_at": time(), "results": results}
+    except TimeoutError:
+        # An inner read can time out on its own; only the run limit is ours.
+        result = {
+            "started_at": started,
+            "finished_at": time(),
+            "error": "AssessmentTimeout" if limit.expired() else "TimeoutError",
+        }
     except Exception as error:
         result = {
             "started_at": started,
             "finished_at": time(),
             "error": type(error).__name__,
         }
+    result["request_stats"] = REQUEST_STATS.snapshot()
+    if "error" in result:
+        logger.error(
+            "%s assessment failed after %.1fs (%s); requests %s",
+            args.workflow,
+            result["finished_at"] - started,
+            result["error"],
+            result["request_stats"],
+        )
+    else:
+        logger.info(
+            "%s assessment finished in %.1fs; requests %s",
+            args.workflow,
+            result["finished_at"] - started,
+            result["request_stats"],
+        )
     output = SCHEDULE_DIR / f"{args.workflow}-result.json"
     temporary = output.with_suffix(".tmp")
     temporary.write_text(json.dumps(result, allow_nan=False, indent=2))
     temporary.replace(output)
     print(json.dumps(result), flush=True)
+    return result
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow", choices=("entry", "exit"))
     parser.add_argument("--symbol", type=str.upper)
@@ -352,17 +427,24 @@ def main() -> None:
     parser.add_argument("--notify", action="store_true")
     args = parser.parse_args()
     SCHEDULE_DIR.mkdir(parents=True, exist_ok=True)
+    configure_logging(args.workflow)
     with (SCHEDULE_DIR / f"{args.workflow}.lock").open("w") as lock:
         try:
             flock(lock, LOCK_EX | LOCK_NB)
         except BlockingIOError:
             print("Assessment already running; skipped", flush=True)
-            return
+            return 0
+        watchdog = start_watchdog(MAX_ASSESSMENT_SECONDS + WATCHDOG_GRACE_SECONDS)
         try:
-            asyncio.run(run_tick(args))
+            result = asyncio.run(run_tick(args))
         except asyncio.CancelledError:
+            logger.warning("%s assessment stopped by a signal", args.workflow)
             print("Assessment stopped", flush=True)
+            return 0
+        finally:
+            watchdog.cancel()
+        return 1 if result.get("error") == "AssessmentTimeout" else 0
 
 
 if __name__ == "__main__":
-    main()
+    exit_now(main())

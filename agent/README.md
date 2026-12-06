@@ -84,7 +84,20 @@ online. Linux timers can continue after logout when user lingering is enabled,
 and catch up one missed run after the host resumes. They cannot assess while
 the host is asleep. Both schedulers use the existing prompt, schema, production
 client and decision validation. Overlapping runs are skipped; expired evidence
-and failures wait for the next fresh assessment. Telegram signal delivery follows
+and failures wait for the next fresh assessment. A run is bounded: every
+production request times out (5 s to connect, 30 s to read), and a read that loses
+its connection is retried twice with a short backoff (writes and read timeouts
+are never retried). An assessment stops after 10 minutes and is recorded as
+`AssessmentTimeout`, the process then exits without waiting for worker threads,
+and a watchdog ends it after 11 minutes if even that fails. The systemd unit also
+sets `TimeoutStartSec`; an installed unit keeps its old text until the schedule
+is restarted with `unwatch` then `watch`.
+
+Each workflow also writes `agent/runtime/logs/entry.log` or `exit.log`: run
+start and finish with request counts, and every retried, failed, cancelled or
+slow (5 s or more) read, by method and endpoint path only (never a query
+string, host or token). The file rotates every Monday at 00:00 UTC and keeps
+eight weeks. Each run's result JSON includes `request_stats`. Telegram signal delivery follows
 Binbot's `autotrade_settings.telegram_signals`: only explicit `false` disables
 delivery; other values enable it. Local results include the decisions and reasons.
 
