@@ -113,7 +113,9 @@ async def run_command(config: Config, args: argparse.Namespace) -> None:
     else:
         status = schedule_status("exit")
         if not status["scheduled"]:
-            start_schedule("exit")
+            # Keep the requested scope: an unfiltered schedule would also run
+            # model-driven exit updates for every other managed bot.
+            start_schedule("exit", symbol=args.symbol, bot_id=args.bot_id)
         else:
             arguments = status.get("arguments", [])
             for flag, requested in (

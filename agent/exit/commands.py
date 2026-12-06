@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from decimal import Decimal
 from functools import partial
 from math import isfinite
 from time import time
@@ -161,7 +162,12 @@ async def take_profit(
         if not isfinite(percent) or not 0 <= percent <= 100:
             raise ValueError("Profit percentage must be between 0 and 100")
         direction = -1 if bot.position == Position.short else 1
-        target_price = bot.deal.opening_price * (1 + direction * percent / 100)
+        # Decimal, not float: 100 * (1 + 10 / 100) is 110.00000000000001, which
+        # would make a quote exactly on the requested 10% wait for another tick.
+        target_price = float(
+            Decimal(str(bot.deal.opening_price))
+            * (1 + direction * Decimal(str(percent)) / 100)
+        )
     assert target_price is not None
     direction = -1 if bot.position == Position.short else 1
     if (
@@ -292,9 +298,19 @@ async def process_take_profit_targets(
                 price = await asyncio.to_thread(api.current_price, bot.pair)
                 if not isfinite(price) or price <= 0:
                     raise ValueError("Current price is unavailable")
-            except Exception:
+            except BaseException as error:
+                # Nothing was sent yet, so settle the claim as not sent. This
+                # includes cancellation (a stopped schedule or the run limit):
+                # an `applying` row would block every later close for this bot.
                 store.finish_panic_command(
-                    0, command_id, status="failed", error="price-recheck-failed"
+                    0,
+                    command_id,
+                    status="failed",
+                    error=(
+                        "price-recheck-failed"
+                        if isinstance(error, Exception)
+                        else "price-recheck-cancelled"
+                    ),
                 )
                 raise
             if (price - target["target_price"]) * direction < 0:
@@ -305,7 +321,15 @@ async def process_take_profit_targets(
                     {**result, "status": "target-waiting", "current_price": price}
                 )
                 continue
-            store.set_take_profit_status(identifier, "closing", command_id)
+            # The target was loaded before several awaited reads. Only an
+            # unchanged, still-active target may become a close; one cancelled
+            # or replaced meanwhile must not be overwritten and executed.
+            if not store.begin_take_profit_close(identifier, target, command_id):
+                store.finish_panic_command(
+                    0, command_id, status="finished", error="target-changed"
+                )
+                results.append({**result, "status": "target-changed"})
+                continue
             try:
                 await apply_command(
                     store,

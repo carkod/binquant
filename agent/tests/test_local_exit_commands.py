@@ -1,7 +1,9 @@
+import argparse
 import asyncio
+import threading
 from time import sleep, time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -364,3 +366,256 @@ def test_removed_listener_commands_are_rejected(monkeypatch, command):
     with pytest.raises(SystemExit) as result:
         main.main()
     assert result.value.code == 2
+
+
+async def armed(config, bot, api, store, entry_store, target=110):
+    bot.position = Position.long
+    bot.deal.opening_price = 100
+    result = await take_profit(
+        api, store, entry_store, config, bot_id=bot.id, target_price=target
+    )
+    assert result["status"] == "target-armed"
+    return store.take_profit_targets()[0]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_a_target_cancelled_during_the_check_is_not_closed(
+    config, bot, api, store, entry_store
+):
+    """Cancelling while the runner waits on a read must stop the close."""
+    await armed(config, bot, api, store, entry_store)
+
+    def cancelled_while_reading(_symbol):
+        store.set_take_profit_status(bot.id, "cancelled")
+        return 111
+
+    api.current_price.side_effect = cancelled_while_reading
+
+    outcomes = await process_take_profit_targets(api, store, entry_store, config)
+
+    assert outcomes[0]["status"] == "target-changed"
+    api.panic_close.assert_not_called()
+    # The cancellation stands; it was not overwritten with `closing`.
+    assert store.take_profit_targets() == []
+    # And the claimed close was released, so nothing is left blocking the bot.
+    assert not store.awaiting_response(bot.id, time())
+    assert store.recent_panic_commands()[0]["status"] == "finished"
+
+
+@pytest.mark.asyncio
+async def test_a_target_replaced_during_the_check_does_not_close_on_the_old_price(
+    config, bot, api, store, entry_store
+):
+    payload = await armed(config, bot, api, store, entry_store, target=110)
+
+    def replaced_while_reading(_symbol):
+        # The operator moves the target up to 130 while the check is running.
+        store.save_take_profit_target(bot.id, {**payload, "target_price": 130})
+        store.set_take_profit_status(bot.id, "active")
+        return 111
+
+    api.current_price.side_effect = replaced_while_reading
+
+    outcomes = await process_take_profit_targets(api, store, entry_store, config)
+
+    assert outcomes[0]["status"] == "target-changed"
+    api.panic_close.assert_not_called()
+    current = store.take_profit_targets()[0]
+    assert current["status"] == "active"
+    assert current["payload"]["target_price"] == 130
+    assert not store.awaiting_response(bot.id, time())
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_target_still_closes_when_reached(
+    config, bot, api, store, entry_store
+):
+    await armed(config, bot, api, store, entry_store)
+    api.current_price.return_value = 111
+
+    outcomes = await process_take_profit_targets(api, store, entry_store, config)
+
+    assert outcomes[0]["status"] == "take-profit-closed"
+    api.panic_close.assert_called_once()
+
+
+@pytest.mark.parametrize("status", ["cancelled", "configuring", "uncertain", "closing"])
+def test_only_an_active_unchanged_target_can_begin_a_close(store, status):
+    bot_id = uuid4()
+    payload = {"symbol": "SOLUSDTM", "position": "long", "target_price": 110.0}
+    store.save_take_profit_target(bot_id, payload)
+    store.set_take_profit_status(bot_id, status)
+
+    assert store.begin_take_profit_close(bot_id, payload, 1) is False
+    assert store.take_profit_targets() == (
+        []
+        if status == "cancelled"
+        else [
+            {
+                "bot_id": str(bot_id),
+                "payload": payload,
+                "status": status,
+                "command_id": None,
+            }
+        ]
+    )
+
+
+def test_a_close_begins_exactly_once_and_only_for_the_same_payload(store):
+    bot_id = uuid4()
+    payload = {"symbol": "SOLUSDTM", "position": "long", "target_price": 110.0}
+    store.save_take_profit_target(bot_id, payload)
+    store.set_take_profit_status(bot_id, "active")
+
+    assert not store.begin_take_profit_close(
+        bot_id, {**payload, "target_price": 111}, 5
+    )
+    assert store.begin_take_profit_close(bot_id, payload, 5)
+    assert not store.begin_take_profit_close(bot_id, payload, 6)
+    row = store.take_profit_targets()[0]
+    assert row["status"] == "closing" and row["command_id"] == 5
+
+
+@pytest.fixture
+def scheduling(monkeypatch, api, store, entry_store):
+    """run_command with the schedule not running, recording how it is started."""
+    started = Mock()
+    monkeypatch.setattr(main, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(
+        main,
+        "WorkflowStore",
+        lambda path=None: entry_store if path == main.ENTRY_DATABASE_PATH else store,
+    )
+    monkeypatch.setattr(main, "schedule_status", lambda _: {"scheduled": False})
+    monkeypatch.setattr(main, "start_schedule", started)
+    api.telegram_delivery_enabled.return_value = False
+    return started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["bot_id", "symbol"])
+async def test_take_profit_starts_the_schedule_for_the_requested_scope_only(
+    config, bot, monkeypatch, scheduling, by
+):
+    monkeypatch.setattr(
+        main,
+        "take_profit",
+        AsyncMock(
+            return_value={
+                "status": "target-waiting",
+                "symbol": bot.pair,
+                "dashboard_url": "https://example.test/bot",
+            }
+        ),
+    )
+    args = argparse.Namespace(
+        command="take-profit",
+        cancel=False,
+        bot_id=bot.id if by == "bot_id" else None,
+        symbol=bot.pair if by == "symbol" else None,
+        price=None,
+        percent=5.0,
+        break_even=False,
+    )
+
+    await main.run_command(config, args)
+
+    scheduling.assert_called_once_with(
+        "exit",
+        symbol=args.symbol,
+        bot_id=args.bot_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_check_cancelled_during_the_price_recheck_releases_its_claim(
+    config, bot, api, store, entry_store
+):
+    """A stopped schedule or the run limit must not leave the close `applying`."""
+    await armed(config, bot, api, store, entry_store)
+    reads = []
+    rechecking = threading.Event()
+
+    def price(_symbol):
+        reads.append(1)
+        if len(reads) == 1:
+            return 111
+        rechecking.set()
+        sleep(0.5)  # the second read, which the cancellation interrupts
+        return 111
+
+    api.current_price.side_effect = price
+    task = asyncio.create_task(
+        process_take_profit_targets(api, store, entry_store, config)
+    )
+    while not rechecking.is_set():
+        await asyncio.sleep(0.01)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    api.panic_close.assert_not_called()
+    command = store.recent_panic_commands()[0]
+    assert command["status"] == "failed"
+    assert command["error"] == "price-recheck-cancelled"
+    assert not store.awaiting_response(bot.id, time())
+    # The target is still armed, and the next check can close normally.
+    api.current_price.side_effect = None
+    api.current_price.return_value = 111
+    outcomes = await process_take_profit_targets(api, store, entry_store, config)
+    assert outcomes[0]["status"] == "take-profit-closed"
+    api.panic_close.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["symbol", "bot_id"])
+async def test_armed_targets_are_checked_whatever_the_schedule_scope(
+    config, bot, api, store, entry_store, monkeypatch, scope
+):
+    """A schedule filtered to other bots must not strand an armed target."""
+    await armed(config, bot, api, store, entry_store)
+    api.current_price.return_value = 111
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(
+        decision_runner,
+        "WorkflowStore",
+        lambda path: (
+            entry_store if path == decision_runner.ENTRY_DATABASE_PATH else store
+        ),
+    )
+    other = {"symbol": "OTHERUSDTM"} if scope == "symbol" else {"bot_id": uuid4()}
+
+    results = await decision_runner.assess_once("exit", **other)
+
+    assert any(row["status"] == "take-profit-closed" for row in results)
+    api.panic_close.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "position,opening,percent,expected",
+    [
+        (Position.long, 100, 10, 110.0),
+        (Position.short, 100, 10, 90.0),
+        # 0.14 * 1.05 is 0.14700000000000002 as a float.
+        (Position.long, 0.14, 5, 0.147),
+        (Position.short, 0.14, 5, 0.133),
+    ],
+)
+async def test_a_percentage_target_is_exact_and_reached_by_a_quote_on_it(
+    config, bot, api, store, entry_store, position, opening, percent, expected
+):
+    bot.position = position
+    bot.deal.opening_price = opening
+
+    result = await take_profit(
+        api, store, entry_store, config, bot_id=bot.id, percent=percent
+    )
+
+    assert result["target_price"] == expected
+    api.current_price.return_value = expected  # a quote exactly on the target
+    outcomes = await process_take_profit_targets(api, store, entry_store, config)
+    assert outcomes[0]["status"] == "take-profit-closed"

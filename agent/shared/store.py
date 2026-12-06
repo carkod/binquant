@@ -351,6 +351,28 @@ class WorkflowStore:
                 is not None
             )
 
+    def begin_take_profit_close(
+        self, bot_id: UUID, payload: dict, command_id: int
+    ) -> bool:
+        """Move a target to `closing` only if it is still active and unchanged.
+
+        One statement checks the status and the exact payload (target price and
+        position), so a target cancelled or replaced since it was loaded cannot
+        be turned into a close. Returns whether this caller now owns the close.
+        """
+        with closing(connect(self.path)) as db, db:
+            claimed = db.execute(
+                "UPDATE take_profit_targets SET status = 'closing', command_id = ?, "
+                "updated_at = ? WHERE bot_id = ? AND status = 'active' AND payload = ?",
+                (
+                    command_id,
+                    time(),
+                    str(bot_id),
+                    json.dumps(payload, allow_nan=False),
+                ),
+            )
+        return claimed.rowcount == 1
+
     def set_take_profit_status(
         self, bot_id: UUID, status: str, command_id: int | None = None
     ) -> None:

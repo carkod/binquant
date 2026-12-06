@@ -72,7 +72,11 @@ to the native contract tick. It cannot predict future funding or slippage.
 An immediate check follows configuration. The existing exit schedule checks again
 every 15 minutes and deactivates the pinned bot when the observed public price is
 at or above the target for a long, or at or below for a short. It starts the exit
-schedule if needed and refuses a conflicting schedule scope. This is a local
+schedule if needed, limited to the requested `--bot-id` or `--symbol` (never
+account-wide), and refuses a conflicting schedule scope. The schedule's scope limits only model assessments: every armed target is
+checked on every run. A target cancelled or
+replaced while a check is running is not closed: the check reports
+`target-changed` and leaves the newer state untouched. This is a local
 price check followed by a close, not a resting exchange limit order: a brief touch
 between checks may be missed and the execution price is not guaranteed. The
 computer must remain awake and online. No additional listener or schedule is used.

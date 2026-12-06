@@ -164,13 +164,11 @@ async def assess_once(
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)
     target_results = []
     if workflow == "exit":
+        # The scope filters model assessments only. An armed target is an
+        # explicit commitment: checking just the in-scope ones would leave the
+        # others active on screen and never executed after a filtered restart.
         target_results = await process_take_profit_targets(
-            api,
-            store,
-            WorkflowStore(ENTRY_DATABASE_PATH),
-            config,
-            symbol=symbol,
-            bot_id=bot_id,
+            api, store, WorkflowStore(ENTRY_DATABASE_PATH), config
         )
     # Explicit local targets execute even when Telegram delivery is disabled or
     # its settings endpoint is unavailable. Model-driven writes still require
