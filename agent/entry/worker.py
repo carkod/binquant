@@ -30,6 +30,7 @@ from agent.entry.rules import (
     entry_structure,
     flow_liquidity_quality,
     market_trend_score_adjustment,
+    price_action_quality,
     price_crossing_quality,
     ranked_candidates,
     trend_quality,
@@ -464,6 +465,12 @@ async def prepare_entries(
                     evidence["trend_quality"] = quality
                     soft_gates.extend(quality["soft_penalties"])
                     score -= 10 * len(quality["soft_penalties"])
+                    price_action = price_action_quality(
+                        evidence, candidate["position"], time()
+                    )
+                    evidence["price_action_quality"] = price_action
+                    soft_gates.extend(price_action["soft_penalties"])
+                    score -= price_action["penalty_points"]
                     flow_quality = flow_liquidity_quality(
                         evidence, candidate["position"]
                     )
