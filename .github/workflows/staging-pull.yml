@@ -1,4 +1,4 @@
-name: Pull master on Staging (home server)
+name: Agent deployment
 on:
   push:
     branches:
@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   staging-pull:
-    name: Pull master on staging
+    name: Agent deployment
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -38,4 +38,4 @@ jobs:
           ssh -i ~/.ssh/home_server_key \
             -p 2222 \
             "carkod@100.64.83.67" \
-            'set -e; cd /home/carkod/binquant && git fetch origin master && git checkout master && git pull --ff-only origin master && git log -1 --oneline'
+            'set -e; cd /var/www/binquant && git fetch origin master && git checkout master && git pull --ff-only origin master && git log -1 --oneline'

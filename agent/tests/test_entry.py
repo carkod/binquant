@@ -58,6 +58,7 @@ def mock_entry_parameters(api):
             pair=symbol,
             market_type="FUTURES",
             position=position,
+            entry_price=entry,
             fiat="USDT",
             quote_asset="USDT",
             fiat_order_size=10,
