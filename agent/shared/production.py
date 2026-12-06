@@ -392,7 +392,7 @@ class ProductionApi:
             )
 
     def panic_close(self, bot_id: UUID, symbol: str) -> BotModel:
-        """Deactivate this exact managed bot once after a human Telegram command."""
+        """Deactivate this exact managed bot after an authorized local exit command."""
         bot = self.get_bot(bot_id)
         if (
             bot.pair != symbol
@@ -414,6 +414,106 @@ class ProductionApi:
         ):
             raise ProductionApiError("Panic close could not be confirmed")
         return closed
+
+    def current_price(self, symbol: str) -> float:
+        """Public last-trade price through pybinbot's native KuCoin client."""
+        with production_errors("current price read"):
+            price = self.kucoin_futures.get_ticker_price(symbol)
+        if not isfinite(price) or price <= 0:
+            raise ProductionApiError("Invalid current price")
+        return price
+
+    def break_even_price(self, bot: BotModel) -> float:
+        """Estimate a tick-aligned exit including incurred costs and a taker close."""
+        with production_errors("break-even inputs"):
+            position = self.client.get_futures_position(bot.pair)
+            contract = self.kucoin_futures.get_symbol_info(bot.pair)
+        if (
+            position.current_qty is None
+            or position.current_qty == 0
+            or (position.current_qty < 0) != (bot.position == Position.short)
+            or position.avg_entry_price is None
+            or not isfinite(position.avg_entry_price)
+            or abs(position.avg_entry_price - bot.deal.opening_price) > 1e-10
+        ):
+            raise ValueError(
+                "Exchange position does not match the bot's opening price and direction"
+            )
+        multiplier = float(contract.multiplier)
+        fee = float(contract.taker_fee_rate)
+        tick = float(contract.tick_size)
+        pnl = float(position.realised_pnl)
+        if (
+            not all(isfinite(value) for value in (multiplier, fee, tick, pnl))
+            or multiplier <= 0
+            or tick <= 0
+            or not 0 <= fee < 1
+        ):
+            raise ValueError("Valid multiplier, fees and tick size are required")
+        cost_per_unit = max(0, -pnl) / (abs(position.current_qty) * multiplier)
+        if bot.position == Position.short:
+            price = (bot.deal.opening_price - cost_per_unit) / (1 + fee)
+            return floor_price_to_tick(price, tick)
+        price = (bot.deal.opening_price + cost_per_unit) / (1 - fee)
+        return ceil_price_to_tick(price, tick)
+
+    def configure_fixed_take_profit(
+        self, bot: BotModel, target_price: float
+    ) -> BotModel:
+        """Disable trailing for a local target; the exit schedule owns execution."""
+        validate_manual_bot(bot)
+        current = self.get_bot(bot.id)
+        validate_manual_bot(current)
+        before = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
+        if any(
+            getattr(current, key) != getattr(bot, key)
+            for key in BotBase.model_fields
+            if key not in {"logs", "updated_at"}
+        ):
+            raise ValueError("Bot settings changed before take-profit configuration")
+        direction = -1 if bot.position == Position.short else 1
+        profit = (target_price / bot.deal.opening_price - 1) * 100 * direction
+        if not isfinite(target_price) or target_price <= 0 or not 0 <= profit <= 100:
+            raise ValueError(
+                "Take-profit target must be at or beyond break-even and within 100% of entry"
+            )
+        payload = {
+            **before,
+            "trailing": False,
+            "take_profit": round_numbers(profit, PERCENT_DECIMALS),
+        }
+        with (
+            unconfirmed_write("Fixed take-profit edit"),
+            production_errors("fixed take-profit edit"),
+        ):
+            response = self.client.edit_bot(str(bot.id), payload)
+        checked_write(response, "fixed take-profit edit")
+        with unconfirmed_write("Fixed take-profit activation"):
+            saved = self.get_bot(bot.id)
+            validate_manual_bot(saved)
+            saved_payload = BotBase.model_validate(saved.model_dump()).model_dump(
+                mode="json"
+            )
+            if any(
+                saved_payload[key] != value
+                for key, value in payload.items()
+                if key not in {"updated_at", "logs"}
+            ):
+                raise ValueError("Bot settings changed while saving take profit")
+            with production_errors("fixed take-profit activation"):
+                response = self.client.activate_bot(str(bot.id))
+            checked_write(response, "fixed take-profit activation")
+            updated = self.get_bot(bot.id)
+            validate_manual_bot(updated)
+            if (
+                updated.trailing
+                or updated.take_profit != payload["take_profit"]
+                or updated.stop_loss != bot.stop_loss
+            ):
+                raise ProductionApiError(
+                    "Fixed take-profit settings could not be confirmed"
+                )
+        return updated
 
     def update_deal(
         self,

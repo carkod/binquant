@@ -1,6 +1,5 @@
 import asyncio
 import json
-import plistlib
 from datetime import UTC, datetime
 from time import time
 from types import SimpleNamespace
@@ -11,8 +10,7 @@ import pytest
 from pybinbot import FuturesMarketSnapshot, MarketObservation
 from requests import HTTPError, Response, Timeout
 
-from agent.exit import service, worker
-from agent.exit.main import WorkflowRuntime
+from agent.exit import worker
 from agent.exit.proposals import ExitDecision, ExitParameters
 from agent.exit.worker import decision_proposal, prepare_assessments, submit_decision
 from agent.shared import context as market_context
@@ -611,87 +609,6 @@ def test_market_timeouts_keep_their_sanitized_error_type(config, monkeypatch):
     assert str(caught.value) == "Production market read failed (Timeout)"
 
 
-def test_background_job_stays_local_and_does_not_persist_credentials(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        service,
-        "sys",
-        SimpleNamespace(platform="darwin", executable="/usr/local/bin/python"),
-    )
-    monkeypatch.setattr(service, "PLIST", tmp_path / "worker.plist")
-    monkeypatch.setattr(service, "AGENT_DIR", tmp_path)
-    monkeypatch.setattr(service, "LOG", tmp_path / "worker.log")
-    monkeypatch.setenv("SERVICE_PASSWORD", "private-service-password")
-    monkeypatch.setenv("TELEGRAM_AGENT_BOT_KEY", "private-telegram-token")
-    monkeypatch.setattr(
-        service,
-        "service_status",
-        Mock(
-            side_effect=[
-                {"running": False, "installed": False},
-                {"running": True, "installed": True},
-            ]
-        ),
-    )
-    launch = Mock(return_value=SimpleNamespace(returncode=0))
-    monkeypatch.setattr(service.subprocess, "run", launch)
-    assert service.start_service()["running"] is True
-    with service.PLIST.open("rb") as stream:
-        job = plistlib.load(stream)
-    assert job["ProgramArguments"][-2:] == ["agent.exit.main", "listen"]
-    assert job["WorkingDirectory"] == str(tmp_path.parent)
-    assert job["StandardOutPath"] == str(tmp_path / "worker.log")
-    assert "SERVICE_PASSWORD" not in job["EnvironmentVariables"]
-    assert "TELEGRAM_AGENT_BOT_KEY" not in job["EnvironmentVariables"]
-    launch.assert_called_once()
-
-
-def test_starting_a_running_job_is_idempotent(monkeypatch):
-    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(
-        service,
-        "service_status",
-        Mock(return_value={"running": True, "installed": True}),
-    )
-    launch = Mock()
-    monkeypatch.setattr(service.subprocess, "run", launch)
-    assert service.start_service()["running"] is True
-    launch.assert_not_called()
-
-
-def test_legacy_job_is_identified_without_claiming_the_new_listener_is_running(
-    monkeypatch,
-):
-    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(
-        service.subprocess,
-        "run",
-        Mock(
-            return_value=SimpleNamespace(
-                returncode=0,
-                stdout="state = running\n pid = 123\n working directory = /old/binbot\n ai_workflow.main\n",
-            )
-        ),
-    )
-    status = service.service_status()
-    assert status["conflicting_service"] is True
-    assert status["conflicting_pid"] == 123
-    assert status["running"] is False
-
-
-def test_start_refuses_another_checkout_without_stopping_its_job(monkeypatch):
-    monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(
-        service, "service_status", Mock(return_value={"conflicting_service": True})
-    )
-    launch = Mock()
-    monkeypatch.setattr(service.subprocess, "run", launch)
-    with pytest.raises(RuntimeError, match="legacy worker"):
-        service.start_service()
-    launch.assert_not_called()
-
-
 def test_uncovered_cvd_minutes_are_not_treated_as_usable_flow():
     now = time()
     payload = cvd_payload(now)
@@ -700,31 +617,6 @@ def test_uncovered_cvd_minutes_are_not_treated_as_usable_flow():
         row["gap"] = True
         row["complete"] = False
     assert cvd_context(payload, now, symbol=True)["windows"]["60"]["coverage"] == 0
-
-
-@pytest.mark.asyncio
-async def test_listener_shutdown_cancels_maintenance_before_waiting_for_approvals(
-    config, store, monkeypatch
-):
-    runtime = WorkflowRuntime(config, Mock(), store)
-    app = Mock()
-    started = asyncio.Event()
-    stopped = asyncio.Event()
-
-    async def maintain(*_args, **_kwargs):
-        started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            stopped.set()
-
-    monkeypatch.setattr("agent.exit.main.maintain_proposals", maintain)
-    await runtime.start(app)
-    await started.wait()
-    runtime.request_stop(app)
-    await runtime.stop(app)
-    assert stopped.is_set()
-    app.stop_running.assert_called_once()
 
 
 @pytest.mark.asyncio

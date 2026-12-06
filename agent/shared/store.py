@@ -69,6 +69,15 @@ class WorkflowStore:
                 )
             """)
             db.execute("""
+                CREATE TABLE IF NOT EXISTS take_profit_targets (
+                    bot_id TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    command_id INTEGER,
+                    updated_at REAL NOT NULL
+                )
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS panic_commands (
                     chat_id INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
@@ -146,7 +155,7 @@ class WorkflowStore:
             )
             db.execute(
                 "DELETE FROM panic_commands WHERE recorded_at < ? "
-                "AND status NOT IN ('applying', 'uncertain')",
+                "AND status NOT IN ('applying', 'uncertain') AND chat_id != 0",
                 (now - 7 * 86400,),
             )
         self.prune_completed(now)
@@ -200,7 +209,10 @@ class WorkflowStore:
     def claim_panic_command(
         self, chat_id: int, message_id: int, user_id: int, symbol: str
     ) -> bool:
-        """Consume each authorized Telegram message once, including across restarts."""
+        """Consume an exit operation once; identity 0 is reserved for local commands.
+
+        Existing Telegram identities remain readable for historical operations.
+        """
         with closing(connect(self.path)) as db, db:
             result = db.execute(
                 "INSERT OR IGNORE INTO panic_commands "
@@ -267,6 +279,52 @@ class WorkflowStore:
                 (str(bot_id), symbol, status, now),
             )
         return result.rowcount == 1
+
+    def save_take_profit_target(self, bot_id: UUID, payload: dict) -> None:
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "INSERT INTO take_profit_targets VALUES (?, ?, 'configuring', NULL, ?) "
+                "ON CONFLICT(bot_id) DO UPDATE SET payload = excluded.payload, "
+                "status = 'configuring', command_id = NULL, updated_at = excluded.updated_at",
+                (str(bot_id), json.dumps(payload, allow_nan=False), time()),
+            )
+
+    def take_profit_targets(self) -> list[dict]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT bot_id, payload, status, command_id FROM take_profit_targets "
+                "WHERE status NOT IN ('completed', 'cancelled') ORDER BY bot_id"
+            ).fetchall()
+        return [
+            {
+                "bot_id": row[0],
+                "payload": json.loads(row[1]),
+                "status": row[2],
+                "command_id": row[3],
+            }
+            for row in rows
+        ]
+
+    def has_take_profit_target(self, bot_id: UUID) -> bool:
+        with closing(connect(self.path)) as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM take_profit_targets WHERE bot_id = ? "
+                    "AND status NOT IN ('completed', 'cancelled')",
+                    (str(bot_id),),
+                ).fetchone()
+                is not None
+            )
+
+    def set_take_profit_status(
+        self, bot_id: UUID, status: str, command_id: int | None = None
+    ) -> None:
+        with closing(connect(self.path)) as db, db:
+            db.execute(
+                "UPDATE take_profit_targets SET status = ?, command_id = COALESCE(?, command_id), "
+                "updated_at = ? WHERE bot_id = ?",
+                (status, command_id, time(), str(bot_id)),
+            )
 
     def unwatch_bot_status(self, bot_id: UUID) -> bool:
         with closing(connect(self.path)) as db, db:
@@ -392,7 +450,10 @@ class WorkflowStore:
                 "AND other.status IN ('applying', 'uncertain')) "
                 "AND NOT EXISTS (SELECT 1 FROM panic_commands "
                 "WHERE panic_commands.bot_id = proposals.bot_id "
-                "AND panic_commands.status IN ('applying', 'uncertain'))",
+                "AND panic_commands.status IN ('applying', 'uncertain')) "
+                "AND NOT EXISTS (SELECT 1 FROM take_profit_targets "
+                "WHERE take_profit_targets.bot_id = proposals.bot_id "
+                "AND take_profit_targets.status NOT IN ('completed', 'cancelled'))",
                 (user_id, now, proposal_id, now, chat_id),
             )
         return result.rowcount == 1
@@ -478,13 +539,13 @@ class WorkflowStore:
         with closing(connect(self.path)) as db, db:
             proposals = db.execute(
                 "UPDATE proposals SET status = 'failed', error = 'released by operator' "
-                "WHERE bot_id = ? AND status = 'uncertain'",
+                "WHERE bot_id = ? AND status IN ('applying', 'uncertain')",
                 (subject,),
             )
             panics = db.execute(
                 "UPDATE panic_commands SET status = 'failed', "
                 "error = 'released by operator' "
-                "WHERE bot_id = ? AND status = 'uncertain'",
+                "WHERE bot_id = ? AND status IN ('applying', 'uncertain')",
                 (subject,),
             )
         return proposals.rowcount + panics.rowcount

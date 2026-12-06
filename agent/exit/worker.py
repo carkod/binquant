@@ -169,6 +169,9 @@ async def prepare_assessments(
     results = []
     for bot in bots:
         result: dict = {"bot_id": str(bot.id), "symbol": bot.pair}
+        if store.has_take_profit_target(bot.id):
+            results.append({**result, "status": "take-profit-managed"})
+            continue
         if store.awaiting_response(bot.id, time()):
             results.append({**result, "status": "write-in-progress"})
             continue
@@ -273,6 +276,8 @@ async def submit_decision(
     decision: ExitDecision,
 ) -> dict:
     """Validate an agent decision against its prepared evidence; propose it if needed."""
+    if store.has_take_profit_target(bot_id):
+        return {"status": "take-profit-managed", "action": "HOLD", "proposal": None}
     path = evidence_path(bot_id)
     if not path.is_file():
         raise RuntimeError("No prepared evidence for this bot; run 'prepare' first")

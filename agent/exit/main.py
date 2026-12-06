@@ -1,132 +1,29 @@
-"""Exit evidence, agent decisions, automatic updates and Telegram commands.
-
-Run locally from the binquant root: uv run python -m agent.exit.main <command>
-"""
+"""Local exit assessments, fixed take-profit targets and explicit panic commands."""
 
 import argparse
 import asyncio
 import json
-import signal
 from html import escape
-from collections.abc import Generator
-from contextlib import contextmanager
-from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from time import time
 from uuid import UUID
 
 from telegram import Bot
 from telegram.error import TelegramError
-from telegram.ext import (
-    Application,
-    ApplicationBuilder,
-    MessageHandler,
-    filters,
-)
 
-from agent.exit.notifications import (
-    maintain_proposals,
-)
-from agent.exit.commands import PANIC_COMMAND_PATTERN, PanicCloseHandler
+from agent.exit.commands import panic, take_profit, process_take_profit_targets
 from agent.exit.proposals import ExitDecision
-from agent.exit.service import service_status, start_service, stop_service
 from agent.exit.worker import prepare_assessments, submit_decision
 from agent.shared.config import (
-    AGENT_DIR,
+    Config,
+    DATABASE_PATH,
     ENTRY_DATABASE_PATH,
     configure_logging,
-    Config,
 )
 from agent.shared.production import ProductionApi, bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
-from agent.shared.telegram_notifications import log_telegram_error
-
-
-@contextmanager
-def listener_lock() -> Generator[None]:
-    with (AGENT_DIR / "listener.lock").open("w") as lock:
-        try:
-            flock(lock, LOCK_EX | LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError(
-                "The Telegram command listener is already running"
-            ) from None
-        yield
-
-
-class WorkflowRuntime:
-    def __init__(
-        self,
-        config: Config,
-        api: ProductionApi,
-        store: WorkflowStore,
-        entry_store: WorkflowStore | None = None,
-    ) -> None:
-        self.config = config
-        self.api = api
-        self.store = store
-        self.entry_store = entry_store
-        self.maintenance_task: asyncio.Task | None = None
-
-    async def start(self, application: Application) -> None:
-        self.maintenance_task = asyncio.create_task(
-            maintain_proposals(
-                application.bot,
-                self.store,
-                self.api,
-                self.entry_store,
-                config=self.config,
-            )
-        )
-
-    async def stop(self, _application: Application) -> None:
-        if self.maintenance_task is not None:
-            self.maintenance_task.cancel()
-            try:
-                await self.maintenance_task
-            except asyncio.CancelledError:
-                pass
-
-    def request_stop(self, application: Application) -> None:
-        if self.maintenance_task is not None:
-            self.maintenance_task.cancel()
-        application.stop_running()
-
-
-def run_worker(config: Config) -> None:
-    api = ProductionApi(config)
-    with listener_lock(), asyncio.Runner() as runner:
-        runner.run(config.check_telegram())
-        store = WorkflowStore()
-        entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
-        commands = PanicCloseHandler(config, store, api, entry_store)
-        runtime = WorkflowRuntime(config, api, store, entry_store)
-        builder = (
-            ApplicationBuilder()
-            .token(config.telegram_token)
-            .post_init(runtime.start)
-            .post_stop(runtime.stop)
-        )
-        application = builder.build()
-        application.add_handler(
-            MessageHandler(
-                filters.UpdateType.MESSAGE
-                & filters.TEXT
-                & filters.Regex(PANIC_COMMAND_PATTERN),
-                commands.handle,
-            )
-        )
-        application.add_error_handler(log_telegram_error)
-        for stop_signal in (signal.SIGINT, signal.SIGTERM, signal.SIGABRT):
-            runner.get_loop().add_signal_handler(
-                stop_signal, runtime.request_stop, application
-            )
-        application.run_polling(
-            allowed_updates=["message"],
-            close_loop=False,
-            stop_signals=None,
-        )
+from agent.shared.telegram_notifications import send_html_message
 
 
 async def run_prepare(config: Config, args: argparse.Namespace) -> None:
@@ -181,85 +78,169 @@ async def track_bot_status(config: Config, bot_id: UUID) -> None:
     )
 
 
+async def run_command(config: Config, args: argparse.Namespace) -> None:
+    api = ProductionApi(config)
+    store = WorkflowStore()
+    entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
+    if args.command == "take-profit" and args.cancel:
+        if args.bot_id is None:
+            raise ValueError("Cancel a target by its exact --bot-id")
+        if store.awaiting_response(args.bot_id, time()):
+            raise ValueError(
+                "Inspect and release the in-flight write before cancelling its target"
+            )
+        store.set_take_profit_status(args.bot_id, "cancelled")
+        print(
+            json.dumps(
+                {
+                    "bot_id": str(args.bot_id),
+                    "status": "target-cancelled",
+                    "note": "Monitoring stopped; bot settings were not restored",
+                }
+            )
+        )
+        return
+    if args.command == "panic":
+        result = await panic(
+            api,
+            store,
+            entry_store,
+            config,
+            bot_id=args.bot_id,
+            symbol=args.symbol,
+            request_id=args.request_id,
+        )
+    else:
+        status = schedule_status("exit")
+        if not status["scheduled"]:
+            start_schedule("exit")
+        else:
+            arguments = status.get("arguments", [])
+            for flag, requested in (
+                ("--bot-id", str(args.bot_id)),
+                ("--symbol", args.symbol),
+            ):
+                if (
+                    flag in arguments
+                    and arguments[arguments.index(flag) + 1] != requested
+                ):
+                    raise ValueError(
+                        "Exit schedule is restricted to another scope; start an unfiltered exit schedule first"
+                    )
+        result = await take_profit(
+            api,
+            store,
+            entry_store,
+            config,
+            bot_id=args.bot_id,
+            symbol=args.symbol,
+            target_price=args.price,
+            percent=args.percent,
+            break_even=args.break_even,
+        )
+        if result["status"] == "target-armed":
+            result["initial_check"] = await process_take_profit_targets(
+                api, store, entry_store, config, bot_id=UUID(result["bot_id"])
+            )
+            if result["initial_check"] and result["initial_check"][0]["status"] in {
+                "take-profit-closed",
+                "target-error",
+                "target-needs-inspection",
+            }:
+                result["status"] = result["initial_check"][0]["status"]
+    print(json.dumps(result, indent=2))
+    try:
+        if api.telegram_delivery_enabled():
+            async with Bot(config.telegram_token) as telegram:
+                details = (
+                    f"\nTarget: {result['target_price']:g}"
+                    if "target_price" in result
+                    else ""
+                )
+                await send_html_message(
+                    telegram,
+                    config.chat_id,
+                    f'<b>{escape(args.command.upper())} · <a href="{escape(result["dashboard_url"], quote=True)}">{escape(result["symbol"])}</a></b>\n{escape(result["status"])}{details}',
+                    None,
+                )
+    except Exception as error:
+        print(json.dumps({"notification_error": type(error).__name__}))
+    if result["status"] in {
+        "uncertain",
+        "cancelled",
+        "write-in-progress",
+        "target-error",
+        "target-needs-inspection",
+    }:
+        raise SystemExit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    watch = commands.add_parser(
-        "watch", help="Assess now and every 15 minutes in the background"
-    )
+    watch = commands.add_parser("watch", help="Assess now and every 15 minutes")
     scope = watch.add_mutually_exclusive_group()
     scope.add_argument("--symbol", type=str.upper)
     scope.add_argument("--bot-id", type=UUID)
     watch.add_argument(
-        "--notify",
-        action="store_true",
-        help="Legacy compatibility; delivery follows Binbot autotrade settings",
+        "--notify", action="store_true", help="Delivery follows account settings"
     )
+    commands.add_parser("unwatch", help="Stop exit assessments and target checks")
+    commands.add_parser("stop", help="Stop exit assessments and target checks")
+    commands.add_parser("watch-status", help="Inspect the exit schedule")
     commands.add_parser(
-        "unwatch", help="Stop recurring exit assessments; keep the Telegram listener"
+        "status", help="Inspect schedule, operations and take-profit targets"
     )
-    commands.add_parser("watch-status", help="Inspect recurring exit assessments")
-    track_status = commands.add_parser(
-        "track-status", help="Notify Telegram when a bot's status changes"
-    )
-    track_status.add_argument("--bot-id", type=UUID, required=True)
-    untrack_status = commands.add_parser(
-        "untrack-status", help="Stop status notifications for one bot"
-    )
-    untrack_status.add_argument("--bot-id", type=UUID, required=True)
-    release = commands.add_parser(
-        "release",
-        help="Release a bot's unconfirmed writes after inspecting it in production",
-    )
-    release.add_argument("--bot-id", type=UUID, required=True)
-    for command, help_text in (
-        ("start", "Start the persistent local Telegram command listener"),
-        ("stop", "Stop the background listener"),
-        ("status", "Show listener and recent operation state"),
-        ("listen", "Receive Telegram commands in the foreground"),
-    ):
-        commands.add_parser(command, help=help_text)
-    prepare = commands.add_parser(
-        "prepare", help="Fetch fresh evidence for active bots for an agent to assess"
-    )
-    prepare.add_argument("--symbol", type=str)
-    prepare.add_argument("--bot-id", type=UUID)
-    decide = commands.add_parser(
-        "decide", help="Record an agent decision; delivery follows account settings"
-    )
+    for name in ("track-status", "untrack-status", "release"):
+        command = commands.add_parser(name)
+        command.add_argument("--bot-id", type=UUID, required=True)
+    prepare = commands.add_parser("prepare", help="Prepare fresh assessment evidence")
+    scope = prepare.add_mutually_exclusive_group()
+    scope.add_argument("--symbol", type=str.upper)
+    scope.add_argument("--bot-id", type=UUID)
+    decide = commands.add_parser("decide", help="Apply a validated assessment decision")
     decide.add_argument("--bot-id", type=UUID, required=True)
     decide.add_argument("--decision-file", type=Path, required=True)
     decide.add_argument(
-        "--notify",
-        action="store_true",
-        help="Legacy compatibility; delivery follows Binbot autotrade settings",
+        "--notify", action="store_true", help="Delivery follows account settings"
     )
+    for name in ("panic", "take-profit"):
+        command = commands.add_parser(name)
+        scope = command.add_mutually_exclusive_group(required=True)
+        scope.add_argument("--bot-id", type=UUID)
+        scope.add_argument("--symbol", type=str.upper)
+        if name == "panic":
+            command.add_argument(
+                "--request-id",
+                type=int,
+                help="Reuse the ID to prevent a repeated close",
+            )
+        else:
+            target = command.add_mutually_exclusive_group(required=True)
+            target.add_argument("--price", type=float)
+            target.add_argument("--percent", type=float)
+            target.add_argument("--break-even", action="store_true")
+            target.add_argument("--cancel", action="store_true")
     args = parser.parse_args()
     if args.command == "watch":
         print(
             json.dumps(
-                start_schedule("exit", symbol=args.symbol, bot_id=args.bot_id),
-                indent=2,
+                start_schedule("exit", symbol=args.symbol, bot_id=args.bot_id), indent=2
             )
         )
         return
-    if args.command == "unwatch":
+    if args.command in {"unwatch", "stop"}:
         print(json.dumps(stop_schedule("exit"), indent=2))
         return
     if args.command == "watch-status":
         print(json.dumps(schedule_status("exit"), indent=2))
         return
-    if args.command == "stop":
-        stop_service()
-        print("Worker stopped.")
-        return
     if args.command == "status":
-        from agent.shared.config import DATABASE_PATH
-
-        status = service_status()
+        status = schedule_status("exit")
         store = WorkflowStore() if DATABASE_PATH.exists() else None
         status["proposals"] = store.recent_status() if store else []
-        status["panic_commands"] = store.recent_panic_commands() if store else []
+        status["exit_commands"] = store.recent_panic_commands() if store else []
+        status["take_profit_targets"] = store.take_profit_targets() if store else []
         status["bot_status_watches"] = store.watched_bot_statuses() if store else []
         print(json.dumps(status, indent=2))
         return
@@ -270,29 +251,18 @@ def main() -> None:
     config = Config()
     configure_logging()
     if args.command == "track-status":
+        if not schedule_status("exit")["scheduled"]:
+            start_schedule("exit")
         asyncio.run(track_bot_status(config, args.bot_id))
-        return
-    if args.command == "untrack-status":
-        store = WorkflowStore()
-        removed = store.unwatch_bot_status(args.bot_id)
+    elif args.command == "untrack-status":
+        removed = WorkflowStore().unwatch_bot_status(args.bot_id)
         print(json.dumps({"bot_id": str(args.bot_id), "tracking_removed": removed}))
-        return
-    if args.command == "start":
-        if service_status()["running"]:
-            print(json.dumps(service_status(), indent=2))
-            return
-        if config.has_environment_overrides:
-            raise RuntimeError(
-                "Background jobs read binquant env files. Put shell overrides in .env or .env.local, or use 'listen'."
-            )
-        asyncio.run(config.check_telegram())
-        print(json.dumps(start_service(), indent=2))
     elif args.command == "prepare":
         asyncio.run(run_prepare(config, args))
     elif args.command == "decide":
         asyncio.run(run_decide(config, args))
     else:
-        run_worker(config)
+        asyncio.run(run_command(config, args))
 
 
 if __name__ == "__main__":

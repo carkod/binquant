@@ -135,21 +135,6 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
     assert not loaded_from_files.has_environment_overrides
 
 
-@pytest.mark.asyncio
-async def test_config_checks_telegram_webhook_before_long_polling(config, monkeypatch):
-    from agent.shared import config as config_module
-
-    telegram = AsyncMock()
-    telegram.__aenter__.return_value = telegram
-    telegram.get_webhook_info.return_value = Mock(url="https://webhook.example")
-    monkeypatch.setattr(config_module, "Bot", Mock(return_value=telegram))
-
-    with pytest.raises(RuntimeError, match="already has a webhook"):
-        await config.check_telegram()
-
-    telegram.get_webhook_info.assert_awaited_once_with()
-
-
 @pytest.mark.parametrize(
     "overrides,changed",
     [

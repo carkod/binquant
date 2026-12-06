@@ -3,7 +3,7 @@
 ```mermaid
 flowchart TD
     Entry["entry/main.py — recommendations"] --> Config["shared/config.py"]
-    Exit["exit/main.py — exits and listener"] --> Config
+    Exit["exit/main.py — exits and local commands"] --> Config
     Config --> Environment["binquant .env, optional .env.local and process environment"]
     Entry --> Shared["shared/production.py and shared/context.py"]
     Exit --> Shared
@@ -15,7 +15,7 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Telegram -->|/panic command| Commands["exit/commands.py"]
+    Codex["Codex /panic and /take-profit"] --> Commands["exit/commands.py"]
     Commands -->|deactivate bot| Shared
     Entry -->|auto-approved entry| Shared
     Exit -->|auto-approved Update deal| Shared
@@ -40,16 +40,38 @@ Ask your coding agent to run either skill:
 symbol or bot UUID in the request does not narrow it. To restrict it, say so
 explicitly, for example "only FOLKSUSDTM".
 
-Ask the agent to start, stop, or check the Telegram command listener. While it
-is running, send `/panic FOLKSUSDTM` to immediately deactivate the newest active `agent` or legacy `terminal` bot for
-that symbol. It mirrors the terminal's "Panic close" button. Only the configured approver can
-send `/panic`. It waits if an entry for that symbol is still being opened.
+Run `/panic SYMBOL` or `/panic UUID` in Codex to close the selected managed bot
+immediately. Run `/take-profit UUID --break-even`, `--price PRICE` or
+`--percent PERCENT` to disable trailing and arm a local fixed target. Thin Codex
+slash-command routers under `.agents/skills` point to the exit workflow.
+
+The corresponding terminal commands are:
+
+```sh
+uv run python -m agent.exit.main panic --bot-id UUID
+uv run python -m agent.exit.main take-profit --bot-id UUID --break-even
+uv run python -m agent.exit.main take-profit --bot-id UUID --price PRICE
+uv run python -m agent.exit.main take-profit --bot-id UUID --cancel
+```
+
+The take-profit command performs an initial check, then the existing exit
+schedule checks every 15 minutes and closes through BinbotApi when the observed
+price reaches the target. This avoids reliance on a missing derived take-profit
+price in streaming. A brief touch between checks may be missed; execution price,
+fees and future funding can change the realized result. Local targets persist
+across restarts and reserve the bot from routine model updates. Cancelling a
+target stops monitoring without restoring previous bot settings.
+
+There is no Telegram command listener. Outbound result messages remain enabled
+by the account preference. `track-status --bot-id UUID` observes lifecycle changes
+on the same 15-minute exit schedule, including pending bots. `status` lists
+operations and targets. Inspect production before using `release --bot-id UUID`
+for an unconfirmed or stranded write; never automatically repeat a close.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
 filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
-skills" to stop the corresponding schedules. The Telegram command listener is
-separate and remains available for panic-close and bot-status tracking.
+skills" to stop the corresponding schedules. Stopping the exit schedule also stops local take-profit and status checks.
 
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
 installed Codex CLI logged in with `codex login`, and this computer awake and

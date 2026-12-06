@@ -1,12 +1,7 @@
 """Shared Telegram delivery and sanitized error reporting for both workflows."""
 
-import logging
-
 from telegram import Bot, InlineKeyboardMarkup, LinkPreviewOptions, Message
 from telegram.constants import ParseMode
-from telegram.ext import ContextTypes
-
-logger = logging.getLogger(__name__)
 
 
 async def send_html_message(
@@ -23,10 +18,3 @@ async def send_html_message(
         link_preview_options=LinkPreviewOptions(is_disabled=True),
         reply_markup=reply_markup,
     )
-
-
-async def log_telegram_error(
-    _update: object, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    # Client exception messages may include the bot token in a request URL.
-    logger.error("Telegram handler failed (%s)", type(context.error).__name__)

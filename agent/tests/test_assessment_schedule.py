@@ -430,7 +430,17 @@ async def test_background_cycle_respects_explicit_account_delivery_disable(
     api = Mock()
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    monkeypatch.setattr(
+        decision_runner,
+        "WorkflowStore",
+        Mock(
+            return_value=Mock(
+                take_profit_targets=Mock(return_value=[]),
+                watched_bot_statuses=Mock(return_value=[]),
+                pending_bot_status_events=Mock(return_value=[]),
+            )
+        ),
+    )
     prepare = AsyncMock(return_value=[row])
     submit = AsyncMock(return_value={"status": "recorded", "action": "HOLD"})
     monkeypatch.setattr(
@@ -485,7 +495,17 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
     api = Mock()
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    monkeypatch.setattr(
+        decision_runner,
+        "WorkflowStore",
+        Mock(
+            return_value=Mock(
+                take_profit_targets=Mock(return_value=[]),
+                watched_bot_statuses=Mock(return_value=[]),
+                pending_bot_status_events=Mock(return_value=[]),
+            )
+        ),
+    )
     monkeypatch.setattr(
         decision_runner,
         "prepare_entries" if workflow == "entry" else "prepare_assessments",

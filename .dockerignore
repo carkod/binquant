@@ -19,6 +19,7 @@ db.dump
 tests/
 # Local-only exit-parameter agent: never part of the service image.
 agent/
+.agents/
 *.md
 !.dockerignore
 !.gitignore

@@ -8,7 +8,6 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 from dotenv import dotenv_values
-from telegram import Bot
 
 AGENT_DIR = Path(__file__).resolve().parents[1]
 REPOSITORY_DIR = AGENT_DIR.parent
@@ -135,15 +134,6 @@ class Config:
             "chat_id": chat_id,
             "approver_id": approver_id,
         }
-
-    async def check_telegram(self) -> None:
-        """Verify the configured Telegram bot can use long polling."""
-        async with Bot(self.telegram_token) as bot:
-            info = await bot.get_webhook_info()
-            if info.url:
-                raise RuntimeError(
-                    "This Telegram bot already has a webhook; use a separate bot"
-                )
 
     @staticmethod
     def _validate_url(value: str, name: str) -> str:
