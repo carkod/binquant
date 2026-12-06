@@ -196,7 +196,7 @@ requires-dist = [
     { name = "numpy", specifier = "==2.5.4" },
     { name = "pandas", specifier = "==3.1.1" },
     { name = "passlib" },
-    { name = "pybinbot", specifier = ">=2.2.5" },
+    { name = "pybinbot", specifier = ">=2.3.0" },
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.2.0" },
     { name = "python-jose" },
@@ -779,7 +779,7 @@ wheels = [
 
 [[package]]
 name = "pybinbot"
-version = "2.2.5"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -794,9 +794,9 @@ dependencies = [
     { name = "requests" },
     { name = "websocket-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/85/e8/4b7a3bf4c60b6a6dd9b37d8ce935816a0cfc0e6760ba98541a62e31c5cec/pybinbot-2.2.5.tar.gz", hash = "sha256:dc9ae5c421fe5e462582f4a2486f892fc6ec7ccb8c1341559c1d2f3fde56a0a9", size = 116005, upload-time = "2026-12-05T21:11:46.044Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/62/bd/2e4dd926dc660349ef3395366f578a6267c4ffc90c174e3ae00bed9c0916/pybinbot-2.3.0.tar.gz", hash = "sha256:f1461360e9d0d4eae03341dbec9cf6f02fe82d3bb20709f2b3c7c712a842c375", size = 119245, upload-time = "2026-12-06T18:05:22.075Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3f/51/37d0008a42c6b456a8c5f6c0739d3d36a3d1d848995d3ed829affe9d9d86/pybinbot-2.2.5-py3-none-any.whl", hash = "sha256:c8428edf093e7a1978b8451774debba80d5736e280ba9ca311ac9dd30c959758", size = 94477, upload-time = "2026-12-05T21:11:44.453Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/4e/41db97dcd26c3643d858e6d9c6d310f3b8c2b0514258f23e8af75ee6f212/pybinbot-2.3.0-py3-none-any.whl", hash = "sha256:58570f26a47577674434f68671676675a278a821085d0532e942cda38ab0a75e", size = 95715, upload-time = "2026-12-06T18:05:20.269Z" },
 ]
 
 [[package]]
@@ -1040,14 +1040,14 @@ wheels = [
 
 [[package]]
 name = "typeguard"
-version = "4.6.1"
+version = "4.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/67/2e/ff27b371f3262048aa7b2a391f655a333e75a7774a920d5fc9e257a47991/typeguard-4.6.1.tar.gz", hash = "sha256:d94fd3552c5feb6bada6e8bb1167d9916c08d7442141aeb041b847ba9bd1afb1", size = 84528, upload-time = "2026-11-20T01:16:02.285Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/ca/e9b1db4efec88d2d1ee8f0f6ba6319cec0ae1194762b6909c9cd7abcfafa/typeguard-4.7.0.tar.gz", hash = "sha256:060e0465dd9e0429301f5f9fa6b39d53de271e9415de85461037b4631a7e6f2c", size = 88483, upload-time = "2026-12-06T16:49:27.502Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/d5/ab99dd595bd3cc307346c9c644556b627ca0bd273d3ee23041e8ac4f20dd/typeguard-4.6.1-py3-none-any.whl", hash = "sha256:aca1f365124873d5325b18aad1a3689d62f7184abe32d899413562cf51729d02", size = 37095, upload-time = "2026-11-20T01:16:01.153Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/1e/c766744774d5cdf7733f183b52941ca80e201e9f523900aceb00d832bdb1/typeguard-4.7.0-py3-none-any.whl", hash = "sha256:18464521f97ed12123218be0feaa0ede5ec4e55c09ee30ebe3ada7b2266d5674", size = 38022, upload-time = "2026-12-06T16:49:26.062Z" },
 ]
 
 [[package]]

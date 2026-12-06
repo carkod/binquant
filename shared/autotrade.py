@@ -207,8 +207,7 @@ class Autotrade:
             pass
 
         # Create bot
-        payload = self.default_bot.model_dump(mode="json")
-        create_bot = BotResponse.model_validate(create_func(payload))
+        create_bot = BotResponse.model_validate(create_func(self.default_bot))
 
         if create_bot.error == 1:
             raise AutotradeError(create_bot.message)

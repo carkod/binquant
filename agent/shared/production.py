@@ -508,7 +508,7 @@ class ProductionApi:
             raise ValueError("The entry proposal has expired")
         # A lost response may hide a created bot; an explicit rejection created none.
         with unconfirmed_write("Bot creation"), production_errors("bot creation"):
-            response = self.client.create_bot(parameters.model_dump(mode="json"))
+            response = self.client.create_bot(parameters)
         checked_write(response, "bot creation")
 
         # The bot exists: any failure from here leaves it unconfirmed.
@@ -639,7 +639,6 @@ class ProductionApi:
         validate_manual_bot(bot)
         current = self.get_bot(bot.id)
         validate_manual_bot(current)
-        before = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
         if any(
             getattr(current, key) != getattr(bot, key)
             for key in BotBase.model_fields
@@ -652,26 +651,29 @@ class ProductionApi:
             raise ValueError(
                 "Take-profit target must be at or beyond break-even and within 100% of entry"
             )
-        payload = {
-            **before,
-            "trailing": False,
-            "take_profit": round_numbers(profit, PERCENT_DECIMALS),
-        }
+        take_profit_pct = round_numbers(profit, PERCENT_DECIMALS)
+        # What the saved bot must look like afterwards: unchanged apart from the
+        # two fields edited below. Used only to verify the save.
+        expected = BotBase.model_validate(
+            {**bot.model_dump(), "trailing": False, "take_profit": take_profit_pct}
+        )
         with (
             unconfirmed_write("Fixed take-profit edit"),
             production_errors("fixed take-profit edit"),
         ):
-            response = self.client.edit_bot(str(bot.id), payload)
+            response = self.client.edit_bot(
+                bot.id, trailing=False, take_profit=take_profit_pct
+            )
         checked_write(response, "fixed take-profit edit")
         with unconfirmed_write("Fixed take-profit activation"):
             saved = self.get_bot(bot.id)
             validate_manual_bot(saved)
-            saved_payload = BotBase.model_validate(saved.model_dump()).model_dump(
+            saved_edit = BotBase.model_validate(saved.model_dump()).model_dump(
                 mode="json"
             )
             if any(
-                saved_payload[key] != value
-                for key, value in payload.items()
+                saved_edit[key] != value
+                for key, value in expected.model_dump(mode="json").items()
                 if key not in {"updated_at", "logs"}
             ):
                 raise ValueError("Bot settings changed while saving take profit")
@@ -682,7 +684,7 @@ class ProductionApi:
             validate_manual_bot(updated)
             if (
                 updated.trailing
-                or updated.take_profit != payload["take_profit"]
+                or updated.take_profit != take_profit_pct
                 or updated.stop_loss != bot.stop_loss
             ):
                 raise ProductionApiError(
@@ -716,12 +718,15 @@ class ProductionApi:
             getattr(bot, key) != value for key, value in before.items()
         ):
             raise ValueError("Bot parameters changed after this proposal was created")
-        payload = BotBase.model_validate(bot.model_dump()).model_dump(mode="json")
-        payload.update(changes)
-        payload["name"] = ENTRY_BOT_NAME
         # A lost response may hide a saved edit; an explicit rejection did not save.
         with unconfirmed_write("Bot edit"), production_errors("bot edit"):
-            response = self.client.edit_bot(str(bot.id), payload)
+            response = self.client.edit_bot(
+                bot.id,
+                stop_loss=after["stop_loss"],
+                trailing_profit=after["trailing_profit"],
+                trailing_deviation=after["trailing_deviation"],
+                name=ENTRY_BOT_NAME,
+            )
         checked_write(response, "bot edit")
 
         # The edit is saved: any failure from here leaves a partial update.

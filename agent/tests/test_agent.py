@@ -6,7 +6,14 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import pytest
-from pybinbot import BinbotApi, BotModel, BotResponse, DealType, MarketType, OrderStatus
+from pybinbot import (
+    BinbotApi,
+    BotModel,
+    BotResponse,
+    DealType,
+    MarketType,
+    OrderStatus,
+)
 
 from agent.exit.proposals import (
     ExitDecision,
@@ -228,15 +235,16 @@ def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
         if call[0] in {"edit_bot", "activate_bot"}
     ]
     assert writes == ["edit_bot", "activate_bot"]
-    bot_id, body = api.client.edit_bot.call_args.args
-    assert bot_id == str(bot.id)
-    assert body["stop_loss"] == 2.5
-    assert body["trailing_deviation"] == 1
-    assert body["trailing_profit"] == 4
-    assert body["fiat_order_size"] == original.fiat_order_size
-    assert body["futures_leverage"] == original.futures_leverage
-    assert body["dynamic_position_sizing"] == original.dynamic_position_sizing
-    assert body["name"] == "agent"
+    (bot_id,) = api.client.edit_bot.call_args.args
+    assert bot_id == bot.id
+    # Only the three exit parameters (and the owning name) are sent; Binbot
+    # keeps every other field, so sizing and leverage are never touched.
+    assert api.client.edit_bot.call_args.kwargs == {
+        "stop_loss": 2.5,
+        "trailing_deviation": 1,
+        "trailing_profit": 4,
+        "name": "agent",
+    }
     api.client.activate_bot.assert_called_once_with(str(bot.id))
     assert bot == original
 
@@ -273,7 +281,7 @@ def test_exit_activation_rechecks_deadline_after_save(
             clock[0] = 102.0
         return result
 
-    def edit_bot(*_args):
+    def edit_bot(*_args, **_changes):
         if slow_operation == "edit":
             clock[0] = 102.0
         return BotResponse(message="Successfully edited bot.")
