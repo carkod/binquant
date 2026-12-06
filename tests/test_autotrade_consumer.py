@@ -67,6 +67,16 @@ def make_autotrade_settings(
 
 
 class TestAutotradeConsumer:
+    def created_bot(self) -> BotBase:
+        """The bot passed to create_bot: a validated BotBase, never a bare dict."""
+        bot = self.mock_binbot_api.create_bot.call_args.args[0]
+        assert isinstance(bot, BotBase)
+        return bot
+
+    def created_payload(self) -> dict:
+        """The JSON create_bot would send for it."""
+        return self.created_bot().model_dump(mode="json")
+
     def setup_method(self):
         environ["BACKEND_DOMAIN"] = "http://test-url"
         self.settings = AutotradeSettingsSchema(
@@ -896,13 +906,8 @@ class TestAutotradeConsumer:
                 binbot_api=self.mock_binbot_api,
             )
             await autotrade.activate_autotrade(signal)
-        assert (
-            self.mock_binbot_api.create_bot.call_args.args[0]["futures_leverage"]
-            == expected
-        )
-        assert (
-            self.mock_binbot_api.create_bot.call_args.args[0]["recovery_params"] is None
-        )
+        assert self.created_payload()["futures_leverage"] == expected
+        assert self.created_payload()["recovery_params"] is None
 
     @pytest.mark.asyncio
     async def test_conditional_entry_defers_balance_check_when_bot_slot_available(
@@ -995,7 +1000,7 @@ class TestAutotradeConsumer:
                 binbot_api=self.mock_binbot_api,
             )
             await autotrade.activate_autotrade(signal)
-        payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        payload = self.created_payload()
         assert payload["status"] == "pending"
         assert payload["entry_mode"] == "conditional_limit"
         assert payload["entry_price"] == 110
@@ -1031,7 +1036,7 @@ class TestAutotradeConsumer:
 
         await autotrade.activate_autotrade(signal)
 
-        create_payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        create_payload = self.created_payload()
         assert create_payload["pair"] == "BTCUSDT"
         assert create_payload["signal_id"] == 41
         assert create_payload["name"] == "dark_knight"
@@ -1074,7 +1079,7 @@ class TestAutotradeConsumer:
             )
             await autotrade.activate_autotrade(signal)
 
-        payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        payload = self.created_payload()
         assert payload["stop_loss"] == 2.1
         assert payload["take_profit"] == 4.5
         assert payload["trailing_profit"] == 4.5
@@ -1207,7 +1212,7 @@ class TestAutotradeConsumer:
 
         await autotrade.activate_autotrade(signal)
 
-        create_payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        create_payload = self.created_payload()
         assert "margin_short_reversal" not in create_payload
         assert create_payload["recovery_params"] == {
             "reversal_path": "source",
@@ -1253,7 +1258,7 @@ class TestAutotradeConsumer:
             )
             await autotrade.activate_autotrade(signal)
 
-        create_payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        create_payload = self.created_payload()
         assert create_payload["position"] == "short"
         assert "margin_short_reversal" not in create_payload
         assert create_payload["recovery_params"] == {
@@ -1290,7 +1295,7 @@ class TestAutotradeConsumer:
 
         await autotrade.activate_autotrade(signal)
 
-        create_payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        create_payload = self.created_payload()
         assert "margin_short_reversal" not in create_payload
         assert create_payload["recovery_params"] is None
 
@@ -1328,7 +1333,7 @@ class TestAutotradeConsumer:
 
         futures_api.get_mark_price.assert_called_once_with("BTCUSDTM")
         spot_api.get_ticker_price.assert_not_called()
-        create_payload = self.mock_binbot_api.create_bot.call_args.args[0]
+        create_payload = self.created_payload()
         assert create_payload["market_type"] == "FUTURES"
         assert create_payload["position"] == "short"
 

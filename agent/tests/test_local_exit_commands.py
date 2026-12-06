@@ -335,10 +335,12 @@ def test_configure_fixed_target_disables_trailing_and_preserves_stop_and_sizing(
     api.client.edit_bot.return_value = BotResponse(message="Saved")
     api.client.activate_bot.return_value = BotResponse(message="Updated")
     assert api.configure_fixed_take_profit(bot, target) == saved
-    payload = api.client.edit_bot.call_args.args[1]
-    assert payload["trailing"] is False and payload["take_profit"] == 1
-    assert payload["stop_loss"] == bot.stop_loss
-    assert payload["fiat_order_size"] == bot.fiat_order_size
+    # Only the two fields that change are sent; the stop and sizing stay as saved.
+    assert api.client.edit_bot.call_args.args == (bot.id,)
+    assert api.client.edit_bot.call_args.kwargs == {
+        "trailing": False,
+        "take_profit": 1,
+    }
     api.client.activate_bot.assert_called_once_with(str(bot.id))
 
 
