@@ -216,6 +216,10 @@ class ProductionApi:
     ) -> BotBase:
         """Reuse account sizing and leverage; protection comes from the skill.
 
+        The snapped entry is sent as ``entry_price``: Binbot anchors its fresh
+        order-book entry on it, rejects the entry once the book has crossed the
+        invalidation, and keeps the stop at the invalidation after the fill.
+
         Entry and invalidation are snapped to the tick stored in Binbot's symbol
         table, which is re-ingested from KuCoin. They round away from each other,
         so the stop distance is never shorter than decided. Percentages are
@@ -263,6 +267,7 @@ class ProductionApi:
             mode="manual",
             market_type=MarketType.FUTURES,
             position=Position(position),
+            entry_price=entry,
             fiat="USDT",
             quote_asset=QuoteAssets.USDT,
             fiat_order_size=settings.base_order_size,

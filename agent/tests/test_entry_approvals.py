@@ -90,6 +90,8 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     )
     assert p.fiat_order_size == 10
     assert p.futures_leverage == 2
+    assert p.entry_price == 100
+    assert p.entry_mode == "immediate"
     assert p.stop_loss == 4
     assert p.trailing is True
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
@@ -129,6 +131,8 @@ def test_long_levels_snap_to_the_stored_tick_without_shortening_the_stop(entry_a
     # Long: entry rounds up to 100.124 and invalidation down to 96.987, so the
     # distance grows to 3.137. 3.137 / 100.124 = 3.1331% -> 3.13 (rounded down).
     assert p.stop_loss == 3.13
+    # Binbot anchors the entry band and the planned invalidation on this price.
+    assert p.entry_price == 100.124
     # Percentages round down to two decimals with pybinbot's round_numbers.
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
 
