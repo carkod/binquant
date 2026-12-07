@@ -64,7 +64,8 @@ Translate the user's request into an exact bot or symbol and one target mode:
 
 `--symbol SYMBOL` may replace `--bot-id`; it uses the same newest-bot selection
 as panic. Require an explicitly requested price, percentage or break-even mode;
-do not choose a target from routine exit assessment policy.
+routine model assessments do not choose fixed targets. The scheduled 36-hour
+fallback below is a separate deterministic rule authorized by the user.
 
 The command disables trailing and saves the fixed take-profit setting through
 BinbotApi's edit/activate flow. It preserves the emergency stop and sizing. The
@@ -104,6 +105,28 @@ records. After verifying production state, `release --bot-id UUID` releases a
 stranded or uncertain operation; then explicitly cancel or reconfigure its target.
 
 ## Recurring assessments and status notices
+
+A scheduled cycle checks active managed `agent` and legacy `terminal` futures
+bots for the age fallback before model analysis, preserving explicit scope filters.
+After 36 hours from `deal.opening_timestamp` (milliseconds), a position with
+unleveraged directional price return **−1% <= return < +1%** is switched to a
+fee-adjusted break-even take-profit target. Missing opening times do not qualify;
+creation time and leverage are not used in this test. Fresh public price and the
+selected bot are rechecked before the configuration is claimed.
+
+This uses the same local take-profit flow: trailing is disabled, emergency stop
+and sizing are preserved, and the persisted target is checked immediately and on
+subsequent cycles. It does not issue an unconditional panic close. A target
+already reached can execute through the normal take-profit check. There is no
+model call for a target-managed bot. Telegram reports automatic configuration
+with a dashboard link when delivery is enabled; delivery being off does not
+disable the deterministic fallback. Existing targets, cancellations and unresolved
+operations take precedence, and uncertain writes are never automatically repeated.
+
+Break-even estimates incurred costs and the closing fee at configuration time;
+later funding and slippage can change the final result. This policy does not
+guarantee release of funds at hour 36. A separate server-side streaming panic-close
+rule must be coordinated there; the local target cannot override that rule.
 
 A normal assessment invocation runs immediately, then every 15 minutes until
 stopped. Preserve explicit filters (`--symbol` or `--bot-id`) and notification

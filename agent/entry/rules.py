@@ -1,7 +1,7 @@
 """Moonshot/Skyfall entry gates and trend quality over production evidence."""
 
 from itertools import pairwise
-from math import isfinite
+from math import inf, isfinite
 from statistics import median
 from typing import Any
 
@@ -36,6 +36,11 @@ PRICE_CROSSING_PENALTY_CAP = 20
 # The 15m count is the only one that can block. When it cannot be computed the
 # block cannot be checked, so the entry pays one soft gate instead.
 UNKNOWN_15M_CROSSING_PENALTY = 15
+# Score-only checks against a spike that is already fading. Each costs
+# PRICE_ACTION_PENALTY; neither blocks an entry.
+ADVERSE_DRIFT_PCT = 0.5
+SPIKE_FADE_PCT = 3.0
+PRICE_ACTION_PENALTY = 10
 
 
 def price_crossing_quality(
@@ -604,6 +609,49 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
         "max_range_vs_median_1h": range_expansion,
         "wick_share_1h": wick_share,
         "soft_penalties": reasons,
+    }
+
+
+def price_action_quality(evidence: dict, position: str, now: float) -> dict:
+    """Penalize a price that is already moving against the entry direction.
+
+    Adverse drift: the live price sits beyond ADVERSE_DRIFT_PCT on the wrong
+    side of the last completed short-interval close, so the prepared candles are
+    behind the market. Spike fade: the live price has retreated by at least
+    SPIKE_FADE_PCT from the extreme of the last hour, which is buying (or
+    selling) into a move that has already reversed. When the path or the price
+    is unavailable the checks cannot run and cost nothing; trend_quality already
+    penalizes a missing one-hour path.
+    """
+    selected = _one_hour_trend_rows(evidence["candles"], now)
+    live = (evidence.get("contract") or {}).get("lastTradePrice")
+    if selected is None or not isinstance(live, (int, float)) or not 0 < live < inf:
+        return {"soft_penalties": [], "penalty_points": 0}
+    minutes, rows = selected
+    direction = -1 if position == Position.short else 1
+    last_close = rows[-1][4]
+    drift_pct = (live - last_close) / last_close * 100 * direction
+    extreme = (
+        min(row[3] for row in rows) if direction < 0 else max(row[2] for row in rows)
+    )
+    fade_pct = (live - extreme) / extreme * 100 * -direction
+    reasons = []
+    if drift_pct < -ADVERSE_DRIFT_PCT:
+        reasons.append(
+            f"Price {abs(drift_pct):.2f}% beyond the last {minutes}m close against "
+            f"the entry (-{PRICE_ACTION_PENALTY} score)"
+        )
+    if fade_pct >= SPIKE_FADE_PCT:
+        reasons.append(
+            f"Price {fade_pct:.2f}% back from the one-hour extreme, a fading move "
+            f"(-{PRICE_ACTION_PENALTY} score)"
+        )
+    return {
+        "source_interval_minutes": minutes,
+        "drift_vs_last_close_pct": drift_pct,
+        "retreat_from_one_hour_extreme_pct": fade_pct,
+        "soft_penalties": reasons,
+        "penalty_points": PRICE_ACTION_PENALTY * len(reasons),
     }
 
 

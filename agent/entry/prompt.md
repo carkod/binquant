@@ -25,6 +25,13 @@ already included in the supplied score; never apply them twice. Missing shorter
 history remains unknown and is disclosed, with no invented zero count. Include
 the counts and deductions in the brief reasoning.
 
+The worker also deducts 10 points when the live price is more than 0.5% beyond
+the last completed short-interval close against the entry, and 10 points when it
+has retreated 3% or more from the one-hour extreme (a spike that is already
+fading). `evidence.price_action_quality` shows both measures. These are score
+deductions only, already included in the supplied score. Never apply them twice
+and never turn them into HOLD reasons.
+
 Positive values support longs; negative values support shorts; zero or unknown
 has no vote. Book pressure and tape are distinct observations. Do not count
 market CVD or multiple symbol CVD windows as additional votes. Recent tape is a

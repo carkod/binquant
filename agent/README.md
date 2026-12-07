@@ -120,6 +120,12 @@ Stale or unavailable rankings do not hide a funds hold. For funded accounts,
 ranking failures still block candidate preparation, and invalid snapshots are never saved.
 Exit cycles with no active bots in scope also skip model and market-data preparation,
 while local take-profit and bot-status checks continue.
+Scheduled exits switch managed positions aged at least 36 hours with unleveraged
+price returns from −1% inclusive to +1% exclusive to a fee-adjusted break-even
+take-profit target, preserving existing target choices and cancellations. This
+disables trailing and uses the existing local target monitor, without a model call
+or unconditional panic close. A target still needs to be reached; a separate
+streaming age-based panic-close rule must be coordinated in that service.
 Entry messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
 with available USDT funds above the score. They have no action buttons. Trailing is always on for new entry bots,
@@ -164,6 +170,11 @@ exponential score penalties. Where 15m history is missing, stale or has gaps,
 the hard threshold cannot be checked, so the candidate loses 15 points (one soft
 gate); unknown 5m and 3m counts cost nothing. A rejected candidate
 is recorded as a hold and is not announced on Telegram. The decision policy is in `agent/entry/prompt.md`.
+
+Entry also deducts 10 points when the live price is more than 0.5% beyond the
+last completed short-interval close against the entry direction, and 10 points
+when it has retreated 3% or more from the one-hour extreme (a fading spike).
+Both are score-only and cost nothing when the one-hour path or price is unknown.
 
 ## Scheduled model and input size
 

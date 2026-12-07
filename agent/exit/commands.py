@@ -14,11 +14,68 @@ from agent.entry.worker import reconcile_uncertain_entries
 from agent.exit.worker import reconcile_uncertain_exits
 from agent.shared.config import Config
 from agent.shared.production import (
+    MANAGED_MANUAL_BOT_NAMES,
     ProductionApi,
     UnconfirmedWriteError,
     validate_manual_bot,
 )
 from agent.shared.store import ExitOperationKind, WorkflowStore
+
+STALE_POSITION_HOURS = 36
+STALE_POSITION_SECONDS = STALE_POSITION_HOURS * 60 * 60
+
+
+def stale_position_age(bot: BotModel, now: float) -> bool:
+    opened = bot.deal.opening_timestamp
+    return opened > 0 and now * 1000 - opened >= STALE_POSITION_SECONDS * 1000
+
+
+async def process_stale_positions(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    config: Config,
+    *,
+    symbol: str | None = None,
+    bot_id: UUID | None = None,
+) -> list[dict]:
+    """Arm break-even targets for aged, low-conviction managed positions."""
+    # An explicit target or cancellation wins over the automatic age policy.
+    existing = {
+        row["bot_id"] for row in store.take_profit_targets(include_inactive=True)
+    }
+    results = []
+    for bot in await asyncio.to_thread(api.active_futures_bots):
+        if (
+            bot.name not in MANAGED_MANUAL_BOT_NAMES
+            or str(bot.id) in existing
+            or (symbol and bot.pair != symbol.upper())
+            or (bot_id is not None and bot.id != bot_id)
+            or not stale_position_age(bot, time())
+        ):
+            continue
+        try:
+            result = await take_profit(
+                api,
+                store,
+                entry_store,
+                config,
+                bot_id=bot.id,
+                break_even=True,
+                stale_only=True,
+            )
+            if result["status"] != "not-stale":
+                results.append(result)
+        except Exception as error:
+            results.append(
+                {
+                    "bot_id": str(bot.id),
+                    "symbol": bot.pair,
+                    "status": "stale-target-error",
+                    "error": type(error).__name__,
+                }
+            )
+    return results
 
 
 def select_bot(
@@ -152,10 +209,15 @@ async def take_profit(
     target_price: float | None = None,
     percent: float | None = None,
     break_even: bool = False,
+    stale_only: bool = False,
 ) -> dict:
     if sum((target_price is not None, percent is not None, break_even)) != 1:
         raise ValueError("Choose a target price, profit percentage, or break-even")
     bot = await asyncio.to_thread(select_bot, api, bot_id=bot_id, symbol=symbol)
+    if stale_only and not break_even:
+        raise ValueError("Stale positions require a fee-adjusted break-even target")
+    if stale_only and not stale_position_age(bot, time()):
+        return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-stale"}
     if break_even:
         target_price = await asyncio.to_thread(api.break_even_price, bot)
     elif percent is not None:
@@ -170,6 +232,17 @@ async def take_profit(
         )
     assert target_price is not None
     direction = -1 if bot.position == Position.short else 1
+    if stale_only:
+        price = await asyncio.to_thread(api.current_price, bot.pair)
+        if not isfinite(price) or price <= 0 or bot.deal.opening_price <= 0:
+            raise ValueError("A valid current and opening price are required")
+        profit = (
+            (Decimal(str(price)) / Decimal(str(bot.deal.opening_price)) - 1)
+            * 100
+            * direction
+        )
+        if not -1 <= profit < 1:
+            return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-stale"}
     if (
         not isfinite(target_price)
         or target_price <= 0
@@ -196,8 +269,10 @@ async def take_profit(
         "opening_timestamp": bot.deal.opening_timestamp,
         "target_price": target_price,
     }
+    if stale_only:
+        payload["trigger"] = "36-hour-low-conviction"
     try:
-        store.save_take_profit_target(bot.id, payload)
+        store.save_take_profit_target(bot.id, payload, replace_existing=not stale_only)
     except Exception:
         store.finish_panic_command(
             0, command_id, status="failed", error="target-save-failed"
@@ -222,7 +297,7 @@ async def take_profit(
     store.set_take_profit_status(bot.id, "active", command_id)
     api.log(
         bot.id,
-        f"Local take-profit target {target_price:g} armed; trailing disabled; exit schedule checks every 15 minutes",
+        f"{'36-hour low-conviction' if stale_only else 'Local'} take-profit target {target_price:g} armed; trailing disabled; exit schedule checks every 15 minutes",
     )
     return {**result, "status": "target-armed", "check_interval_seconds": 900}
 

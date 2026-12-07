@@ -428,7 +428,7 @@ class ProductionApi:
         return BotBase(
             pair=symbol,
             name=ENTRY_BOT_NAME,
-            mode="manual",
+            mode="autotrade",
             market_type=MarketType.FUTURES,
             position=Position(position),
             entry_price=entry,
