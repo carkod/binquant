@@ -310,25 +310,37 @@ class WorkflowStore:
             )
         return result.rowcount == 1
 
-    def save_take_profit_target(self, bot_id: UUID, payload: dict) -> None:
+    def save_take_profit_target(
+        self, bot_id: UUID, payload: dict, *, replace_existing: bool = True
+    ) -> None:
         with closing(connect(self.path)) as db, db:
             saved = db.execute(
                 "INSERT INTO take_profit_targets VALUES (?, ?, 'configuring', NULL, ?) "
                 "ON CONFLICT(bot_id) DO UPDATE SET payload = excluded.payload, "
                 "status = 'configuring', command_id = NULL, updated_at = excluded.updated_at "
-                "WHERE take_profit_targets.status IN ('active', 'completed', 'cancelled', 'released')",
-                (str(bot_id), json.dumps(payload, allow_nan=False), time()),
+                "WHERE take_profit_targets.status IN ('active', 'completed', 'cancelled', 'released') AND ?",
+                (
+                    str(bot_id),
+                    json.dumps(payload, allow_nan=False),
+                    time(),
+                    replace_existing,
+                ),
             )
             if saved.rowcount != 1:
                 raise ValueError(
                     "Unresolved target must be inspected and explicitly released before replacement"
                 )
 
-    def take_profit_targets(self) -> list[dict]:
+    def take_profit_targets(self, *, include_inactive: bool = False) -> list[dict]:
         with closing(connect(self.path)) as db:
             rows = db.execute(
                 "SELECT bot_id, payload, status, command_id FROM take_profit_targets "
-                "WHERE status NOT IN ('completed', 'cancelled') ORDER BY bot_id"
+                + (
+                    ""
+                    if include_inactive
+                    else "WHERE status NOT IN ('completed', 'cancelled') "
+                )
+                + "ORDER BY bot_id"
             ).fetchall()
         return [
             {

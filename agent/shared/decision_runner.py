@@ -15,7 +15,7 @@ from telegram import Bot
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import entry_funds_hold, prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
-from agent.exit.commands import process_take_profit_targets
+from agent.exit.commands import process_stale_positions, process_take_profit_targets
 from agent.exit.notifications import poll_bot_status_watches
 from agent.shared.telegram_notifications import send_html_message
 from html import escape
@@ -164,12 +164,22 @@ async def assess_once(
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)
     target_results = []
     if workflow == "exit":
+        entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
         # The scope filters model assessments only. An armed target is an
         # explicit commitment: checking just the in-scope ones would leave the
         # others active on screen and never executed after a filtered restart.
         target_results = await process_take_profit_targets(
-            api, store, WorkflowStore(ENTRY_DATABASE_PATH), config
+            api, store, entry_store, config
         )
+        stale_results = await process_stale_positions(
+            api, store, entry_store, config, symbol=symbol, bot_id=bot_id
+        )
+        target_results += stale_results
+        for row in stale_results:
+            if row["status"] == "target-armed":
+                target_results += await process_take_profit_targets(
+                    api, store, entry_store, config, bot_id=UUID(row["bot_id"])
+                )
     # Explicit local targets execute even when Telegram delivery is disabled or
     # its settings endpoint is unavailable. Model-driven writes still require
     # the normal delivery preference to be read successfully.
@@ -186,25 +196,40 @@ async def assess_once(
             ]
         raise
     if workflow == "exit":
+        target_notice_statuses = {
+            "target-armed",
+            "stale-target-error",
+            "uncertain",
+            "cancelled",
+            "take-profit-closed",
+            "target-error",
+        }
         needs_notice = (
             store.watched_bot_statuses()
             or store.pending_bot_status_events()
-            or any(
-                row["status"] in {"take-profit-closed", "target-error"}
-                for row in target_results
-            )
+            or any(row["status"] in target_notice_statuses for row in target_results)
         )
         if notify and needs_notice:
             try:
                 async with Bot(config.telegram_token) as telegram:
                     await poll_bot_status_watches(telegram, store, api, config)
                     for row in target_results:
-                        if row["status"] in {"take-profit-closed", "target-error"}:
+                        if row["status"] in target_notice_statuses:
                             link = config.bot_dashboard_url(row["bot_id"])
+                            detail = (
+                                f"Target: {row['target_price']:g}"
+                                if "target_price" in row
+                                else f"Error: {escape(row.get('error', 'Unknown'))}"
+                            )
+                            outcome = (
+                                "AUTO-APPROVED · 36h fee-adjusted break-even target"
+                                if row["status"] == "target-armed"
+                                else row["status"]
+                            )
                             await send_html_message(
                                 telegram,
                                 config.chat_id,
-                                f'<b>TAKE PROFIT · <a href="{escape(link, quote=True)}">{escape(row["symbol"])}</a></b>\n{escape(row["status"])}\nTarget: {row["target_price"]:g}',
+                                f'<b>TAKE PROFIT · <a href="{escape(link, quote=True)}">{escape(row["symbol"])}</a></b>\n{escape(outcome)}\n{detail}',
                                 None,
                             )
             except Exception as error:

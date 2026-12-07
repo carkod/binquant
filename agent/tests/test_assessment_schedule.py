@@ -428,6 +428,7 @@ async def test_background_cycle_respects_explicit_account_delivery_disable(
     }
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     api = Mock()
+    api.active_futures_bots.return_value = []
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
@@ -495,6 +496,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
 
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     api = Mock()
+    api.active_futures_bots.return_value = []
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
@@ -538,6 +540,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     store = WorkflowStore(tmp_path / "entry.sqlite3")
     api = Mock()
+    api.active_futures_bots.return_value = []
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
@@ -698,6 +701,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
             reason="Observed momentum.",
         )
     api = Mock()
+    api.active_futures_bots.return_value = []
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
@@ -729,6 +733,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
 async def test_exit_scope_is_pinned_to_the_requested_uuid(bot, store, monkeypatch):
     other = bot.model_copy(update={"id": uuid4()})
     api = Mock()
+    api.active_futures_bots.return_value = []
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.active_futures_bots.return_value = [bot, other]
