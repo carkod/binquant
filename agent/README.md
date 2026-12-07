@@ -120,6 +120,12 @@ Stale or unavailable rankings do not hide a funds hold. For funded accounts,
 ranking failures still block candidate preparation, and invalid snapshots are never saved.
 Exit cycles with no active bots in scope also skip model and market-data preparation,
 while local take-profit and bot-status checks continue.
+Scheduled exits switch managed positions aged at least 36 hours with unleveraged
+price returns from −1% inclusive to +1% exclusive to a fee-adjusted break-even
+take-profit target, preserving existing target choices and cancellations. This
+disables trailing and uses the existing local target monitor, without a model call
+or unconditional panic close. A target still needs to be reached; a separate
+streaming age-based panic-close rule must be coordinated in that service.
 Entry messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
 with available USDT funds above the score. They have no action buttons. Trailing is always on for new entry bots,
