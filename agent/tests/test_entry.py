@@ -442,6 +442,106 @@ def test_unavailable_beta_still_uses_independent_breadth_direction():
     assert "BTC direction unavailable" not in context
 
 
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+@pytest.mark.parametrize(
+    "opposing,supporting,expected",
+    [
+        (501, 499, -10),
+        (799, 201, -10),
+        (800, 200, -20),
+        (899, 101, -20),
+        (900, 100, -25),
+        (1000, 0, -25),
+    ],
+)
+def test_breadth_penalty_scales_with_opposition_for_both_entry_directions(
+    position, opposing, supporting, expected
+):
+    gainers, losers = (
+        (opposing, supporting) if position == Position.short else (supporting, opposing)
+    )
+    market = entry_breadth(breadth(gainers, losers), STAMP)
+    adjustment, context = market_trend_score_adjustment(position, {}, market)
+
+    assert adjustment == expected
+    assert f"{opposing / (opposing + supporting):.1%}" in context
+    assert f"({expected} for opposition)" in context
+    assert context in gate_description({"market_trend_context": context})
+    aligned = Position.long if position == Position.short else Position.short
+    assert market_trend_score_adjustment(aligned, {}, market)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {},
+        {"gainers": None, "losers": 10},
+        {"gainers": 0, "losers": 0},
+        {"gainers": -1, "losers": 10},
+        {"gainers": float("nan"), "losers": 10},
+        {"gainers": 10, "losers": float("inf")},
+        {"gainers": "90", "losers": 10},
+        {"gainers": True, "losers": 10},
+    ],
+)
+def test_invalid_breadth_strength_keeps_existing_direction_only_penalty(counts):
+    adjustment, context = market_trend_score_adjustment(
+        Position.short, {}, {"position": Position.long, **counts}
+    )
+    assert adjustment == -10
+    assert "of market opposes entry" not in context
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+@pytest.mark.parametrize(
+    "beta,correlation,expected", [(1.2, 0.8, -35), (0.2, 0.1, -30), (None, None, -25)]
+)
+def test_extreme_breadth_and_btc_penalties_remain_independent(
+    position, beta, correlation, expected
+):
+    market = entry_breadth(
+        breadth(90, 10) if position == Position.short else breadth(10, 90), STAMP
+    )
+    adjustment, _ = market_trend_score_adjustment(
+        position,
+        {
+            "status": "unavailable" if beta is None else "available",
+            "beta": beta,
+            "correlation": correlation,
+            "consider_btc": correlation == 0.8,
+            "btc_market_trend_1h": {
+                "direction": "up" if position == Position.short else "down"
+            },
+        },
+        market,
+    )
+    assert adjustment == expected
+
+
+@pytest.mark.parametrize(
+    "gainers,losers,beta,btc_direction,base_score,expected_score",
+    [(605, 117, -0.2359, "down", 75, 55), (687, 37, 0.1391, "up", 87, 57)],
+)
+def test_extreme_breadth_opposition_reduces_recent_short_setups_to_two_times(
+    gainers, losers, beta, btc_direction, base_score, expected_score
+):
+    market = entry_breadth(breadth(gainers, losers), STAMP)
+    adjustment, _ = market_trend_score_adjustment(
+        Position.short,
+        {
+            "status": "weak",
+            "beta": beta,
+            "correlation": 0.1,
+            "consider_btc": False,
+            "btc_market_trend_1h": {"direction": btc_direction},
+        },
+        market,
+    )
+    score = base_score + adjustment
+    assert score == expected_score
+    assert entry_leverage_for_score(score) == 2
+
+
 def test_unavailable_beta_and_market_direction_add_no_adjustment():
     adjustment, context = market_trend_score_adjustment(
         "long",

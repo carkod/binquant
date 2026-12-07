@@ -207,10 +207,35 @@ def market_trend_score_adjustment(
     if breadth_direction is not None:
         breadth_opposes = breadth_direction != symbol_direction
         breadth_penalty = 10
+        opposition_share = None
+        gainers, losers = market_breadth.get("gainers"), market_breadth.get("losers")
+        if (
+            isinstance(gainers, (int, float))
+            and not isinstance(gainers, bool)
+            and isinstance(losers, (int, float))
+            and not isinstance(losers, bool)
+            and isfinite(gainers)
+            and isfinite(losers)
+            and gainers >= 0
+            and losers >= 0
+            and isfinite(gainers + losers)
+            and gainers + losers > 0
+        ):
+            opposition_share = (gainers if symbol_direction < 0 else losers) / (
+                gainers + losers
+            )
+            breadth_penalty = (
+                25 if opposition_share >= 0.9 else 20 if opposition_share >= 0.8 else 10
+            )
         if breadth_opposes:
             penalty += breadth_penalty
         adjustments.append(
             f"gainers-versus-losers breadth {'opposes' if breadth_opposes else 'supports'}"
+            + (
+                f" ({opposition_share:.1%} of market opposes entry)"
+                if breadth_opposes and opposition_share is not None
+                else ""
+            )
             + (f" (-{breadth_penalty} for opposition)" if breadth_opposes else "")
         )
 
