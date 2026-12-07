@@ -55,9 +55,13 @@ gainers-versus-losers breadth are separate signals. BTC opposition costs 10
 points with strong beta (absolute beta at least 0.5 and correlation at least
 0.6), 5 points with known beta below 0.5, and zero when beta evidence is
 unavailable or unreliable. Low beta weakens BTC's information; it does not
-reverse BTC direction. Breadth opposition independently costs 10 points,
-regardless of BTC beta. Thus both opposing signals cost 20 points for a strong
-beta candidate and 15 for a low-beta candidate; aligned signals cost nothing.
+reverse BTC direction. Breadth opposition independently costs 10 points below
+80% opposing market share, 20 points at 80%–below 90%, and 25 points at 90% or
+more, regardless of BTC beta. For shorts, opposing share is gainers divided by
+gainers plus losers; for longs, it is losers divided by that total. Missing or
+invalid counts retain the 10-point direction-only penalty. Add the independent
+BTC and breadth deductions; aligned signals cost nothing. Breadth remains a soft
+score adjustment and does not introduce another hard gate.
 Missing beta evidence does not suppress an independent breadth adjustment. Do
 not apply these adjustments again. Briefly explain the score, supporting votes,
 leaderboard and market-trend context, and main risks.

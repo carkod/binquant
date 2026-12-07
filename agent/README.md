@@ -146,7 +146,11 @@ instead of excluding a symbol. Ranks 4–10 get a small early-opportunity score
 bonus, ranks 1–3 are neutral, and missing top-ten membership gets a smaller
 penalty. BTC and market breadth are scored independently: strong beta gives a
 10-point BTC-conflict penalty, low beta gives 5 points, and breadth conflict
-costs 10 regardless of beta. Low beta weakens BTC's information; it does not
+costs 10 below 80% opposing market share, 20 at 80%–below 90%, and 25 at 90% or
+more, regardless of beta. Opposing share counts gainers for shorts and losers for
+longs, divided by gainers plus losers. Missing or invalid counts retain the
+10-point direction-only penalty. These are soft score deductions, included in
+the Telegram analysis. Low beta weakens BTC's information; it does not
 reverse BTC direction. Missing beta does not suppress a breadth penalty.
 Entry requires completed-candle directional momentum and two agreeing observations
 from book pressure, recent tape and symbol CVD. Other factors affect its score. These recommendation rules are separate
