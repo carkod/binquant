@@ -5,6 +5,7 @@ import threading
 from asyncio import CancelledError, sleep
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from datetime import date
 from decimal import ROUND_FLOOR, Decimal
 from math import isfinite
 from time import monotonic, time
@@ -291,6 +292,34 @@ class ProductionApi:
             .get_uta_service()
             .get_market_api()
         )
+        self.weekly_report_url = f"{config.api_base_url}/charts/weekly-report"
+
+    def weekly_report(self, report_date: date | None = None) -> dict[str, Any] | None:
+        """Read the stored weekly research report, or None when none is stored.
+
+        Without `report_date` Binbot returns the latest report. The endpoint is
+        public, so no service login is needed. The report schema lives in
+        Binbot (`api.charts.models.WeeklyReport`); this returns its JSON as is.
+        """
+        params = {} if report_date is None else {"report_date": report_date.isoformat()}
+        with production_errors("weekly report read"):
+            try:
+                response = self.client.request(
+                    url=self.weekly_report_url, params=params, authenticate=False
+                )
+            except HTTPError as error:
+                if error.response is not None and error.response.status_code == 404:
+                    return None
+                raise
+        report = response.get("data")
+        if not isinstance(report, dict) or not isinstance(report.get("assets"), list):
+            raise ProductionApiError("Production returned an invalid weekly report")
+        if (
+            report_date is not None
+            and report.get("report_date") != report_date.isoformat()
+        ):
+            raise ProductionApiError("Production returned a different weekly report")
+        return report
 
     def market_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
         """Read missing native futures candle intervals from KuCoin's public API."""
