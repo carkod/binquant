@@ -1,8 +1,10 @@
+from datetime import date
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from pybinbot import MarketType, Status
+from requests import HTTPError
 
 from agent.shared.production import ProductionApi, ProductionApiError
 from agent.tests.test_agent import (
@@ -32,3 +34,65 @@ def test_bot_listing_errors_keep_private_request_details_out_of_workflow_errors(
     with pytest.raises(ProductionApiError, match="bot list read failed") as caught:
         api.active_futures_bots()
     assert "private credentials" not in str(caught.value)
+
+
+def weekly_report_api(config, response=None, error=None):
+    api = ProductionApi(config)
+    api.client = Mock()
+    api.client.request.return_value = response
+    api.client.request.side_effect = error
+    return api
+
+
+def test_weekly_report_reads_the_latest_public_report_without_login(config):
+    report = {"report_date": "2026-12-06", "assets": [{"ticker": "CAKE"}]}
+    api = weekly_report_api(config, {"data": report, "error": 0})
+
+    assert api.weekly_report() == report
+    api.client.request.assert_called_once_with(
+        url="https://api.production.example/charts/weekly-report",
+        params={},
+        authenticate=False,
+    )
+
+
+def test_weekly_report_reads_one_report_date(config):
+    report = {"report_date": "2026-11-29", "assets": []}
+    api = weekly_report_api(config, {"data": report, "error": 0})
+
+    assert api.weekly_report(date(2026, 11, 29)) == report
+    assert api.client.request.call_args.kwargs["params"] == {
+        "report_date": "2026-11-29"
+    }
+
+
+def test_weekly_report_is_none_when_production_has_no_report(config):
+    api = weekly_report_api(config, error=HTTPError(response=Mock(status_code=404)))
+
+    assert api.weekly_report() is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"data": None},
+        {"data": {"report_date": "2026-12-06"}},
+        {"data": {"report_date": "2026-12-06", "assets": []}},
+    ],
+    ids=["no-report", "no-assets", "other-date"],
+)
+def test_weekly_report_rejects_an_invalid_or_different_report(config, response):
+    api = weekly_report_api(config, response)
+
+    with pytest.raises(ProductionApiError):
+        api.weekly_report(date(2026, 11, 29))
+
+
+def test_weekly_report_errors_keep_private_request_details_out(config):
+    api = weekly_report_api(
+        config, error=HTTPError("private url", response=Mock(status_code=500))
+    )
+
+    with pytest.raises(ProductionApiError, match="weekly report read failed") as caught:
+        api.weekly_report()
+    assert "private url" not in str(caught.value)
