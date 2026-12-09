@@ -37,6 +37,7 @@ from agent.entry.rules import (
     price_action_quality,
     ranked_candidates,
     trend_quality,
+    weekly_report_score_adjustment,
 )
 from agent.shared.context import build_market_context, short_momentum
 from agent.shared.production import ProductionApiError
@@ -152,6 +153,38 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     assert rank.call_args.args[1] == latest
     assert result[0]["symbol"] == SYMBOL
     assert result[0]["reason"] == ["An active futures bot already uses this symbol"]
+
+
+@pytest.mark.asyncio
+async def test_stalled_weekly_report_still_lets_preparation_select_candidates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    monkeypatch.setattr(worker, "WEEKLY_REPORT_DEADLINE_SECONDS", 0.05)
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
+    api.client.get_fastest_movers = AsyncMock(return_value=snapshot(falling=(SYMBOL,)))
+    api.client.get_market_breadth = AsyncMock(
+        return_value=MarketBreadthSeries.model_validate(breadth())
+    )
+    api.client.get_gainers_losers_series = AsyncMock(
+        return_value=[GainersLosersSnapshot.model_validate(leader())]
+    )
+    api.client.get_symbols.return_value = [SimpleNamespace(id=SYMBOL)]
+    api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]
+    api.weekly_report.side_effect = lambda: sleep(0.3)
+    rank = Mock(wraps=worker.ranked_candidates)
+    monkeypatch.setattr(worker, "ranked_candidates", rank)
+
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15), falling=(SYMBOL,)))
+
+    result = await worker.prepare_entries(api, store)
+
+    rank.assert_called_once()
+    assert result[0]["symbol"] == SYMBOL
 
 
 @pytest.mark.asyncio
@@ -389,6 +422,102 @@ def test_directional_leaderboard_score_adjustment(
     assert candidate["position"] == position
     assert candidate["leader_rank"] == leader_rank
     assert candidate["leader_score_adjustment"] == expected_adjustment
+
+
+def weekly_report(report_date="2026-11-29", **asset):
+    return {
+        "report_date": report_date,
+        "assets": [
+            {
+                "rank": 1,
+                "category": "stronger_candidate",
+                "contract_symbol": SYMBOL,
+                "verdict": "Attractive now",
+                "thesis": "Fee-funded buybacks.",
+                "spot_price_usd": 1.29,
+                **asset,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "position,category,expected",
+    [
+        (Position.long, "stronger_candidate", 10),
+        (Position.short, "stronger_candidate", -10),
+        (Position.long, "very_speculative", 5),
+        (Position.short, "very_speculative", -5),
+    ],
+)
+def test_weekly_report_listing_supports_longs_and_opposes_shorts(
+    position, category, expected
+):
+    result = weekly_report_score_adjustment(
+        position, SYMBOL, weekly_report(category=category), STAMP
+    )
+
+    assert result["score_adjustment"] == expected
+    assert result["report_date"] == "2026-11-29"
+    assert f"({expected:+d})" in result["context"]
+    # Report-date prices are not live data, so they stay out of the evidence.
+    assert "spot_price_usd" not in result["asset"]
+    assert result["asset"]["thesis"] == "Fee-funded buybacks."
+
+
+def test_weekly_report_dated_seven_days_ago_is_still_fresh():
+    result = weekly_report_score_adjustment(
+        Position.long, SYMBOL, weekly_report(report_date="2026-11-25"), STAMP
+    )
+
+    assert result["score_adjustment"] == 10
+
+
+@pytest.mark.parametrize(
+    "symbol,report",
+    [
+        ("OTHERUSDTM", weekly_report()),
+        (SYMBOL, weekly_report(report_date="2026-11-17")),
+        (SYMBOL, weekly_report(report_date="2026-11-24")),
+        (SYMBOL, weekly_report(report_date="2026-12-03")),
+        (SYMBOL, None),
+        (SYMBOL, {"report_date": "6 December", "assets": []}),
+        (SYMBOL, {"report_date": "2026-11-29", "assets": None}),
+    ],
+    ids=[
+        "unlisted",
+        "stale",
+        "eight-days-old",
+        "future",
+        "missing",
+        "bad-date",
+        "bad-assets",
+    ],
+)
+def test_weekly_report_without_a_fresh_listing_costs_nothing(symbol, report):
+    for position in (Position.long, Position.short):
+        result = weekly_report_score_adjustment(position, symbol, report, STAMP)
+
+        assert result["score_adjustment"] == 0
+        assert "no adjustment" in result["context"]
+        assert "asset" not in result
+
+
+@pytest.mark.asyncio
+async def test_unreadable_weekly_report_does_not_stop_the_assessment():
+    api = Mock()
+    api.weekly_report.side_effect = ProductionApiError("weekly report read failed")
+
+    assert await worker.read_weekly_report(api) is None
+
+
+@pytest.mark.asyncio
+async def test_stalled_weekly_report_does_not_stop_the_assessment(monkeypatch):
+    monkeypatch.setattr(worker, "WEEKLY_REPORT_DEADLINE_SECONDS", 0.05)
+    api = Mock()
+    api.weekly_report.side_effect = lambda: sleep(0.3)
+
+    assert await worker.read_weekly_report(api) is None
 
 
 def test_leaderboard_adjustment_is_smaller_than_other_soft_gates():
@@ -1586,6 +1715,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
             for i in range(21)
         ]
     api.client.get_futures_position.return_value.current_qty = 0
+    api.weekly_report.return_value = weekly_report()
     api.client.get_fastest_movers.return_value = current
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         counts
@@ -1636,6 +1766,12 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["blockers"] == []
     assert isinstance(evidence["market_trend_adjustment"], int)
     assert evidence["market_trend_context"]
+    # The weekly report lists the symbol as a stronger long-term candidate.
+    assert evidence["weekly_report"]["score_adjustment"] == (
+        10 if position == Position.long else -10
+    )
+    assert evidence["weekly_report"]["asset"]["verdict"] == "Attractive now"
+    assert evidence["weekly_report"]["context"] in gate_description(evidence)
     if opposing_flow_and_thin_book:
         assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 5
         assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 1

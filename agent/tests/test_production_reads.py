@@ -6,7 +6,11 @@ import pytest
 from pybinbot import MarketType, Status
 from requests import HTTPError
 
-from agent.shared.production import ProductionApi, ProductionApiError
+from agent.shared.production import (
+    WEEKLY_REPORT_REQUEST_TIMEOUT,
+    ProductionApi,
+    ProductionApiError,
+)
 from agent.tests.test_agent import (
     bot as bot,
     config as config,
@@ -53,6 +57,7 @@ def test_weekly_report_reads_the_latest_public_report_without_login(config):
         url="https://api.production.example/charts/weekly-report",
         params={},
         authenticate=False,
+        timeout=WEEKLY_REPORT_REQUEST_TIMEOUT,
     )
 
 

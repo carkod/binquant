@@ -117,6 +117,8 @@ def gate_description(evidence: dict) -> list[str]:
         lines.append(str(leader_context))
     if market_context := evidence.get("market_trend_context"):
         lines.append(str(market_context))
+    if report_context := _mapping(evidence.get("weekly_report")).get("context"):
+        lines.append(str(report_context))
     crossings = _mapping(evidence.get("price_crossings"))
     if summary := crossings.get("summary"):
         lines.append(str(summary))

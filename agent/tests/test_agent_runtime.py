@@ -156,6 +156,8 @@ def mock_production(api, now, bot):
         current_qty=2, symbol=bot.pair
     )
     api.client.get_signals.return_value = []
+    # No weekly research report is stored unless a test says otherwise.
+    api.weekly_report.return_value = None
     # The candidate is a tradeable Binbot symbol unless a test says otherwise.
     api.client.get_symbols.return_value = [SimpleNamespace(id=bot.pair)]
 

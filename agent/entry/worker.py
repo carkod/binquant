@@ -35,6 +35,7 @@ from agent.entry.rules import (
     ranked_candidates,
     trend_quality,
     validate_ranking,
+    weekly_report_score_adjustment,
 )
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
@@ -47,6 +48,7 @@ from agent.shared.market_wide import (
 from agent.shared.production import (
     ENTRY_BOT_NAME,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
+    WEEKLY_REPORT_DEADLINE_SECONDS,
     ProductionApi,
     ProductionApiError,
 )
@@ -258,6 +260,20 @@ async def entry_funds_hold(api: ProductionApi) -> dict | None:
     return None
 
 
+async def read_weekly_report(api: ProductionApi) -> dict | None:
+    """The weekly report is optional score context; a failed or late read costs nothing.
+
+    The read has its own deadline, shorter than the batch deadline it runs in,
+    so a stalled report never cancels the required reads beside it.
+    """
+    try:
+        async with asyncio.timeout(WEEKLY_REPORT_DEADLINE_SECONDS):
+            return await asyncio.to_thread(api.weekly_report)
+    except (ProductionApiError, TimeoutError) as error:
+        logger.warning("Weekly report unavailable (%s)", error or "timed out")
+        return None
+
+
 async def prepare_entries(
     api: ProductionApi,
     store: WorkflowStore,
@@ -299,13 +315,14 @@ async def prepare_entries(
         # Binbot's active symbols are the ones that can take new trades: not
         # delisted, scheduled for delisting, pre-market, blacklisted or in
         # cooldown. Read them first; an unreadable list stops the cycle.
-        series, history_rows, tradeable_symbols = await asyncio.gather(
+        series, history_rows, tradeable_symbols, weekly_report = await asyncio.gather(
             shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
             shared.get(
                 GAINERS_LOSERS,
                 lambda: api.client.get_gainers_losers_series(limit=48),
             ),
             asyncio.to_thread(api.client.get_symbols, active=True),
+            read_weekly_report(api),
         )
         tradeable = {symbol.id for symbol in tradeable_symbols}
         if series is None:
@@ -502,6 +519,11 @@ async def prepare_entries(
                         evidence["market_trend_context"] = market_context
                         score += market_adjustment
                         score += candidate["leader_score_adjustment"]
+                        report_quality = weekly_report_score_adjustment(
+                            candidate["position"], pair, weekly_report, time()
+                        )
+                        evidence["weekly_report"] = report_quality
+                        score += report_quality["score_adjustment"]
                     score = min(100, max(0, score))
                     if score < MIN_ENTRY_SCORE:
                         blockers.append(

@@ -127,6 +127,10 @@ def bot_status_value(status: Status | str) -> str:
 # worker thread, and a held thread keeps the whole assessment process alive.
 REQUEST_TIMEOUT_SECONDS = (5, 30)  # connect, read
 FETCH_TIMEOUT = ClientTimeout(total=30, connect=5)
+# The weekly report is optional context: its read gives up well inside the
+# 30 s batch it runs in, so a slow report cannot cancel the required reads.
+WEEKLY_REPORT_REQUEST_TIMEOUT = (3, 5)  # connect, read
+WEEKLY_REPORT_DEADLINE_SECONDS = 10
 
 # A dropped connection is retried for reads only, so one network blip does not
 # cost the run (and the ranking snapshot it would record). Read timeouts are not
@@ -305,7 +309,10 @@ class ProductionApi:
         with production_errors("weekly report read"):
             try:
                 response = self.client.request(
-                    url=self.weekly_report_url, params=params, authenticate=False
+                    url=self.weekly_report_url,
+                    params=params,
+                    authenticate=False,
+                    timeout=WEEKLY_REPORT_REQUEST_TIMEOUT,
                 )
             except HTTPError as error:
                 if error.response is not None and error.response.status_code == 404:
