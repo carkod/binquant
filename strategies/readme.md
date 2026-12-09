@@ -32,16 +32,16 @@ available when a bot executes or later exits.
 ## CVD measurement
 
 Each assessment fits a line to the latest continuous segment of 5–12 completed
-observations in a 15-bucket request. Contract buckets are one minute; aggregate
-buckets are 15 minutes. Slopes use USDT/minute for both. A positive slope with
+observations in a 15-bucket request. Contract buckets are one minute and slopes
+use USDT/minute. A positive slope with
 Pearson r >= 0.70 is `rising`, a negative slope with r <= -0.70 is `falling`,
 and other valid results are `no_direction`. The threshold measures consistency,
 not movement size or trading confidence. Constant series have slope and r zero.
 
 Stale checkpoints, insufficient coverage and request failures produce
 `unavailable`, preserving the reason rather than inventing a flat reading.
-Trailing unfinished buckets are excluded; fits never cross gaps, multiplier or
-universe changes, or a CVD reset. Thresholds and calculation rules live in
+Trailing unfinished buckets are excluded; fits never cross gaps, multiplier
+changes, or a CVD reset. Thresholds and calculation rules live in
 [shared/cvd.py](../shared/cvd.py). The CVD clients and response models require
 published pybinbot >= 2.1.4; the project's declared minimum and lockfile include
 that functionality.

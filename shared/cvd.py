@@ -8,7 +8,7 @@ from math import fsum, isfinite, sqrt
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from pybinbot.models.cvd import CvdAggregateResponse
+    from pybinbot.models.cvd import CvdSymbolResponse
 
 
 CVD_PEARSON_THRESHOLD = 0.70
@@ -33,7 +33,7 @@ class CvdDirection:
 
 
 def calculate_cvd_direction(
-    snapshot: CvdAggregateResponse,
+    snapshot: CvdSymbolResponse,
     *,
     interval_seconds: int,
     now_seconds: float,
@@ -41,8 +41,8 @@ def calculate_cvd_direction(
 ) -> CvdDirection:
     """Fit the latest continuous completed segment, using at most 12 points.
 
-    Symbol buckets span one minute; market buckets span 15 minutes. Both return
-    slopes in USDT/minute and the same dimensionless Pearson score. Ignore
+    `interval_seconds` is the bucket width (one minute for contract CVD); slopes
+    are USDT/minute with a dimensionless Pearson score. Ignore
     trailing unfinished buckets, never bridge missing coverage or reset/contract
     changes, and distinguish unavailable evidence from a measured flat series.
     The 0.70 threshold describes linear consistency, not economic magnitude.

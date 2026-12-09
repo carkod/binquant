@@ -93,8 +93,8 @@ Profit preservation after meaningful gains:
   lower activation. Assess completed short-timeframe price action first. Use BTC
   direction only when `btc_risk.consider_btc=true`, reversing its implication
   for inverse beta; weak BTC relationship is not evidence that BTC moves in the
-  opposite direction. Evaluate market breadth and market CVD independently,
-  disclose their coverage/timestamps, and increase concern when they conflict
+  opposite direction. Evaluate market breadth independently, disclose its
+  coverage/timestamp, and increase concern when it conflicts
   with the bot's direction and price structure is also weakening. A strong
   relationship to BTC can increase the weight of a BTC conflict, while weak
   beta should reduce BTC's weight rather than establish an inverse relationship.
@@ -171,7 +171,7 @@ at least one meaningful change of 0.25 points is required for a proposal.
 
 Consider all supplied timeframes, ATR, Bollinger bands, moving averages, RSI,
 MACD, macro/micro direction and oscillation, symbol metadata, contract funding/
-open-interest/volume information, market breadth, symbol and market CVD, taker
+open-interest/volume information, market breadth, symbol CVD, taker
 buy/sell notionals and coverage, tape pressure, spread, order-book imbalance,
 depth relative to actual position notional, fees, position direction and PnL.
 Missing/partial/gapped observations are not zeros. Do not claim that a single

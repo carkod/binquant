@@ -7,7 +7,7 @@ from typing import Any
 
 # Only slow sources belong here: breadth and the gainers/losers series are
 # sampled by a 15-minute cron, and the ranking follows the same cadence. Fast
-# sources (market CVD, BTC) are always read fresh for every candidate. The TTL
+# sources (BTC) are always read fresh for every candidate. The TTL
 # stays far below the sampling interval, so a reused value is the value a new
 # read would return, bar a sample landing in between.
 MARKET_WIDE_TTL_SECONDS = 30.0

@@ -53,26 +53,6 @@ def test_direction_allows_rebounds_and_distinguishes_chop_and_constant_cvd(
         assert result.pearson_r == 0
 
 
-def test_symbol_and_market_direction_use_same_score_and_slope_units():
-    values = [0, 3, 1, 5, 6, 9]
-    symbol = calculate_cvd_direction(
-        cvd_snapshot(values, now=NOW), interval_seconds=60, now_seconds=NOW.timestamp()
-    )
-    market = calculate_cvd_direction(
-        cvd_snapshot(values, now=NOW, interval_seconds=900),
-        interval_seconds=900,
-        now_seconds=NOW.timestamp(),
-    )
-
-    assert symbol.direction == market.direction == "rising"
-    assert symbol.pearson_r == pytest.approx(market.pearson_r)
-    assert market.slope_usdt_per_minute is not None
-    assert symbol.slope_usdt_per_minute == pytest.approx(
-        market.slope_usdt_per_minute * 15
-    )
-    assert symbol.window_end != market.window_end
-
-
 @pytest.mark.parametrize("scale,offset", [(1, -10000), (1000000, 20000), (0.001, 0)])
 def test_pearson_direction_is_invariant_to_symbol_scale_and_cvd_rebasing(scale, offset):
     values = [10, 8, 9, 5, 4, 2]

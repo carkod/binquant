@@ -309,11 +309,6 @@ def make_context(
             get_cvd_symbol=AsyncMock(
                 return_value=cvd_snapshot([5, 4, 3, 2, 1, 0], now=NOW)
             ),
-            get_cvd_aggregate=AsyncMock(
-                return_value=cvd_snapshot(
-                    [5, 4, 3, 2, 1, 0], now=NOW, interval_seconds=900
-                )
-            ),
         ),
     )
 
@@ -477,7 +472,6 @@ async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> 
     assert "recovery_params" in value.bot_params.model_fields_set
     assert indicators["entry_reason"] == "lower_high_breakdown"
     assert indicators["cvd_symbol"]["direction"] == "falling"
-    assert indicators["cvd_aggregate"]["direction"] == "falling"
     assert indicators["top_gainer_watch_hours"] == 6.0
     assert indicators["current_top_gainer"] is True
     assert indicators["top_gainer_score_bonus"] == 2.0
@@ -1186,15 +1180,10 @@ async def test_strategy_uses_refined_swing_distance_and_keeps_profit_trigger(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "symbol_values,market_values",
-    [
-        ([5, 4, 3, 2, 1, 0], [5, 4, 3, 2, 1, 0]),
-        ([1000, 850, 900, 700, 600, 500], [500, 400, 450, 300, 200, 100]),
-    ],
+    "symbol_values",
+    [[5, 4, 3, 2, 1, 0], [1000, 850, 900, 700, 600, 500]],
 )
-async def test_falling_symbol_and_market_cvd_allow_signal_with_evidence(
-    symbol_values, market_values
-):
+async def test_falling_symbol_cvd_allows_signal_with_evidence(symbol_values):
     baseline_context = make_context()
     await TopGainerShort(cast(Any, baseline_context)).signal(135, 140, 132, 120)
     baseline = baseline_context.dispatch_signal_record.await_args.kwargs["value"]
@@ -1202,26 +1191,16 @@ async def test_falling_symbol_and_market_cvd_allow_signal_with_evidence(
     context.binbot_api.get_cvd_symbol.return_value = cvd_snapshot(
         symbol_values, now=NOW
     )
-    context.binbot_api.get_cvd_aggregate.return_value = cvd_snapshot(
-        market_values, now=NOW, interval_seconds=900
-    )
     strategy = TopGainerShort(cast(Any, context))
 
     await strategy.signal(135, 140, 132, 120)
 
     signal = context.dispatch_signal_record.await_args.kwargs
-    symbol, market = (
-        signal["indicators"]["cvd_symbol"],
-        signal["indicators"]["cvd_aggregate"],
-    )
+    symbol = signal["indicators"]["cvd_symbol"]
     assert symbol["direction"] == "falling"
-    assert market["direction"] == "falling"
     assert symbol["slope_usdt_per_minute"] < 0
-    assert market["slope_usdt_per_minute"] < 0
     assert symbol["pearson_r"] <= -0.70
-    assert market["pearson_r"] <= -0.70
     assert symbol["interval_seconds"] == 60
-    assert market["interval_seconds"] == 900
     assert signal["value"].score == baseline.score
     assert signal["value"].autotrade == baseline.autotrade
     generated_defaults = {"created_at", "updated_at", "entry_expires_at"}
@@ -1232,7 +1211,6 @@ async def test_falling_symbol_and_market_cvd_allow_signal_with_evidence(
         signal["value"]
     )
     context.binbot_api.get_cvd_symbol.assert_awaited_once_with("TESTUSDTM", limit=15)
-    context.binbot_api.get_cvd_aggregate.assert_awaited_once_with(limit=15)
     message = context.telegram_notifier.dispatch_signal.await_args.args[0]
     assert f"- Score: {signal['value'].score}" in message
     assert (
@@ -1241,10 +1219,9 @@ async def test_falling_symbol_and_market_cvd_allow_signal_with_evidence(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["get_cvd_symbol", "get_cvd_aggregate"])
-async def test_failed_cvd_reduces_score_and_leverage_but_still_emits(endpoint):
+async def test_failed_cvd_reduces_score_and_leverage_but_still_emits():
     context = make_context()
-    getattr(context.binbot_api, endpoint).side_effect = RuntimeError("API unavailable")
+    context.binbot_api.get_cvd_symbol.side_effect = RuntimeError("API unavailable")
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
@@ -1252,8 +1229,7 @@ async def test_failed_cvd_reduces_score_and_leverage_but_still_emits(endpoint):
     assert signal["value"].score == 2.5
     assert signal["value"].bot_params.futures_leverage == 3
     assert signal["indicators"]["soft_score_penalty"] == 1.0
-    evidence = "cvd_aggregate" if endpoint == "get_cvd_aggregate" else "cvd_symbol"
-    assert signal["indicators"][evidence]["reason"] == "request_failed"
+    assert signal["indicators"]["cvd_symbol"]["reason"] == "request_failed"
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(
         signal["value"]
@@ -1261,7 +1237,6 @@ async def test_failed_cvd_reduces_score_and_leverage_but_still_emits(endpoint):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("aggregate", [False, True], ids=["symbol", "market"])
 @pytest.mark.parametrize(
     "values",
     [
@@ -1272,28 +1247,24 @@ async def test_failed_cvd_reduces_score_and_leverage_but_still_emits(endpoint):
         pytest.param([3, 2, 1, 0], id="insufficient_coverage"),
     ],
 )
-async def test_non_falling_cvd_is_a_score_penalty(aggregate, values):
+async def test_non_falling_cvd_is_a_score_penalty(values):
     context = make_context()
-    snapshot = cvd_snapshot(values, now=NOW, interval_seconds=900 if aggregate else 60)
-    endpoint = "get_cvd_aggregate" if aggregate else "get_cvd_symbol"
-    getattr(context.binbot_api, endpoint).return_value = snapshot
+    context.binbot_api.get_cvd_symbol.return_value = cvd_snapshot(values, now=NOW)
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
     signal = context.dispatch_signal_record.await_args.kwargs
     assert signal["value"].score == 2.5
     assert signal["value"].bot_params.futures_leverage == 3
-    assert signal["indicators"]["cvd_aggregate_score_penalty"] == float(aggregate)
-    assert signal["indicators"]["cvd_symbol_score_penalty"] == float(not aggregate)
+    assert signal["indicators"]["cvd_symbol_score_penalty"] == 1.0
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["get_cvd_symbol", "get_cvd_aggregate"])
-async def test_stale_cvd_emits_once_with_penalty_and_consumes_the_setup(endpoint):
+async def test_stale_cvd_emits_once_with_penalty_and_consumes_the_setup():
     context = make_context()
-    snapshot = getattr(context.binbot_api, endpoint).return_value
+    snapshot = context.binbot_api.get_cvd_symbol.return_value
     snapshot.stale = True
     strategy = TopGainerShort(cast(Any, context))
 
@@ -1346,7 +1317,6 @@ async def test_failed_liquidity_still_checks_cvd_and_emits_at_lower_leverage(rea
     assert signal["indicators"]["liquidity_assessed_notional"] == 24.0
     context.assess_futures_liquidity.assert_awaited_once_with(24.0)
     context.binbot_api.get_cvd_symbol.assert_awaited_once()
-    context.binbot_api.get_cvd_aggregate.assert_awaited_once()
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
     message = context.telegram_notifier.dispatch_signal.await_args.args[0]
@@ -1355,20 +1325,19 @@ async def test_failed_liquidity_still_checks_cvd_and_emits_at_lower_leverage(rea
 
 
 @pytest.mark.asyncio
-async def test_soft_penalties_stack_and_floor_score_at_minimum_leverage():
+async def test_liquidity_and_cvd_penalties_stack_and_lower_leverage():
     context = make_context()
     context.assess_futures_liquidity.return_value = LiquidityAssessment(
         False, "spread_too_wide"
     )
     context.binbot_api.get_cvd_symbol.return_value.stale = True
-    context.binbot_api.get_cvd_aggregate.return_value.stale = True
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
     signal = context.dispatch_signal_record.await_args.kwargs
     assert signal["indicators"]["score_before_soft_penalties"] == 3.5
-    assert signal["indicators"]["soft_score_penalty"] == 3.0
-    assert signal["value"].score == pytest.approx(0.8)
-    assert signal["value"].bot_params.futures_leverage == 1
-    assert signal["indicators"]["futures_leverage"] == 1
+    assert signal["indicators"]["soft_score_penalty"] == 2.0
+    assert signal["value"].score == pytest.approx(1.5)
+    assert signal["value"].bot_params.futures_leverage == 2
+    assert signal["indicators"]["futures_leverage"] == 2
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
 
 
