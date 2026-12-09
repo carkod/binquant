@@ -119,32 +119,23 @@ class TopGainerShort:
         self.strategy_cooldowns = cls.strategy_cooldowns
         self._last_emitted_confirmation_open_time: int | None = None
 
-    async def assess_cvd_direction(self, *, aggregate: bool = False) -> CvdDirection:
-        """Fetch recorded CVD direction, returning unavailable evidence on failure."""
-        interval_seconds = 15 * 60 if aggregate else 60
+    async def assess_cvd_direction(self) -> CvdDirection:
+        """Fetch recorded symbol CVD direction, returning unavailable evidence on failure."""
+        interval_seconds = 60
         try:
-            if aggregate:
-                snapshot = await self.ti.binbot_api.get_cvd_aggregate(
-                    limit=self.CVD_REQUEST_LIMIT
-                )
-            else:
-                symbol_snapshot = await self.ti.binbot_api.get_cvd_symbol(
-                    self.symbol, limit=self.CVD_REQUEST_LIMIT
-                )
-                if symbol_snapshot.symbol != self.symbol:
-                    return CvdDirection(
-                        "unavailable", "symbol_mismatch", interval_seconds
-                    )
-                snapshot = symbol_snapshot
+            snapshot = await self.ti.binbot_api.get_cvd_symbol(
+                self.symbol, limit=self.CVD_REQUEST_LIMIT
+            )
+            if snapshot.symbol != self.symbol:
+                return CvdDirection("unavailable", "symbol_mismatch", interval_seconds)
             return calculate_cvd_direction(
                 snapshot, interval_seconds=interval_seconds, now_seconds=time()
             )
         except Exception as error:
             logging.warning(
-                "%s %s %s CVD unavailable (%s)",
+                "%s %s symbol CVD unavailable (%s)",
                 self.ALGO,
                 self.symbol,
-                "aggregate" if aggregate else "symbol",
                 type(error).__name__,
             )
             return CvdDirection("unavailable", "request_failed", interval_seconds)
@@ -464,33 +455,26 @@ class TopGainerShort:
         liquidity_assessed_notional = fiat_order_size * self.futures_leverage_for_score(
             score_before_soft_penalties
         )
-        liquidity, cvd_symbol, cvd_aggregate = await gather(
+        liquidity, cvd_symbol = await gather(
             self.ti.assess_futures_liquidity(liquidity_assessed_notional),
             self.assess_cvd_direction(),
-            self.assess_cvd_direction(aggregate=True),
         )
         liquidity_penalty = 0.0 if liquidity.allowed else self.LIQUIDITY_SCORE_PENALTY
         symbol_cvd_penalty = (
             0.0 if cvd_symbol.direction == "falling" else self.CVD_SCORE_PENALTY
         )
-        aggregate_cvd_penalty = (
-            0.0 if cvd_aggregate.direction == "falling" else self.CVD_SCORE_PENALTY
-        )
-        soft_score_penalty = (
-            liquidity_penalty + symbol_cvd_penalty + aggregate_cvd_penalty
-        )
+        soft_score_penalty = liquidity_penalty + symbol_cvd_penalty
         score = round_numbers(
             max(self.MIN_SCORE, score_before_soft_penalties - soft_score_penalty), 4
         )
         futures_leverage = self.futures_leverage_for_score(score)
         if soft_score_penalty:
             logging.info(
-                "%s %s soft penalties: liquidity=%s symbol_cvd=%s aggregate_cvd=%s score=%s leverage=%sx",
+                "%s %s soft penalties: liquidity=%s symbol_cvd=%s score=%s leverage=%sx",
                 self.ALGO,
                 self.symbol,
                 liquidity.reason,
                 cvd_symbol.direction,
-                cvd_aggregate.direction,
                 score,
                 futures_leverage,
             )
@@ -526,12 +510,10 @@ class TopGainerShort:
             "score_before_soft_penalties": score_before_soft_penalties,
             "liquidity_score_penalty": liquidity_penalty,
             "cvd_symbol_score_penalty": symbol_cvd_penalty,
-            "cvd_aggregate_score_penalty": aggregate_cvd_penalty,
             "soft_score_penalty": soft_score_penalty,
             "order_book_liquidity": asdict(liquidity),
             "liquidity_assessed_notional": liquidity_assessed_notional,
             "cvd_symbol": asdict(cvd_symbol),
-            "cvd_aggregate": asdict(cvd_aggregate),
             "futures_leverage": futures_leverage,
             "futures_leverage_score_min": round_numbers(self.MIN_SCORE, 4),
             "futures_leverage_score_max": self.MAX_SCORE,

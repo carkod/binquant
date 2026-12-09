@@ -74,11 +74,11 @@ def candle_rows(now, minutes=15, count=120):
     ]
 
 
-def cvd_payload(now, *, symbol=True):
-    step = 60 if symbol else 900
+def cvd_payload(now):
+    step = 60
     end = int(now) // step * step
     rows = []
-    for index in range(720 if symbol else 48):
+    for index in range(720):
         stamp = end - (index + 1) * step
         rows.append(
             {
@@ -88,7 +88,7 @@ def cvd_payload(now, *, symbol=True):
                 "cvd": 100.0,
                 "expected_symbols": 1,
                 "covered_symbols": 1,
-                "observed_minutes": 1 if symbol else 15,
+                "observed_minutes": 1,
                 "complete": True,
                 "gap": False,
                 "current": False,
@@ -132,16 +132,13 @@ def mock_production(api, now, bot):
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     from pybinbot import FastestMoversSnapshot
-    from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
+    from pybinbot.models.cvd import CvdSymbolResponse
     from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
         GetPositionDetailsResp,
     )
 
     api.client.get_cvd_symbol = AsyncMock(
         return_value=CvdSymbolResponse.model_validate(cvd_payload(now))
-    )
-    api.client.get_cvd_aggregate = AsyncMock(
-        return_value=CvdAggregateResponse.model_validate(cvd_payload(now, symbol=False))
     )
     api.client.get_market_breadth = AsyncMock(return_value=None)
     api.client.get_fastest_movers = AsyncMock(
@@ -222,7 +219,7 @@ def test_cvd_uses_wall_clock_windows_and_preserves_missing_coverage():
     now = time()
     payload = cvd_payload(now)
     payload["data"] = payload["data"][:-60]
-    result = cvd_context(payload, now, symbol=True)
+    result = cvd_context(payload, now)
     assert result["windows"]["60"]["coverage"] == 0
     assert result["windows"]["60"]["buy_usdt"] is None
     assert result["windows"]["180"]["coverage"] == pytest.approx(2 / 3)
@@ -266,7 +263,7 @@ async def test_production_context_includes_live_position_risk_and_all_available_
     assert set(evidence["candles"]) == {"3", "5", "15", "60", "1440"}
     assert {
         "exchange_position",
-        "market_cvd",
+        "symbol_cvd",
         "symbol_metadata",
         "btc_risk",
         "derivatives",
@@ -618,7 +615,7 @@ def test_uncovered_cvd_minutes_are_not_treated_as_usable_flow():
         row["covered_symbols"] = 0
         row["gap"] = True
         row["complete"] = False
-    assert cvd_context(payload, now, symbol=True)["windows"]["60"]["coverage"] == 0
+    assert cvd_context(payload, now)["windows"]["60"]["coverage"] == 0
 
 
 @pytest.mark.asyncio
@@ -716,7 +713,6 @@ async def test_context_sources_are_fetched_concurrently():
 
     for name in (
         "get_cvd_symbol",
-        "get_cvd_aggregate",
         "get_market_breadth",
         "get_fastest_movers",
         "get_gainers_losers_series",
@@ -738,18 +734,17 @@ async def test_one_failing_context_source_only_warns_for_that_source():
     api = Mock()
     mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
     api.client.get_futures_position.return_value.current_qty = 0
-    api.client.get_cvd_aggregate = AsyncMock(side_effect=RuntimeError("down"))
+    api.client.get_cvd_symbol = AsyncMock(side_effect=RuntimeError("down"))
     api.client.get_fastest_movers = AsyncMock(side_effect=TimeoutError())
     api.client.get_signals.side_effect = ValueError("down")
     snapshot = market_snapshot(now)
 
     evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
 
-    assert evidence["market_cvd"] is None
+    assert evidence["symbol_cvd"] is None
     assert evidence["leadership"] is None
-    assert evidence["symbol_cvd"] is not None
     assert evidence["exchange_position"] is not None
-    assert "market_cvd unavailable: RuntimeError" in evidence["warnings"]
+    assert "symbol_cvd unavailable: RuntimeError" in evidence["warnings"]
     assert "Market leadership unavailable: TimeoutError" in evidence["warnings"]
     assert "Stored positioning unavailable: ValueError" in evidence["warnings"]
 
@@ -820,7 +815,6 @@ async def test_slow_market_wide_reads_are_shared_but_fast_sources_stay_fresh():
     assert api.client.get_fastest_movers.await_count == 1
     assert api.client.get_gainers_losers_series.await_count == 1
     # Fast-moving or per-symbol sources are read again for every candidate.
-    assert api.client.get_cvd_aggregate.await_count == 3
     assert api.client.get_cvd_symbol.await_count == 3
     assert api.client.get_futures_position.call_count == 3
     assert api.client.get_signals.call_count == 3

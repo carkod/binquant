@@ -306,19 +306,15 @@ def flow_liquidity_quality(evidence: dict, position: str) -> dict:
     direction = -1 if position == Position.short else 1
     flow_penalties = []
     flow_points = 0
-    for name, points in (("symbol_cvd", 5), ("market_cvd", 2)):
-        cvd = evidence.get(name) or {}
-        if cvd.get("stale", True):
-            continue
-        if any(
-            (window := cvd.get("windows", {}).get(minutes, {})).get("coverage", 0)
-            >= 0.8
-            and (delta := window.get("delta_usdt")) is not None
-            and delta * direction < 0
-            for minutes in ("15", "60")
-        ):
-            flow_penalties.append(f"Opposing {name} direction (-{points})")
-            flow_points += points
+    cvd = evidence.get("symbol_cvd") or {}
+    if not cvd.get("stale", True) and any(
+        (window := cvd.get("windows", {}).get(minutes, {})).get("coverage", 0) >= 0.8
+        and (delta := window.get("delta_usdt")) is not None
+        and delta * direction < 0
+        for minutes in ("15", "60")
+    ):
+        flow_penalties.append("Opposing symbol_cvd direction (-5)")
+        flow_points += 5
     liquidity = evidence["liquidity"]
     tape = liquidity["tape"]
     tape_seconds = tape["newest_at"] - tape["oldest_at"]

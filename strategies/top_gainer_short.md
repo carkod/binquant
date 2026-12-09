@@ -42,7 +42,6 @@ The score combines the following components:
 | Each six-hour current-price crossing, up to two | -0.1 |
 | Failed or unavailable liquidity assessment | -1.0 |
 | Non-falling or unavailable symbol CVD | -1.0 |
-| Non-falling or unavailable aggregate CVD | -1.0 |
 
 Stretch comparisons use at least 14 daily candles preceding the last seven-day
 window. Missing optional ranking or daily history does not invent bonus points.
@@ -57,11 +56,12 @@ bounds in signal indicators. Initial margin comes from the autotrade settings'
 ## Liquidity and CVD
 
 Liquidity and CVD are soft score checks. The strategy reads
-`/charts/cvd-symbol`, `/charts/cvd-aggregate`, and the order book concurrently
-after the structural entry checks pass. Falling CVD requires a negative
-regression slope and Pearson r <= -0.70. Each non-falling or unavailable CVD
-assessment deducts one score point, independently of the one-point liquidity
-penalty.
+`/charts/cvd-symbol` and the order book concurrently after the structural entry
+checks pass. Falling CVD requires a negative regression slope and Pearson
+r <= -0.70. A non-falling or unavailable symbol CVD assessment deducts one score
+point, independently of the one-point liquidity penalty. Market-wide CVD is no
+longer used: it was almost always flat, so it deducted a point from most signals
+without separating them.
 
 Liquidity is assessed at the notional implied by the score before soft
 penalties; the final submitted notional can only be smaller or equal. The

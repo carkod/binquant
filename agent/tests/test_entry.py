@@ -1401,10 +1401,6 @@ def flow_evidence():
             "stale": False,
             "windows": {"60": {"coverage": 1, "delta_usdt": -100}},
         },
-        "market_cvd": {
-            "stale": False,
-            "windows": {"60": {"coverage": 1, "delta_usdt": -100}},
-        },
         "liquidity": {
             "book": {
                 "spread_bps": 100,
@@ -1425,21 +1421,20 @@ def flow_evidence():
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
 @pytest.mark.parametrize(
-    "seconds,count,expected", [(60, 20, 10), (59, 20, 8), (60, 19, 8)]
+    "seconds,count,expected", [(60, 20, 8), (59, 20, 6), (60, 19, 6)]
 )
 def test_opposing_flow_is_bounded_and_brief_tape_is_context_only(
     flow_evidence, position, seconds, count, expected
 ):
     if position == Position.short:
-        for name in ("symbol_cvd", "market_cvd"):
-            flow_evidence[name]["windows"]["60"]["delta_usdt"] *= -1
+        flow_evidence["symbol_cvd"]["windows"]["60"]["delta_usdt"] *= -1
         flow_evidence["liquidity"]["book"]["depth"]["25"]["imbalance"] *= -1
         flow_evidence["liquidity"]["tape"]["imbalance"] *= -1
     tape = flow_evidence["liquidity"]["tape"]
     tape.update(oldest_at=STAMP - seconds, count=count)
     quality = flow_liquidity_quality(flow_evidence, position)
     assert quality["flow_penalty_points"] == expected
-    assert quality["tape_representative"] is (expected == 10)
+    assert quality["tape_representative"] is (expected == 8)
     assert quality["tape_window_seconds"] == seconds
 
 
@@ -1461,7 +1456,6 @@ def test_relaxed_liquidity_tolerances_have_only_capped_score_penalties(
 
 def test_unknown_or_stale_optional_flow_is_not_assumed_opposing(flow_evidence):
     flow_evidence["symbol_cvd"]["stale"] = True
-    del flow_evidence["market_cvd"]
     flow_evidence["liquidity"]["tape"]["imbalance"] = 0
     flow_evidence["liquidity"]["book"]["depth"]["25"]["imbalance"] = None
     assert (
@@ -1572,15 +1566,12 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         "buy" if position == Position.long else "sell"
     )
     if position == Position.short:
-        for name in ("get_cvd_symbol", "get_cvd_aggregate"):
-            for row in getattr(api.client, name).return_value.data:
-                row.buy, row.sell = 100, 200
+        for row in api.client.get_cvd_symbol.return_value.data:
+            row.buy, row.sell = 100, 200
     if opposing_flow_and_thin_book:
-        for name in ("get_cvd_symbol", "get_cvd_aggregate"):
-            cvd = getattr(api.client, name).return_value
-            for row in cvd.data:
-                row.buy = 100 if position == Position.long else 200
-                row.sell = 200 if position == Position.long else 100
+        for row in api.client.get_cvd_symbol.return_value.data:
+            row.buy = 100 if position == Position.long else 200
+            row.sell = 200 if position == Position.long else 100
         market.sources["book"].data.update(
             bids=[[109.9, 0.003 if position == Position.long else 0.001]],
             asks=[[110.1, 0.001 if position == Position.long else 0.003]],
@@ -1646,7 +1637,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert isinstance(evidence["market_trend_adjustment"], int)
     assert evidence["market_trend_context"]
     if opposing_flow_and_thin_book:
-        assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 7
+        assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 5
         assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 3
         assert evidence["score"] <= 90
     assert evidence["entry_confirmation"]["agreeing"] >= 2

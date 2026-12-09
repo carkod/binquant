@@ -22,7 +22,7 @@ from pybinbot import (
     Position,
     coerce_number,
 )
-from pybinbot.models.cvd import CvdAggregateResponse, CvdSymbolResponse
+from pybinbot.models.cvd import CvdSymbolResponse
 from pydantic import BaseModel
 
 from agent.shared.analysis import recommend, structure
@@ -186,22 +186,13 @@ def short_momentum(candles: list, minutes: int) -> str | None:
     return "UP" if last > first else "DOWN" if last < first else "NONE"
 
 
-def cvd_context(
-    payload: dict | CvdSymbolResponse | CvdAggregateResponse,
-    now: float,
-    *,
-    symbol: bool,
-) -> dict[str, Any]:
+def cvd_context(payload: dict | CvdSymbolResponse, now: float) -> dict[str, Any]:
     cvd = (
         payload
-        if isinstance(payload, (CvdSymbolResponse, CvdAggregateResponse))
-        else (
-            CvdSymbolResponse.model_validate(payload)
-            if symbol
-            else CvdAggregateResponse.model_validate(payload)
-        )
+        if isinstance(payload, CvdSymbolResponse)
+        else CvdSymbolResponse.model_validate(payload)
     )
-    step = 60 if symbol else 900
+    step = 60
     end = int(now) // step * step
     windows = {}
     for minutes in (15, 60, 180, 720):
@@ -417,9 +408,6 @@ async def build_market_context(
             "symbol_cvd": group.create_task(
                 attempt(api.client.get_cvd_symbol(symbol, limit=720))
             ),
-            "market_cvd": group.create_task(
-                attempt(api.client.get_cvd_aggregate(limit=48))
-            ),
             "breadth": group.create_task(
                 attempt(
                     shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14))
@@ -470,8 +458,8 @@ async def build_market_context(
             continue
         try:
             evidence[name] = (
-                cvd_context(payload, now, symbol=name == "symbol_cvd")
-                if isinstance(payload, (CvdSymbolResponse, CvdAggregateResponse))
+                cvd_context(payload, now)
+                if isinstance(payload, CvdSymbolResponse)
                 else payload.model_dump(mode="json")
                 if payload is not None
                 else None

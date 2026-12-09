@@ -34,7 +34,7 @@ and never turn them into HOLD reasons.
 
 Positive values support longs; negative values support shorts; zero or unknown
 has no vote. Book pressure and tape are distinct observations. Do not count
-market CVD or multiple symbol CVD windows as additional votes. Recent tape is a
+multiple symbol CVD windows as additional votes. Recent tape is a
 variable-duration sample, not a fixed time window; report its actual duration.
 A short but fresh sample can vote, even when it is context-only for score penalties.
 
@@ -43,7 +43,7 @@ concrete entry/invalidation prices only when the score is at least 20. Scores
 below 20 must return HOLD; no Telegram recommendation is sent. Do not impose any
 other minimum score or require a third confirmation. All other observations are optional score context:
 breadth direction, previous rankings, trend efficiency, wicks, swing confirmation,
-extension, funding, open interest, BTC, market CVD and liquidity. Do not turn them
+extension, funding, open interest, BTC and liquidity. Do not turn them
 into HOLD reasons or wait for an additional pullback/rejection. Missing optional
 observations stay unknown. Previous HOLD decisions do not veto a fresh signal.
 The worker has already applied soft penalties to `evidence.score`; do not deduct
