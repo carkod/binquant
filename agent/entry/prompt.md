@@ -62,9 +62,17 @@ gainers plus losers; for longs, it is losers divided by that total. Missing or
 invalid counts retain the 10-point direction-only penalty. Add the independent
 BTC and breadth deductions; aligned signals cost nothing. Breadth remains a soft
 score adjustment and does not introduce another hard gate.
-Missing beta evidence does not suppress an independent breadth adjustment. Do
-not apply these adjustments again. Briefly explain the score, supporting votes,
-leaderboard and market-trend context, and main risks.
+Missing beta evidence does not suppress an independent breadth adjustment.
+The weekly research report is a long-only directional bias, also applied after
+hard gates. `evidence.weekly_report` shows the result. A symbol listed in the
+latest report (at most 7 days old) adds 10 points to a long entry for a
+`stronger_candidate` and 5 for any other category, and removes the same points
+from a short entry. An unlisted symbol, or a missing or stale report, costs
+nothing. The report describes multi-year token theses, not intraday direction:
+it cannot replace the trend and flow gates, and it is never a HOLD reason. Use
+its thesis, catalyst and risks only as brief context. Do not apply these
+adjustments again. Briefly explain the score, supporting votes, leaderboard,
+market-trend and weekly report context, and main risks.
 
 Liquidity tolerances are spread up to 100 bps (1%) and at least 100 USDT displayed
 per side within 50 bps (0.5%) of mid. Beyond those tolerances, deduct 1 point for

@@ -112,6 +112,12 @@ above the Score line. Compare it with the proposal's required margin
 is unavailable, do not create a bot; send an `AUTO-APPROVAL SKIPPED` notice.
 During auto-approval, check available funds again before creating an `agent` bot.
 Parameters reuse Binbot autotrade size through published pybinbot models.
+Each cycle also reads the latest weekly research report from Binbot's public
+`/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
+listed symbol adds points to a long entry and removes them from a short entry
+(10 for a stronger candidate, 5 otherwise); a missing, unreadable or stale report
+(more than 7 days old) costs nothing and never holds an entry. The decision
+policy in `prompt.md` gives the details.
 The worker maps eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
 61–80 → 3x, and 81–100 → 5x, overriding symbol leverage. Eligible notified
 entries are created and activated automatically without an expiry window.

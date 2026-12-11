@@ -152,6 +152,11 @@ longs, divided by gainers plus losers. Missing or invalid counts retain the
 10-point direction-only penalty. These are soft score deductions, included in
 the Telegram analysis. Low beta weakens BTC's information; it does not
 reverse BTC direction. Missing beta does not suppress a breadth penalty.
+The latest weekly research report from Binbot (`/charts/weekly-report`) lists
+long-term bullish candidates, so it biases direction towards longs: a listed
+symbol gets +10 on a long entry (+5 if not a stronger candidate) and the same
+deduction on a short entry. Unlisted symbols and a missing or stale report
+(older than 7 days) cost nothing.
 Entry requires completed-candle directional momentum and two agreeing observations
 from book pressure, recent tape and symbol CVD. Other factors affect its score. These recommendation rules are separate
 from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling

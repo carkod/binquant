@@ -1,5 +1,6 @@
 """Moonshot/Skyfall entry gates and trend quality over production evidence."""
 
+from datetime import UTC, date, datetime
 from itertools import pairwise
 from math import inf, isfinite
 from statistics import median
@@ -42,6 +43,26 @@ UNKNOWN_15M_CROSSING_PENALTY = 15
 ADVERSE_DRIFT_PCT = 0.5
 SPIKE_FADE_PCT = 3.0
 PRICE_ACTION_PENALTY = 10
+# The weekly research report (Binbot /charts/weekly-report) lists long-term
+# bullish candidates, so it is a long-only directional bias: a listed symbol
+# supports a long entry and opposes a short one. Stronger candidates carry more
+# weight than very speculative ones. A report whose date is more than 7 days old
+# is stale and costs nothing.
+WEEKLY_REPORT_STRONGER_CANDIDATE_POINTS = 10
+WEEKLY_REPORT_SPECULATIVE_POINTS = 5
+WEEKLY_REPORT_MAX_AGE_DAYS = 7
+# Report fields the decision model may cite; prices and market caps are omitted
+# because they are snapshots from the report date, not live data.
+WEEKLY_REPORT_ASSET_FIELDS = (
+    "rank",
+    "category",
+    "verdict",
+    "holding_horizon_years",
+    "thesis",
+    "catalyst",
+    "principal_risks",
+    "upcoming_unlocks",
+)
 
 
 def price_crossing_quality(
@@ -248,6 +269,61 @@ def market_trend_score_adjustment(
     description = f"Market trend ({tier}): " + "; ".join(adjustments)
     description += f" ({-penalty} score)" if penalty else " (no penalty)"
     return -penalty, description
+
+
+def weekly_report_score_adjustment(
+    position: Position | str, symbol: str, report: dict | None, now: float
+) -> dict[str, Any]:
+    """Score a candidate against the latest weekly research report.
+
+    A listed symbol adds points to a long entry and removes them from a short
+    one. An unlisted symbol, or a missing, invalid or stale report, has no
+    effect: the report is optional score context, never a gate.
+    """
+    result: dict[str, Any] = {"score_adjustment": 0, "report_date": None}
+    try:
+        if not isinstance(report, dict) or not isinstance(report["assets"], list):
+            raise TypeError
+        report_date = date.fromisoformat(report["report_date"])
+        assets = report["assets"]
+    except KeyError, TypeError, ValueError:
+        result["context"] = "Weekly report: unavailable; no adjustment"
+        return result
+    result["report_date"] = report_date.isoformat()
+    age_days = (datetime.fromtimestamp(now, UTC).date() - report_date).days
+    if not 0 <= age_days <= WEEKLY_REPORT_MAX_AGE_DAYS:
+        result["context"] = (
+            f"Weekly report: {report_date} is stale or future-dated; no adjustment"
+        )
+        return result
+    asset = next(
+        (
+            row
+            for row in assets
+            if isinstance(row, dict) and row.get("contract_symbol") == symbol
+        ),
+        None,
+    )
+    if asset is None:
+        result["context"] = f"Weekly report {report_date}: not listed; no adjustment"
+        return result
+    points = (
+        WEEKLY_REPORT_STRONGER_CANDIDATE_POINTS
+        if asset.get("category") == "stronger_candidate"
+        else WEEKLY_REPORT_SPECULATIVE_POINTS
+    )
+    supports = Position(position) == Position.long
+    result["score_adjustment"] = points if supports else -points
+    result["asset"] = {
+        field: asset[field] for field in WEEKLY_REPORT_ASSET_FIELDS if field in asset
+    }
+    result["context"] = (
+        f"Weekly report {report_date}: #{asset.get('rank')} "
+        f"{asset.get('category')} ({asset.get('verdict')}) "
+        f"{'supports LONG' if supports else 'opposes SHORT'} "
+        f"({'+' if supports else '-'}{points})"
+    )
+    return result
 
 
 def entry_leverage_for_score(score: int) -> int:
