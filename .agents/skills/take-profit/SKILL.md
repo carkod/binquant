@@ -1,10 +1,11 @@
 ---
 name: take-profit
-description: Configure a user-requested fixed exit price, percentage or fee-adjusted break-even target for one managed futures bot, monitored by the local exit schedule.
+description: Save a user-requested fixed exit price, percentage or fee-adjusted break-even take profit on one managed futures bot. Binbot places the exchange limit order.
 ---
 
-Read [the exit workflow](../../../agent/exit/SKILL.md) and follow its "Local take
+Read [the exit workflow](../../../agent/exit/SKILL.md) and follow its "Take
 profit" operation for the explicitly requested bot and target. Report the saved
-target, initial check result and 15-minute monitoring interval. Explain that a
-local observed-price check is not a resting exchange order. Require a target mode
-if the user has not supplied one. Do not start a Telegram listener.
+take profit. Explain that binbot places a resting KuCoin limit order, that the
+agent does not monitor it, and that there is no missed-candle or market-close
+behavior: if slippage is the concern, use `/panic`. Require a target mode if the
+user has not supplied one. Do not start a Telegram listener or a schedule.

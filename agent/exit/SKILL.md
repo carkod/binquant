@@ -1,6 +1,6 @@
 ---
 name: exit-params
-description: Assess active KuCoin futures bot exits, manage locally executed take-profit targets, and panic-close a bot when explicitly requested in Codex.
+description: Assess active KuCoin futures bot exits, save a fixed take-profit price on a bot, and panic-close a bot when explicitly requested in Codex.
 ---
 
 # Exit parameter workflow
@@ -11,7 +11,7 @@ schedules live in `agent/`. Reuse the published pybinbot dependency through
 use the separate [entry skill](../entry/SKILL.md).
 
 When no active bots match the scope, the scheduled worker skips model analysis
-and market-data preparation. Local take-profit and bot-status checks still run;
+and market-data preparation. The age fallback and bot-status checks still run;
 market data is fetched when a bot needs assessment.
 
 ## Choose the requested operation
@@ -22,10 +22,10 @@ market data is fetched when a bot needs assessment.
 - An explicit single assessment: follow "Single assessment" below.
 - `/panic SYMBOL` or `/panic UUID`: follow "Local panic" below.
 - `/take-profit UUID --break-even`, a requested target price, or a requested
-  percentage: follow "Local take profit" below.
-- Inspect schedules, operations, targets and status watches:
+  percentage: follow "Take profit" below.
+- Inspect schedules, operations and status watches:
   `uv run python -m agent.exit.main status`.
-- Stop exit assessments and target checks:
+- Stop exit assessments:
   `uv run python -m agent.exit.main stop` (or `unwatch`).
 
 There is no Telegram command listener. Telegram carries outbound results and
@@ -54,7 +54,12 @@ The result includes a dashboard link and request ID. Reusing `--request-id ID`
 prevents another close for that operation. Failed or uncertain closes must be
 inspected before another explicit attempt; never retry a write automatically.
 
-## Local take profit
+## Take profit
+
+`take_profit` is a bot setting. The agent only saves it. Binbot places a KuCoin
+reduce-only conditional limit order at that price and keeps it correct. The agent
+does not store a target, watch the price, close the position, or run a schedule
+for it.
 
 Translate the user's request into an exact bot or symbol and one target mode:
 
@@ -67,66 +72,60 @@ as panic. Require an explicitly requested price, percentage or break-even mode;
 routine model assessments do not choose fixed targets. The scheduled 36-hour
 fallback below is a separate deterministic rule authorized by the user.
 
-The command disables trailing and saves the fixed take-profit setting through
-BinbotApi's edit/activate flow. It preserves the emergency stop and sizing. The
-exact execution target and original position identity are persisted locally;
-execution does not depend on `deal.take_profit_price` being populated by Binbot.
-Break-even estimates incurred realized costs plus a taker closing fee, rounded
-to the native contract tick. It cannot predict future funding or slippage.
+The command turns the target into a percentage of the opening price, disables
+trailing, and saves `take_profit` through BinbotApi's edit/activate flow. It
+preserves the emergency stop and sizing. Break-even estimates incurred realized
+costs plus a taker closing fee, rounded to the native contract tick. It cannot
+predict future funding or slippage. The order price is set by binbot from the
+saved percentage, rounded to the exchange tick away from entry, so it can differ
+from the requested price by a few ticks.
 
-An immediate check follows configuration. The existing exit schedule checks again
-every 15 minutes and deactivates the pinned bot when the observed public price is
-at or above the target for a long, or at or below for a short. It starts the exit
-schedule if needed, limited to the requested `--bot-id` or `--symbol` (never
-account-wide), and refuses a conflicting schedule scope. The schedule's scope limits only model assessments: every armed target is
-checked on every run. A target cancelled or
-replaced while a check is running is not closed: the check reports
-`target-changed` and leaves the newer state untouched. This is a local
-price check followed by a close, not a resting exchange limit order: a brief touch
-between checks may be missed and the execution price is not guaranteed. The
-computer must remain awake and online. No additional listener or schedule is used.
+The result reports `take-profit-set` once the saved settings are confirmed. Report
+the saved target and that binbot owns the exchange order. An unconfirmed edit or
+activation is never repeated: its lock remains until the operator inspects both
+stages and runs `release --bot-id UUID`. Use `status` to inspect command records.
 
-A local target owns that bot's exits: routine model assessments skip it, including
-previously prepared decisions. A changed position identity, unconfirmed save or
-close pauses the target for inspection instead of repeating the write. Persisted
-operation kinds distinguish configuration from panic and target-triggered closes.
-An unconfirmed edit/activation is never reconciled as a failed close merely
-because the bot remains active: settings alone do not prove that exchange
-activation succeeded. Its lock remains until the operator inspects both stages
-and explicitly releases it. Unknown legacy local operations are treated the same
-way. Completed and cancelled targets are inactive. Nothing here changes the normal entry or
-exit prompts.
+There is no cancel command and no local target. To remove the take profit, change
+the bot's settings (for example turn trailing on, or set `take_profit` to 0) in the
+terminal. Binbot then cancels the exchange order.
 
-To stop monitoring, use
-`uv run python -m agent.exit.main take-profit --bot-id UUID --cancel`.
-This cancels the local target; it does not restore prior bot settings. Inspect an
-in-flight write before cancelling. Use `status` to inspect the target and command
-records. After verifying production state, `release --bot-id UUID` releases a
-stranded or uncertain operation; then explicitly cancel or reconfigure its target.
+### No missed-candle behavior
+
+`take_profit` has no fallback, in this agent or in binbot. If the limit order does
+not fill, it stays on the exchange until it fills, is replaced, or is cancelled.
+Nothing checks candles or prices, and nothing closes the position at market. A
+market close would accept slippage, which `take_profit` must not accept. If the
+user is worried about slippage or the price moving the other way, use `/panic`,
+which accepts the market price. Say this if the user asks why a take profit did
+not close the position.
+
+A bot with a fixed take profit (trailing off and `take_profit` above 0) is skipped
+by model assessments, including prepared decisions. This is read from the saved
+bot, not from agent state.
 
 ## Recurring assessments and status notices
 
 A scheduled cycle checks active managed `agent` and legacy `terminal` futures
 bots for the age fallback before model analysis, preserving explicit scope filters.
 After 36 hours from `deal.opening_timestamp` (milliseconds), a position with
-unleveraged directional price return **−1% <= return < +1%** is switched to a
-fee-adjusted break-even take-profit target. Missing opening times do not qualify;
-creation time and leverage are not used in this test. Fresh public price and the
-selected bot are rechecked before the configuration is claimed.
+unleveraged directional price return **−1% <= return < +1%** and no fixed take
+profit is given a fee-adjusted break-even take profit. Missing opening times do
+not qualify; creation time and leverage are not used in this test. Fresh public
+price and the selected bot are rechecked before the configuration is claimed.
 
-This uses the same local take-profit flow: trailing is disabled, emergency stop
-and sizing are preserved, and the persisted target is checked immediately and on
-subsequent cycles. It does not issue an unconditional panic close. A target
-already reached can execute through the normal take-profit check. There is no
-model call for a target-managed bot. Telegram reports automatic configuration
-with a dashboard link when delivery is enabled; delivery being off does not
-disable the deterministic fallback. Existing targets, cancellations and unresolved
-operations take precedence, and uncertain writes are never automatically repeated.
+This uses the same take-profit setting: trailing is disabled, emergency stop and
+sizing are preserved, and binbot places the exchange order. It does not issue a
+panic close and has no model call. A bot that already has a fixed take profit is
+left alone, so the rule runs once per bot. If the user turns trailing back on, the
+rule can set the take profit again on a later cycle. Telegram reports the
+automatic configuration with a dashboard link when delivery is enabled; delivery
+being off does not disable the deterministic fallback. Uncertain writes are never
+automatically repeated.
 
 Break-even estimates incurred costs and the closing fee at configuration time;
 later funding and slippage can change the final result. This policy does not
 guarantee release of funds at hour 36. A separate server-side streaming panic-close
-rule must be coordinated there; the local target cannot override that rule.
+rule must be coordinated there.
 
 A normal assessment invocation runs immediately, then every 15 minutes until
 stopped. Preserve explicit filters (`--symbol` or `--bot-id`) and notification
@@ -144,7 +143,7 @@ are recorded durably and sent to Telegram with a bot link. Checks are every
 The scheduler uses Linux systemd user timers or macOS launchd and the installed,
 logged-in Codex CLI. It skips overlapping runs, declines expired evidence and
 records failures for the next interval. On Linux, user lingering allows operation
-after logout. Sleeping or offline computers cannot check targets or assess bots.
+after logout. Sleeping or offline computers cannot assess bots.
 State and logs live in `agent/runtime/schedules/`. Avoid concurrent manual
 preparation while a background assessment is in progress.
 

@@ -118,6 +118,8 @@ async def reconcile_uncertain_exits(
     for command in store.uncertain_panic_commands():
         # Active/inactive status cannot verify a two-stage settings update.
         # Unknown legacy local commands may also have been configuration writes.
+        # take_profit_close belongs to the removed local monitor; old rows are
+        # still closes and are reconciled the same way.
         if command["operation_kind"] not in {"panic_close", "take_profit_close"}:
             continue
         try:
@@ -150,6 +152,16 @@ async def reconcile_uncertain_exits(
         )
 
 
+def has_fixed_take_profit(bot: BotModel) -> bool:
+    """A fixed take profit is saved: trailing is off and a percentage is set.
+
+    Binbot places and keeps the exchange order, so the agent keeps no state for
+    it. Model assessments only tune trailing parameters and would not fit a bot
+    that exits at a fixed price.
+    """
+    return not bot.trailing and bot.take_profit > 0
+
+
 def evidence_path(bot_id: UUID):
     return RUNTIME_DIR / f"evidence-{bot_id}.json"
 
@@ -174,7 +186,7 @@ async def prepare_assessments(
     results = []
     for bot in bots:
         result: dict = {"bot_id": str(bot.id), "symbol": bot.pair}
-        if store.has_take_profit_target(bot.id):
+        if has_fixed_take_profit(bot):
             results.append({**result, "status": "take-profit-managed"})
             continue
         if store.awaiting_response(bot.id, time()):
@@ -281,7 +293,7 @@ async def submit_decision(
     decision: ExitDecision,
 ) -> dict:
     """Validate an agent decision against its prepared evidence; propose it if needed."""
-    if store.has_take_profit_target(bot_id):
+    if has_fixed_take_profit(await asyncio.to_thread(api.get_bot, bot_id)):
         return {"status": "take-profit-managed", "action": "HOLD", "proposal": None}
     path = evidence_path(bot_id)
     if not path.is_file():

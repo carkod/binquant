@@ -17,7 +17,7 @@ from pybinbot import FastestMoversSnapshot
 from agent.shared.config import DATABASE_PATH
 from agent.shared.production import UnconfirmedWriteError
 
-ExitOperationKind = Literal["panic_close", "take_profit_close", "take_profit_config"]
+ExitOperationKind = Literal["panic_close", "take_profit_config"]
 
 
 class WorkflowStore:
@@ -68,15 +68,6 @@ class WorkflowStore:
                 CREATE TABLE IF NOT EXISTS snapshots (
                     recorded_at REAL PRIMARY KEY,
                     payload TEXT NOT NULL
-                )
-            """)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS take_profit_targets (
-                    bot_id TEXT PRIMARY KEY,
-                    payload TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    command_id INTEGER,
-                    updated_at REAL NOT NULL
                 )
             """)
             db.execute("""
@@ -310,91 +301,6 @@ class WorkflowStore:
             )
         return result.rowcount == 1
 
-    def save_take_profit_target(
-        self, bot_id: UUID, payload: dict, *, replace_existing: bool = True
-    ) -> None:
-        with closing(connect(self.path)) as db, db:
-            saved = db.execute(
-                "INSERT INTO take_profit_targets VALUES (?, ?, 'configuring', NULL, ?) "
-                "ON CONFLICT(bot_id) DO UPDATE SET payload = excluded.payload, "
-                "status = 'configuring', command_id = NULL, updated_at = excluded.updated_at "
-                "WHERE take_profit_targets.status IN ('active', 'completed', 'cancelled', 'released') AND ?",
-                (
-                    str(bot_id),
-                    json.dumps(payload, allow_nan=False),
-                    time(),
-                    replace_existing,
-                ),
-            )
-            if saved.rowcount != 1:
-                raise ValueError(
-                    "Unresolved target must be inspected and explicitly released before replacement"
-                )
-
-    def take_profit_targets(self, *, include_inactive: bool = False) -> list[dict]:
-        with closing(connect(self.path)) as db:
-            rows = db.execute(
-                "SELECT bot_id, payload, status, command_id FROM take_profit_targets "
-                + (
-                    ""
-                    if include_inactive
-                    else "WHERE status NOT IN ('completed', 'cancelled') "
-                )
-                + "ORDER BY bot_id"
-            ).fetchall()
-        return [
-            {
-                "bot_id": row[0],
-                "payload": json.loads(row[1]),
-                "status": row[2],
-                "command_id": row[3],
-            }
-            for row in rows
-        ]
-
-    def has_take_profit_target(self, bot_id: UUID) -> bool:
-        with closing(connect(self.path)) as db:
-            return (
-                db.execute(
-                    "SELECT 1 FROM take_profit_targets WHERE bot_id = ? "
-                    "AND status NOT IN ('completed', 'cancelled')",
-                    (str(bot_id),),
-                ).fetchone()
-                is not None
-            )
-
-    def begin_take_profit_close(
-        self, bot_id: UUID, payload: dict, command_id: int
-    ) -> bool:
-        """Move a target to `closing` only if it is still active and unchanged.
-
-        One statement checks the status and the exact payload (target price and
-        position), so a target cancelled or replaced since it was loaded cannot
-        be turned into a close. Returns whether this caller now owns the close.
-        """
-        with closing(connect(self.path)) as db, db:
-            claimed = db.execute(
-                "UPDATE take_profit_targets SET status = 'closing', command_id = ?, "
-                "updated_at = ? WHERE bot_id = ? AND status = 'active' AND payload = ?",
-                (
-                    command_id,
-                    time(),
-                    str(bot_id),
-                    json.dumps(payload, allow_nan=False),
-                ),
-            )
-        return claimed.rowcount == 1
-
-    def set_take_profit_status(
-        self, bot_id: UUID, status: str, command_id: int | None = None
-    ) -> None:
-        with closing(connect(self.path)) as db, db:
-            db.execute(
-                "UPDATE take_profit_targets SET status = ?, command_id = COALESCE(?, command_id), "
-                "updated_at = ? WHERE bot_id = ?",
-                (status, command_id, time(), str(bot_id)),
-            )
-
     def unwatch_bot_status(self, bot_id: UUID) -> bool:
         with closing(connect(self.path)) as db, db:
             result = db.execute(
@@ -519,10 +425,7 @@ class WorkflowStore:
                 "AND other.status IN ('applying', 'uncertain')) "
                 "AND NOT EXISTS (SELECT 1 FROM panic_commands "
                 "WHERE panic_commands.bot_id = proposals.bot_id "
-                "AND panic_commands.status IN ('applying', 'uncertain')) "
-                "AND NOT EXISTS (SELECT 1 FROM take_profit_targets "
-                "WHERE take_profit_targets.bot_id = proposals.bot_id "
-                "AND take_profit_targets.status NOT IN ('completed', 'cancelled'))",
+                "AND panic_commands.status IN ('applying', 'uncertain'))",
                 (user_id, now, proposal_id, now, chat_id),
             )
         return result.rowcount == 1
@@ -624,12 +527,7 @@ class WorkflowStore:
                 "WHERE bot_id = ? AND status IN ('applying', 'uncertain')",
                 (subject,),
             )
-            targets = db.execute(
-                "UPDATE take_profit_targets SET status = 'released', updated_at = ? "
-                "WHERE bot_id = ? AND status IN ('configuring', 'closing', 'uncertain')",
-                (time(), subject),
-            )
-        return proposals.rowcount + panics.rowcount + targets.rowcount
+        return proposals.rowcount + panics.rowcount
 
     def observe(self, snapshot: FastestMoversSnapshot) -> FastestMoversSnapshot | None:
         """Keep the previous distinct observation, including across repeated prepares."""

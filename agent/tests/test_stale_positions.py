@@ -21,6 +21,17 @@ def clock(monkeypatch):
     monkeypatch.setattr("agent.shared.store.time", lambda: NOW)
 
 
+def saved_as_fixed_take_profit(bot, api):
+    """The edit that configure_fixed_take_profit makes to the saved bot."""
+
+    def save(_bot, _target):
+        bot.trailing = False
+        bot.take_profit = 0.1
+        return bot
+
+    api.configure_fixed_take_profit.side_effect = save
+
+
 def aged(bot, api, *, hours=36, price=99.5):
     bot.deal.opening_timestamp = int((NOW - hours * 3600) * 1000)
     bot.deal.opening_price = 100
@@ -48,40 +59,36 @@ async def test_age_and_profit_band_use_opening_time_and_direction(
     bot.position = position
     price = 100 + profit * (-1 if position == Position.short else 1)
     aged(bot, api, hours=hours, price=price)
+    saved_as_fixed_take_profit(bot, api)
     result = await commands.process_stale_positions(api, store, entry_store, config)
     assert bool(result) == eligible
     assert api.configure_fixed_take_profit.call_count == int(eligible)
     api.panic_close.assert_not_called()
     if eligible:
-        assert result[0]["status"] == "target-armed"
+        assert result[0]["status"] == "take-profit-set"
         api.configure_fixed_take_profit.assert_called_once_with(
             bot, api.break_even_price.return_value
         )
-        target = store.take_profit_targets()[0]
-        assert target["payload"]["trigger"] == "36-hour-low-conviction"
-        assert target["status"] == "active"
+        # The saved take profit is the whole state: it is not set again.
         assert (
             await commands.process_stale_positions(
                 api, WorkflowStore(store.path), entry_store, config
             )
             == []
         )
+        api.configure_fixed_take_profit.assert_called_once()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["active", "cancelled", "uncertain", "released"])
-async def test_age_policy_preserves_existing_targets_and_operator_decisions(
-    bot, api, store, entry_store, config, status
+async def test_age_policy_leaves_an_existing_fixed_take_profit_alone(
+    bot, api, store, entry_store, config
 ):
     aged(bot, api)
-    store.save_take_profit_target(bot.id, {"target_price": 103})
-    store.set_take_profit_status(bot.id, status)
+    bot.trailing = False
+    bot.take_profit = 3
     assert await commands.process_stale_positions(api, store, entry_store, config) == []
     api.break_even_price.assert_not_called()
     api.configure_fixed_take_profit.assert_not_called()
-    assert store.take_profit_targets(include_inactive=True)[0]["payload"] == {
-        "target_price": 103
-    }
 
 
 @pytest.mark.asyncio
@@ -111,7 +118,20 @@ async def test_ineligible_or_replaced_positions_are_never_configured(
 
 
 @pytest.mark.asyncio
-async def test_uncertain_age_target_is_locked_without_automatic_retry(
+async def test_age_policy_keeps_a_take_profit_saved_after_the_bot_list_was_read(
+    bot, api, store, entry_store, config
+):
+    aged(bot, api)
+    saved = bot.model_copy(update={"trailing": False, "take_profit": 3})
+    api.get_bot.return_value = saved
+
+    assert await commands.process_stale_positions(api, store, entry_store, config) == []
+    api.break_even_price.assert_not_called()
+    api.configure_fixed_take_profit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_age_take_profit_is_locked_without_automatic_retry(
     bot, api, store, entry_store, config
 ):
     aged(bot, api)
@@ -119,40 +139,19 @@ async def test_uncertain_age_target_is_locked_without_automatic_retry(
     result = await commands.process_stale_positions(api, store, entry_store, config)
     assert result[0]["status"] == "uncertain"
     assert store.awaiting_response(bot.id, NOW)
-    assert (
-        await commands.process_stale_positions(
-            api, WorkflowStore(store.path), entry_store, config
-        )
-        == []
+    retry = await commands.process_stale_positions(
+        api, WorkflowStore(store.path), entry_store, config
     )
+    assert [row["status"] for row in retry] == ["write-in-progress"]
     api.configure_fixed_take_profit.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_age_policy_cannot_overwrite_a_manual_target_added_during_preparation(
-    bot, api, store, entry_store, config
-):
-    aged(bot, api)
-
-    def manual_target(_bot):
-        store.save_take_profit_target(bot.id, {"target_price": 103})
-        store.set_take_profit_status(bot.id, "active")
-        return 100.1
-
-    api.break_even_price.side_effect = manual_target
-
-    result = await commands.process_stale_positions(api, store, entry_store, config)
-
-    assert result[0]["status"] == "stale-target-error"
-    assert store.take_profit_targets()[0]["payload"] == {"target_price": 103}
-    api.configure_fixed_take_profit.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_schedule_arms_and_notifies_break_even_without_model_or_panic(
+async def test_schedule_sets_and_notifies_break_even_without_model_or_panic(
     bot, api, store, entry_store, config, monkeypatch, tmp_path
 ):
     aged(bot, api)
+    saved_as_fixed_take_profit(bot, api)
     api.telegram_delivery_enabled.return_value = True
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
@@ -172,8 +171,7 @@ async def test_schedule_arms_and_notifies_break_even_without_model_or_panic(
 
     result = await decision_runner.assess_once("exit")
 
-    assert result[0]["status"] == "target-armed"
-    assert any(row["status"] == "target-waiting" for row in result)
+    assert result[0]["status"] == "take-profit-set"
     assert result[-1]["status"] == "take-profit-managed"
     decide.assert_not_awaited()
     api.panic_close.assert_not_called()
