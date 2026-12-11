@@ -37,7 +37,7 @@ def test_fifteen_minute_threshold(count, blocked):
 
 @pytest.mark.parametrize(
     "count,points",
-    [(2, 0), (3, 1), (4, 2), (5, 4), (6, 8), (7, 16), (8, 20), (120, 20)],
+    [(2, 0), (3, 5), (4, 10), (5, 20), (6, 40), (7, 40), (8, 40), (120, 40)],
 )
 def test_short_interval_penalties_are_exponential_and_capped(count, points):
     result = price_crossing_quality(
@@ -47,6 +47,19 @@ def test_short_interval_penalties_are_exponential_and_capped(count, points):
     )
     assert not result["blocked"]
     assert result["penalty_points"] == points * 2
+
+
+def test_short_interval_deductions_are_independent_and_appear_in_gate_text():
+    result = price_crossing_quality(
+        {15: candles(15, 2), 5: candles(5, 4), 3: candles(3, 5)}, 110, STAMP
+    )
+    assert not result["blocked"]
+    assert result["penalty_points"] == 30
+    assert result["soft_penalties"] == [
+        "5m six-hour price crossings: 4 (-10 score)",
+        "3m six-hour price crossings: 5 (-20 score)",
+    ]
+    assert result["summary"] in gate_description({"price_crossings": result})
 
 
 @pytest.mark.parametrize("missing", ["gap", "stale", "empty"])
@@ -190,9 +203,24 @@ async def test_short_interval_crossings_lower_the_score_and_are_saved(
     assert result[0]["status"] == "ready"
     evidence = saved_evidence()
     crossings = evidence["price_crossings"]
-    assert crossings["penalty_points"] == 8  # six 5m crossings: 2 ** 3
-    assert evidence["score"] == baseline - 8
-    assert "5m six-hour price crossings: 6 (-8 score)" in evidence["soft_gates"]
+    assert crossings["penalty_points"] == 40  # six 5m crossings: 5 * 2 ** 3
+    assert evidence["score"] == baseline - 40
+    assert "5m six-hour price crossings: 6 (-40 score)" in evidence["soft_gates"]
+
+
+@pytest.mark.asyncio
+async def test_combined_crossing_penalties_can_hold_an_otherwise_eligible_entry(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 6, 3: 6})
+
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "held"
+    assert any("score below minimum" in reason for reason in result[0]["reason"])
+    assert not any("repeated trading" in reason for reason in result[0]["reason"])
+    assert not worker.evidence_path(SYMBOL).exists()
+    api.open_entry.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -229,12 +257,12 @@ def test_crossings_are_one_line_in_the_proposal_text():
         ({15: 2, 5: 1, 3: 0}, "Price crossings (6h): all passed"),
         (
             {15: 2, 5: 4, 3: 0},
-            "Price crossings (6h): passed 15m, 3m; failed 5m (4 crossings, -2 score)",
+            "Price crossings (6h): passed 15m, 3m; failed 5m (4 crossings, -10 score)",
         ),
         (
             {15: 3, 5: 1, 3: 6},
             "Price crossings (6h): passed 5m; failed 15m (3 crossings, blocks entry), "
-            "3m (6 crossings, -8 score)",
+            "3m (6 crossings, -40 score)",
         ),
         (
             {15: 2},
