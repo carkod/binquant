@@ -43,7 +43,6 @@ async def process_stale_positions(
     for bot in await asyncio.to_thread(api.active_futures_bots):
         if (
             bot.name not in MANAGED_MANUAL_BOT_NAMES
-            or has_fixed_take_profit(bot)
             or (symbol and bot.pair != symbol.upper())
             or (bot_id is not None and bot.id != bot_id)
             or not stale_position_age(bot, time())
@@ -59,7 +58,7 @@ async def process_stale_positions(
                 break_even=True,
                 stale_only=True,
             )
-            if result["status"] != "not-stale":
+            if result["status"] != "not-eligible":
                 results.append(result)
         except Exception as error:
             results.append(
@@ -204,13 +203,17 @@ async def take_profit(
     bot = await asyncio.to_thread(select_bot, api, bot_id=bot_id, symbol=symbol)
     if stale_only and not break_even:
         raise ValueError("Stale positions require a fee-adjusted break-even target")
-    if stale_only and not stale_position_age(bot, time()):
-        return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-stale"}
+    # Checked on the freshly loaded bot: a take profit saved after the bot list
+    # was read must not be overwritten with break-even.
+    if stale_only and (
+        has_fixed_take_profit(bot) or not stale_position_age(bot, time())
+    ):
+        return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-eligible"}
     if break_even:
         target_price = await asyncio.to_thread(api.break_even_price, bot)
     elif percent is not None:
-        if not isfinite(percent) or not 0 <= percent <= 100:
-            raise ValueError("Profit percentage must be between 0 and 100")
+        if not isfinite(percent) or not 0 < percent <= 100:
+            raise ValueError("Profit percentage must be above 0 and at most 100")
         direction = -1 if bot.position == Position.short else 1
         # Decimal, not float: 100 * (1 + 10 / 100) is 110.00000000000001, which
         # would make a quote exactly on the requested 10% wait for another tick.
@@ -230,13 +233,13 @@ async def take_profit(
             * direction
         )
         if not -1 <= profit < 1:
-            return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-stale"}
+            return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-eligible"}
     if (
         not isfinite(target_price)
         or target_price <= 0
-        or (target_price - bot.deal.opening_price) * direction < 0
+        or (target_price - bot.deal.opening_price) * direction <= 0
     ):
-        raise ValueError("Target must be a finite positive price at or beyond entry")
+        raise ValueError("Target must be a finite positive price beyond the entry")
     command_id = uuid4().int % (2**63 - 1)
     status = await claim_command(
         api, store, entry_store, bot, command_id, operation_kind="take_profit_config"

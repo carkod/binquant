@@ -33,6 +33,7 @@ from pybinbot import (
     floor_price_to_tick,
     resolve_tick_size,
     round_numbers,
+    round_numbers_ceiling,
 )
 from requests import HTTPError
 from requests.exceptions import ConnectionError as RequestsConnectionError
@@ -682,12 +683,23 @@ class ProductionApi:
         ):
             raise ValueError("Bot settings changed before take-profit configuration")
         direction = -1 if bot.position == Position.short else 1
-        profit = (target_price / bot.deal.opening_price - 1) * 100 * direction
-        if not isfinite(target_price) or target_price <= 0 or not 0 <= profit <= 100:
+        if not isfinite(target_price) or target_price <= 0:
+            raise ValueError("Take-profit target must be a finite positive price")
+        # Decimal, not float: 110 / 100 - 1 is 0.10000000000000009 as a float,
+        # which rounding up would save as 10.01%.
+        profit = (
+            (Decimal(str(target_price)) / Decimal(str(bot.deal.opening_price)) - 1)
+            * 100
+            * direction
+        )
+        if not 0 < profit <= 100:
             raise ValueError(
-                "Take-profit target must be at or beyond break-even and within 100% of entry"
+                "Take-profit target must be beyond the entry and within 100% of it"
             )
-        take_profit_pct = round_numbers(profit, PERCENT_DECIMALS)
+        # Round up, away from the entry: binbot places the order from this
+        # percentage, so rounding down could put a break-even target below the
+        # fees it must cover. Zero would disable the take profit in binbot.
+        take_profit_pct = round_numbers_ceiling(profit, PERCENT_DECIMALS)
         # What the saved bot must look like afterwards: unchanged apart from the
         # two fields edited below. Used only to verify the save.
         expected = BotBase.model_validate(

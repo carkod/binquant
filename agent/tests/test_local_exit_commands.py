@@ -202,6 +202,56 @@ def test_configure_fixed_target_disables_trailing_and_preserves_stop_and_sizing(
     api.client.activate_bot.assert_called_once_with(str(bot.id))
 
 
+@pytest.mark.parametrize(
+    "position,opening,target,expected",
+    [
+        # A fee-adjusted target of 0.124% must not be saved as 0.12%: binbot
+        # places the order from the percentage, below the fees it must cover.
+        (Position.long, 100, 100.124, 0.13),
+        (Position.short, 100, 99.876, 0.13),
+        # An exact percentage stays exact rather than rounding up a float error.
+        (Position.long, 100, 110, 10),
+    ],
+)
+def test_fixed_take_profit_percentage_rounds_away_from_the_entry(
+    bot, position, opening, target, expected
+):
+    bot.position = position
+    bot.deal.opening_price = opening
+    api = ProductionApi.__new__(ProductionApi)
+    api.client = Mock()
+    saved = bot.model_copy(update={"trailing": False, "take_profit": expected})
+    api.client.get_bot.side_effect = [bot, saved, saved]
+    api.client.edit_bot.return_value = BotResponse(message="Saved")
+    api.client.activate_bot.return_value = BotResponse(message="Updated")
+
+    api.configure_fixed_take_profit(bot, target)
+
+    assert api.client.edit_bot.call_args.kwargs["take_profit"] == expected
+
+
+def test_a_take_profit_at_the_entry_is_rejected_before_any_write(bot):
+    """Zero disables the take profit in binbot while trailing is turned off."""
+    api = ProductionApi.__new__(ProductionApi)
+    api.client = Mock()
+    api.client.get_bot.return_value = bot
+
+    with pytest.raises(ValueError, match="beyond the entry"):
+        api.configure_fixed_take_profit(bot, bot.deal.opening_price)
+
+    api.client.edit_bot.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_zero_percent_take_profit_is_rejected(
+    config, bot, api, store, entry_store
+):
+    with pytest.raises(ValueError, match="above 0"):
+        await take_profit(api, store, entry_store, config, bot_id=bot.id, percent=0)
+
+    api.configure_fixed_take_profit.assert_not_called()
+
+
 @pytest.mark.parametrize("position", [Position.long, Position.short])
 def test_break_even_covers_incurred_cost_and_taker_close(bot, position):
     bot.position = position

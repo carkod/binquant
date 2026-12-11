@@ -118,6 +118,19 @@ async def test_ineligible_or_replaced_positions_are_never_configured(
 
 
 @pytest.mark.asyncio
+async def test_age_policy_keeps_a_take_profit_saved_after_the_bot_list_was_read(
+    bot, api, store, entry_store, config
+):
+    aged(bot, api)
+    saved = bot.model_copy(update={"trailing": False, "take_profit": 3})
+    api.get_bot.return_value = saved
+
+    assert await commands.process_stale_positions(api, store, entry_store, config) == []
+    api.break_even_price.assert_not_called()
+    api.configure_fixed_take_profit.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_uncertain_age_take_profit_is_locked_without_automatic_retry(
     bot, api, store, entry_store, config
 ):
