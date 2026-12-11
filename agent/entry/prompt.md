@@ -19,11 +19,11 @@ stays unknown and the candidate loses 15 points instead (listed as a soft gate),
 because the threshold could not be checked. Wicks crossing the price and gaps
 across it count, at most once per candle; exact touches do not.
 The `price_crossings` evidence contains counts for 15m, 5m and 3m. On 5m and 3m,
-counts below three cost nothing; otherwise the penalty is 2^(count - 3), capped
-at 20 points per interval (six crossings costs 8 points). These deductions are
-already included in the supplied score; never apply them twice. Missing shorter
-history remains unknown and is disclosed, with no invented zero count. Include
-the counts and deductions in the brief reasoning.
+counts below three cost nothing; otherwise the penalty is 5 × 2^(count - 3), capped
+at 40 points per interval (three costs 5, four 10, five 20, six or more 40).
+These deductions are already included in the supplied score; never apply them
+twice. Missing shorter history remains unknown and is disclosed, with no
+invented zero count. Include the counts and deductions in the brief reasoning.
 
 The worker also deducts 10 points when the live price is more than 0.5% beyond
 the last completed short-interval close against the entry, and 10 points when it
@@ -49,7 +49,7 @@ observations stay unknown. Previous HOLD decisions do not veto a fresh signal.
 The worker has already applied soft penalties to `evidence.score`; do not deduct
 them again. It also applies the directional 24h leaderboard adjustment after
 hard gates: top ranks 4–10 receive +5 for the early opportunity, ranks 1–3 are
-neutral (no bonus), and symbols outside the top 10 receive a small -5 penalty.
+neutral (no bonus), and symbols outside the top 10 receive a small -8 penalty.
 It also applies a market-trend adjustment after hard gates. BTC and
 gainers-versus-losers breadth are separate signals. BTC opposition costs 10
 points with strong beta (absolute beta at least 0.5 and correlation at least
@@ -67,8 +67,8 @@ not apply these adjustments again. Briefly explain the score, supporting votes,
 leaderboard and market-trend context, and main risks.
 
 Liquidity tolerances are spread up to 100 bps (1%) and at least 100 USDT displayed
-per side within 50 bps (0.5%) of mid. Beyond those tolerances, deduct 3 points for
-spread and 3 for depth, capped at 5 combined; these deductions are already in the
+per side within 50 bps (0.5%) of mid. Beyond those tolerances, deduct 1 point for
+spread and 1 for depth, at most 2 combined; these deductions are already in the
 supplied score. Flow penalties are capped at 10 and already included too.
 Neither liquidity nor contrary optional flow can veto the two-of-three signal.
 

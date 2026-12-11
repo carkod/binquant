@@ -170,7 +170,10 @@ candle history remain visible as blockers or unknown evidence.
 
 Entry checks six-hour crossings of the current price using completed native
 candles: 15m has a hard rejection threshold of three; 5m and 3m apply capped
-exponential score penalties. Where 15m history is missing, stale or has gaps,
+exponential score penalties: 3/4/5/6+ crossings deduct 5/10/20/40 points
+per interval, summed across 5m and 3m. Outside the directional top 10 costs
+8 points; excessive spread and insufficient displayed depth cost 1 point each
+(at most 2 combined). Where 15m history is missing, stale or has gaps,
 the hard threshold cannot be checked, so the candidate loses 15 points (one soft
 gate); unknown 5m and 3m counts cost nothing. A rejected candidate
 is recorded as a hold and is not announced on Telegram. The decision policy is in `agent/entry/prompt.md`.

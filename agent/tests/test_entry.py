@@ -361,7 +361,7 @@ def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
 )
 @pytest.mark.parametrize(
     "leader_rank,expected_adjustment",
-    [(1, 0), (3, 0), (4, 5), (10, 5), (11, -5), (None, -5)],
+    [(1, 0), (3, 0), (4, 5), (10, 5), (11, -8), (None, -8)],
 )
 def test_directional_leaderboard_score_adjustment(
     position, side, leader_field, leader_rank, expected_adjustment
@@ -394,7 +394,7 @@ def test_directional_leaderboard_score_adjustment(
 def test_leaderboard_adjustment_is_smaller_than_other_soft_gates():
     assert leaderboard_score_adjustment(4)[0] == 5
     assert leaderboard_score_adjustment(10)[0] == 5
-    assert leaderboard_score_adjustment(None)[0] == -5
+    assert leaderboard_score_adjustment(None)[0] == -8
 
 
 @pytest.mark.parametrize(
@@ -1440,7 +1440,7 @@ def test_opposing_flow_is_bounded_and_brief_tape_is_context_only(
 
 @pytest.mark.parametrize(
     "spread,depth,expected",
-    [(100, 100, 0), (100.01, 100, 3), (100, 99.99, 3), (200, 0, 5)],
+    [(100, 100, 0), (100.01, 100, 1), (100, 99.99, 1), (200, 0, 2)],
 )
 def test_relaxed_liquidity_tolerances_have_only_capped_score_penalties(
     flow_evidence, spread, depth, expected
@@ -1638,7 +1638,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["market_trend_context"]
     if opposing_flow_and_thin_book:
         assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 5
-        assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 3
+        assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 1
         assert evidence["score"] <= 90
     assert evidence["entry_confirmation"]["agreeing"] >= 2
     assert evidence["trend_quality"]["window_minutes"] == 60

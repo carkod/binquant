@@ -30,9 +30,10 @@ ENTRY_SPREAD_SOFT_LIMIT_BPS = 100
 ENTRY_SIDE_DEPTH_SOFT_MIN_USDT = 100
 MIN_ENTRY_SCORE = 20
 LEADERBOARD_EARLY_OPPORTUNITY_BONUS = 5
-LEADERBOARD_NOT_TOP_TEN_PENALTY = 5
+LEADERBOARD_NOT_TOP_TEN_PENALTY = 8
 PRICE_CROSSING_LIMIT = 3
-PRICE_CROSSING_PENALTY_CAP = 20
+PRICE_CROSSING_BASE_PENALTY = 5
+PRICE_CROSSING_PENALTY_CAP = 40
 # The 15m count is the only one that can block. When it cannot be computed the
 # block cannot be checked, so the entry pays one soft gate instead.
 UNKNOWN_15M_CROSSING_PENALTY = 15
@@ -96,7 +97,8 @@ def price_crossing_quality(
             )
         else:
             points = min(
-                PRICE_CROSSING_PENALTY_CAP, 2 ** min(count - PRICE_CROSSING_LIMIT, 5)
+                PRICE_CROSSING_PENALTY_CAP,
+                PRICE_CROSSING_BASE_PENALTY * 2 ** min(count - PRICE_CROSSING_LIMIT, 3),
             )
             failed.append(f"{interval} ({count} crossings, -{points} score)")
             soft_penalties.append(f"{label}: {count} (-{points} score)")
@@ -329,17 +331,17 @@ def flow_liquidity_quality(evidence: dict, position: str) -> dict:
         flow_points += 1
     liquidity_penalties = []
     if book["spread_bps"] > ENTRY_SPREAD_SOFT_LIMIT_BPS:
-        liquidity_penalties.append("Spread above 100 bps (-3)")
+        liquidity_penalties.append("Spread above 100 bps (-1)")
     if (
         min(book["depth"]["50"][side] for side in ("bid_usdt", "ask_usdt"))
         < ENTRY_SIDE_DEPTH_SOFT_MIN_USDT
     ):
         liquidity_penalties.append(
-            "Displayed side depth below 100 USDT within 50 bps (-3)"
+            "Displayed side depth below 100 USDT within 50 bps (-1)"
         )
     return {
         "flow_penalty_points": min(10, flow_points),
-        "liquidity_penalty_points": min(5, 3 * len(liquidity_penalties)),
+        "liquidity_penalty_points": len(liquidity_penalties),
         "soft_penalties": flow_penalties + liquidity_penalties,
         "tape_window_seconds": tape_seconds,
         "tape_representative": tape_representative,
