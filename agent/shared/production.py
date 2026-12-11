@@ -671,7 +671,7 @@ class ProductionApi:
     def configure_fixed_take_profit(
         self, bot: BotModel, target_price: float
     ) -> BotModel:
-        """Disable trailing for a local target; the exit schedule owns execution."""
+        """Disable trailing and save a fixed take profit; binbot places the exchange order."""
         validate_manual_bot(bot)
         current = self.get_bot(bot.id)
         validate_manual_bot(current)

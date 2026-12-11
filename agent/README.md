@@ -42,7 +42,7 @@ explicitly, for example "only FOLKSUSDTM".
 
 Run `/panic SYMBOL` or `/panic UUID` in Codex to close the selected managed bot
 immediately. Run `/take-profit UUID --break-even`, `--price PRICE` or
-`--percent PERCENT` to disable trailing and arm a local fixed target. Thin Codex
+`--percent PERCENT` to disable trailing and save a fixed take profit. Thin Codex
 slash-command routers under `.agents/skills` point to the exit workflow.
 
 The corresponding terminal commands are:
@@ -51,32 +51,38 @@ The corresponding terminal commands are:
 uv run python -m agent.exit.main panic --bot-id UUID
 uv run python -m agent.exit.main take-profit --bot-id UUID --break-even
 uv run python -m agent.exit.main take-profit --bot-id UUID --price PRICE
-uv run python -m agent.exit.main take-profit --bot-id UUID --cancel
 ```
 
-The take-profit command performs an initial check, then the existing exit
-schedule checks every 15 minutes and closes through BinbotApi when the observed
-price reaches the target. This avoids reliance on a missing derived take-profit
-price in streaming. A brief touch between checks may be missed; execution price,
-fees and future funding can change the realized result. Local targets persist
-across restarts and reserve the bot from routine model updates. Cancelling a
-target stops monitoring without restoring previous bot settings.
+The take-profit command only saves the setting: it turns the target into a
+percentage of the opening price, disables trailing, and activates the bot through
+BinbotApi. Binbot then places a KuCoin reduce-only conditional limit order at that
+price and keeps it correct. The agent stores no target, checks no prices, and does
+not need a schedule for it. The order fills at the target or better; fees and
+future funding can change the realized result. To remove a take profit, change the
+bot in the terminal (for example turn trailing on); binbot then cancels the order.
+
+`take_profit` has no missed-candle behavior. If the limit order does not fill, it
+stays on the exchange until it fills, is replaced, or is cancelled. Neither the
+agent nor binbot closes the position at market. This is deliberate: a market close
+would accept slippage. If slippage or an adverse move is the concern, use `/panic`.
+Bots with a fixed take profit (trailing off, `take_profit` above 0) are skipped by
+model assessments.
 
 There is no Telegram command listener. Outbound result messages remain enabled
 by the account preference. `track-status --bot-id UUID` observes lifecycle changes
 on the same 15-minute exit schedule, including pending bots. `status` lists
-operations and targets. Inspect production before using `release --bot-id UUID`
+operations. Inspect production before using `release --bot-id UUID`
 for an unconfirmed or stranded write; never automatically repeat a close. Unconfirmed
 take-profit configuration has its own persisted operation kind and cannot be
 released by the close reconciler's grace period. Inspect the saved settings and
-exchange protection, then explicitly release before replacing that target.
+exchange protection, then explicitly release before setting the take profit again.
 The SQLite schema migrates existing records to version 2; ambiguous old local
 operations stay locked rather than being assumed to be closes.
 
 Invoking either skill starts its own background schedule: assess immediately,
 then every 15 minutes until you ask to stop that skill. An explicit symbol or bot
 filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
-skills" to stop the corresponding schedules. Stopping the exit schedule also stops local take-profit and status checks.
+skills" to stop the corresponding schedules. Stopping the exit schedule also stops the age fallback and status checks.
 
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
 installed Codex CLI logged in with `codex login`, and this computer awake and
@@ -119,13 +125,13 @@ the next cycle rechecks.
 Stale or unavailable rankings do not hide a funds hold. For funded accounts,
 ranking failures still block candidate preparation, and invalid snapshots are never saved.
 Exit cycles with no active bots in scope also skip model and market-data preparation,
-while local take-profit and bot-status checks continue.
+while the age fallback and bot-status checks continue.
 Scheduled exits switch managed positions aged at least 36 hours with unleveraged
 price returns from −1% inclusive to +1% exclusive to a fee-adjusted break-even
-take-profit target, preserving existing target choices and cancellations. This
-disables trailing and uses the existing local target monitor, without a model call
-or unconditional panic close. A target still needs to be reached; a separate
-streaming age-based panic-close rule must be coordinated in that service.
+take profit. This disables trailing and saves the setting; binbot places the
+exchange limit order. There is no model call and no panic close, and a bot that
+already has a fixed take profit is left alone. A separate streaming age-based
+panic-close rule must be coordinated in that service.
 Entry messages contain a linked symbol, direction, score, prices, margin, leverage and
 protection parameters, an explicit dashboard link and brief gate-analysis bullets,
 with available USDT funds above the score. They have no action buttons. Trailing is always on for new entry bots,

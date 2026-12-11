@@ -1775,7 +1775,18 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     if opposing_flow_and_thin_book:
         assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 5
         assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 1
-        assert evidence["score"] <= 90
+        # Both penalties come off the full score before the market, leaderboard
+        # and weekly-report adjustments are added.
+        assert evidence["score"] == min(
+            100,
+            100
+            - 15 * len(evidence["candidate"]["soft_gates"])
+            - 5
+            - 1
+            + evidence["market_trend_adjustment"]
+            + evidence["candidate"]["leader_score_adjustment"]
+            + evidence["weekly_report"]["score_adjustment"],
+        )
     assert evidence["entry_confirmation"]["agreeing"] >= 2
     assert evidence["trend_quality"]["window_minutes"] == 60
     assert evidence["trend_quality"]["directional_efficiency_1h"] == 1

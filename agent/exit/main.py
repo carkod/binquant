@@ -1,4 +1,4 @@
-"""Local exit assessments, fixed take-profit targets and explicit panic commands."""
+"""Local exit assessments, fixed take-profit settings and explicit panic commands."""
 
 import argparse
 import asyncio
@@ -11,7 +11,7 @@ from uuid import UUID
 from telegram import Bot
 from telegram.error import TelegramError
 
-from agent.exit.commands import panic, take_profit, process_take_profit_targets
+from agent.exit.commands import panic, take_profit
 from agent.exit.proposals import ExitDecision
 from agent.exit.worker import prepare_assessments, submit_decision
 from agent.shared.config import (
@@ -82,24 +82,6 @@ async def run_command(config: Config, args: argparse.Namespace) -> None:
     api = ProductionApi(config)
     store = WorkflowStore()
     entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
-    if args.command == "take-profit" and args.cancel:
-        if args.bot_id is None:
-            raise ValueError("Cancel a target by its exact --bot-id")
-        if store.awaiting_response(args.bot_id, time()):
-            raise ValueError(
-                "Inspect and release the in-flight write before cancelling its target"
-            )
-        store.set_take_profit_status(args.bot_id, "cancelled")
-        print(
-            json.dumps(
-                {
-                    "bot_id": str(args.bot_id),
-                    "status": "target-cancelled",
-                    "note": "Monitoring stopped; bot settings were not restored",
-                }
-            )
-        )
-        return
     if args.command == "panic":
         result = await panic(
             api,
@@ -111,24 +93,6 @@ async def run_command(config: Config, args: argparse.Namespace) -> None:
             request_id=args.request_id,
         )
     else:
-        status = schedule_status("exit")
-        if not status["scheduled"]:
-            # Keep the requested scope: an unfiltered schedule would also run
-            # model-driven exit updates for every other managed bot.
-            start_schedule("exit", symbol=args.symbol, bot_id=args.bot_id)
-        else:
-            arguments = status.get("arguments", [])
-            for flag, requested in (
-                ("--bot-id", str(args.bot_id)),
-                ("--symbol", args.symbol),
-            ):
-                if (
-                    flag in arguments
-                    and arguments[arguments.index(flag) + 1] != requested
-                ):
-                    raise ValueError(
-                        "Exit schedule is restricted to another scope; start an unfiltered exit schedule first"
-                    )
         result = await take_profit(
             api,
             store,
@@ -140,16 +104,6 @@ async def run_command(config: Config, args: argparse.Namespace) -> None:
             percent=args.percent,
             break_even=args.break_even,
         )
-        if result["status"] == "target-armed":
-            result["initial_check"] = await process_take_profit_targets(
-                api, store, entry_store, config, bot_id=UUID(result["bot_id"])
-            )
-            if result["initial_check"] and result["initial_check"][0]["status"] in {
-                "take-profit-closed",
-                "target-error",
-                "target-needs-inspection",
-            }:
-                result["status"] = result["initial_check"][0]["status"]
     print(json.dumps(result, indent=2))
     try:
         if api.telegram_delivery_enabled():
@@ -167,13 +121,7 @@ async def run_command(config: Config, args: argparse.Namespace) -> None:
                 )
     except Exception as error:
         print(json.dumps({"notification_error": type(error).__name__}))
-    if result["status"] in {
-        "uncertain",
-        "cancelled",
-        "write-in-progress",
-        "target-error",
-        "target-needs-inspection",
-    }:
+    if result["status"] in {"uncertain", "failed", "write-in-progress"}:
         raise SystemExit(1)
 
 
@@ -187,12 +135,10 @@ def main() -> None:
     watch.add_argument(
         "--notify", action="store_true", help="Delivery follows account settings"
     )
-    commands.add_parser("unwatch", help="Stop exit assessments and target checks")
-    commands.add_parser("stop", help="Stop exit assessments and target checks")
+    commands.add_parser("unwatch", help="Stop exit assessments")
+    commands.add_parser("stop", help="Stop exit assessments")
     commands.add_parser("watch-status", help="Inspect the exit schedule")
-    commands.add_parser(
-        "status", help="Inspect schedule, operations and take-profit targets"
-    )
+    commands.add_parser("status", help="Inspect schedule and operations")
     for name in ("track-status", "untrack-status", "release"):
         command = commands.add_parser(name)
         command.add_argument("--bot-id", type=UUID, required=True)
@@ -222,7 +168,6 @@ def main() -> None:
             target.add_argument("--price", type=float)
             target.add_argument("--percent", type=float)
             target.add_argument("--break-even", action="store_true")
-            target.add_argument("--cancel", action="store_true")
     args = parser.parse_args()
     if args.command == "watch":
         print(
@@ -242,7 +187,6 @@ def main() -> None:
         store = WorkflowStore() if DATABASE_PATH.exists() else None
         status["proposals"] = store.recent_status() if store else []
         status["exit_commands"] = store.recent_panic_commands() if store else []
-        status["take_profit_targets"] = store.take_profit_targets() if store else []
         status["bot_status_watches"] = store.watched_bot_statuses() if store else []
         print(json.dumps(status, indent=2))
         return
