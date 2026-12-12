@@ -16,9 +16,11 @@ flowchart TD
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
     Codex["Codex /panic and /take-profit"] --> Commands["exit/commands.py"]
-    Commands -->|deactivate bot| Shared
+    Commands -->|deactivate or edit/activate bot| Shared
+    Exit -->|guarded model take profit| Commands
     Entry -->|auto-approved entry| Shared
     Exit -->|auto-approved Update deal| Shared
+    API --> Binbot["Binbot native orders, streaming protection and fills"]
 ```
 
 Read [entry/SKILL.md](entry/SKILL.md) for `/entry-strategies` and
@@ -204,3 +206,15 @@ record keys, using `columns`/`rows` tables without dropping observations or
 candles. Full evidence remains in the local SQLite history and prepared files.
 Changing model or reasoning effort may change decision quality; input
 compaction preserves the evidence and all existing deterministic checks remain.
+
+Exit assessments review settling or fading on each 15-minute cycle, including
+positions below 3% profit. The model uses completed candle confirmation and
+asset-specific noise to decide whether trailing protection can arm safely. A
+newly opened position may instead receive the guarded fee-adjusted recovery take
+profit; the decision policy is in [exit/prompt.md](exit/prompt.md), and operating
+steps are in [exit/SKILL.md](exit/SKILL.md). Both actions use the existing operation
+locks and BinbotApi edit/activate flow. Telegram reports the reason, settings and
+saved/activated or uncertain outcome. Fixed take-profit bots are then excluded
+from model review. Binbot owns every native order and fill; the agent never
+watches the target or closes after a missed candle. The separate 36-hour fallback
+and explicit local take-profit commands retain their existing behavior.

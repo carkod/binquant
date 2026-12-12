@@ -19,11 +19,24 @@ class ExitParameters(BaseModel):
 
 
 class ExitDecision(DecisionRationale):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        json_schema_extra=lambda schema: schema.update(
+            required=list(schema["properties"])
+        ),
+    )
 
     timeframes: list[str] = Field(min_length=1, max_length=5)
-    action: Literal["HOLD", "UPDATE"]
+    action: Literal["HOLD", "UPDATE", "TAKE_PROFIT"]
     parameters: ExitParameters
+    target_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_target(self) -> Self:
+        if (self.action == "TAKE_PROFIT") != (self.target_price is not None):
+            raise ValueError("Only TAKE_PROFIT requires a target price")
+        return self
 
 
 class ExitProposal(BaseModel):
@@ -36,6 +49,7 @@ class ExitProposal(BaseModel):
     after: ExitParameters
     created_at: float = Field(default_factory=time)
     expires_at: float
+    reason: str = Field(default="", max_length=2000)
 
     @model_validator(mode="after")
     def validate_update(self) -> Self:
