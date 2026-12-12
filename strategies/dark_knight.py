@@ -501,7 +501,7 @@ class DarkKnight:
                 fiat_order_size=self.ti.at_consumer.autotrade_settings.base_order_size,
                 cooldown=60,
                 stop_loss=stop_pct,
-                dynamic_position_sizing=True,
+                dynamic_position_sizing=False,
                 take_profit=self.TRAILING_PROFIT_PCT,
                 trailing=True,
                 trailing_profit=self.TRAILING_PROFIT_PCT,
