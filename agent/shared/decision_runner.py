@@ -27,7 +27,7 @@ from agent.shared.config import (
     Config,
 )
 from agent.shared.model_input import model_json
-from agent.shared.production import ProductionApi
+from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 
 Workflow = Literal["entry", "exit"]

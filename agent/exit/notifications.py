@@ -13,7 +13,8 @@ from agent.exit.proposals import (
     ExitProposal,
 )
 from agent.shared.config import Config
-from agent.shared.production import ProductionApi, bot_status_value
+from agent.api.production import ProductionApi
+from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
 

@@ -7,7 +7,7 @@ from pybinbot import Position
 
 from agent.exit import commands, worker
 from agent.shared import decision_runner
-from agent.shared.production import UnconfirmedWriteError
+from agent.api.exceptions import UnconfirmedWriteError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import bot as bot, config as config, store as store
 from agent.tests.test_local_exit_commands import api as api, entry_store as entry_store

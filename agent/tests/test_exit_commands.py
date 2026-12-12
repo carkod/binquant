@@ -6,7 +6,7 @@ from requests import Timeout
 from telegram.error import NetworkError
 
 from agent.exit.notifications import poll_bot_status_watches
-from agent.shared.production import ProductionApi, ProductionApiError
+from agent.api.production import ProductionApi, ProductionApiError
 from agent.tests.test_agent import (
     bot as bot,
     config as config,

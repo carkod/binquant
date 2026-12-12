@@ -10,12 +10,12 @@ from pybinbot import BotResponse, Position, Status
 
 from agent.exit import worker
 from agent.exit.proposals import ExitDecision, exit_parameters
-from agent.shared.production import (
-    ProductionApi,
+from agent.api.exceptions import (
     ProductionApiError,
     UnconfirmedWriteError,
-    checked_write,
 )
+from agent.api.production import ProductionApi
+from agent.api.utils import checked_write
 from agent.tests.test_agent import bot as bot, config as config, store as store
 from agent.tests.test_local_exit_commands import entry_store as entry_store
 
@@ -24,7 +24,7 @@ NOW = 1_800_000_000.0
 
 @pytest.fixture
 def api(bot, monkeypatch):
-    monkeypatch.setattr("agent.shared.production.time", lambda: NOW)
+    monkeypatch.setattr("agent.api.production.time", lambda: NOW)
     monkeypatch.setattr(worker, "time", lambda: NOW)
     bot.trailing = True
     bot.position = Position.long
@@ -145,7 +145,7 @@ def test_deadline_crossing_suppresses_write_and_marks_saved_edit_uncertain(
     target = api.fading_take_profit_price(bot)
     saved = bot.model_copy(update={"trailing": False, "take_profit": 0.23})
     clock = [NOW]
-    monkeypatch.setattr("agent.shared.production.time", lambda: clock[0])
+    monkeypatch.setattr("agent.api.production.time", lambda: clock[0])
     calls = [0]
 
     def read(_id):

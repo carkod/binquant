@@ -37,7 +37,7 @@ from agent.shared.market_wide import (
     GAINERS_LOSERS,
     MarketWideCache,
 )
-from agent.shared.production import ProductionApi
+from agent.api.production import ProductionApi
 
 
 def finite_number(value: Any) -> float:

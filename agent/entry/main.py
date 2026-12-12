@@ -10,7 +10,7 @@ from telegram.error import TelegramError
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
-from agent.shared.production import ProductionApi
+from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 

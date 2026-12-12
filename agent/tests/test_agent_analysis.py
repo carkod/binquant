@@ -7,6 +7,7 @@ values and historical hold/update rules.
 import pytest
 
 from agent.shared import analysis as analyze
+from agent.shared import config as config_module
 
 
 @pytest.fixture
@@ -19,10 +20,10 @@ def credential_files(tmp_path, monkeypatch):
         "BINBOT_TERMINAL_API_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
-    binquant_env = tmp_path / "binquant.env"
-    binquant_local = tmp_path / "binquant.env.local"
+    binquant_env = tmp_path / ".env"
+    binquant_local = tmp_path / ".env.local"
     selected_env = tmp_path / "selected.env"
-    monkeypatch.setattr(analyze, "BINQUANT_ENV_PATHS", (binquant_env, binquant_local))
+    monkeypatch.setattr(config_module, "REPOSITORY_DIR", tmp_path)
     return binquant_env, binquant_local, selected_env
 
 

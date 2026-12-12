@@ -9,8 +9,8 @@ from requests import Timeout
 
 from agent.entry.worker import auto_approve_entry, reconcile_uncertain_entries
 from agent.exit.worker import reconcile_uncertain_exits
-from agent.shared.production import (
-    UNCONFIRMED_WRITE_GRACE_SECONDS,
+from agent.api.constants import UNCONFIRMED_WRITE_GRACE_SECONDS
+from agent.api.exceptions import (
     ProductionApiError,
     UnconfirmedWriteError,
 )

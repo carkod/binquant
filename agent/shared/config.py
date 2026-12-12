@@ -23,6 +23,61 @@ LOG_BACKUPS = 8
 APPROVAL_TIMEOUT_SECONDS = 15 * 60
 
 
+def load_env(path: Path) -> dict[str, str]:
+    """Read one dotenv file, omitting unset values."""
+    return {
+        key: value for key, value in dotenv_values(path).items() if value is not None
+    }
+
+
+def load_environment_values(
+    *,
+    include_environment: bool = True,
+    env_file_variable: str | None = None,
+) -> dict[str, str]:
+    """Merge repository dotenv files and optional shell overrides."""
+    override_path = environ.get(env_file_variable) if env_file_variable else None
+    paths = (
+        (Path(override_path).expanduser(),)
+        if override_path
+        else (REPOSITORY_DIR / ".env", REPOSITORY_DIR / ".env.local")
+    )
+    values: dict[str, str] = {}
+    for path in paths:
+        values.update(load_env(path))
+    if include_environment:
+        values.update(environ)
+    return values
+
+
+def load_credentials() -> tuple[str, str]:
+    """Load only the read-only analysis API credentials, without full Config."""
+    file_values = load_environment_values(
+        include_environment=False, env_file_variable="BINBOT_ENV_FILE"
+    )
+    base = ""
+    token = ""
+    for values in (file_values, dict(environ)):
+        base = (
+            values.get("BINBOT_API_BASE")
+            or values.get("BINBOT_TERMINAL_API_BASE_URL")
+            or base
+        )
+        token = (
+            values.get("BINBOT_API_TOKEN")
+            or values.get("BINBOT_TERMINAL_API_TOKEN")
+            or token
+        )
+    if not base or not token:
+        raise SystemExit(
+            "Missing API credentials. Set BINBOT_TERMINAL_API_BASE_URL and "
+            "BINBOT_TERMINAL_API_TOKEN (or BINBOT_API_BASE and BINBOT_API_TOKEN) "
+            "in the environment, binquant .env or .env.local. "
+            "BINBOT_ENV_FILE selects a different file."
+        )
+    return base.rstrip("/"), token
+
+
 @dataclass(frozen=True)
 class Config:
     """Load agent settings from binquant's env files and optional shell overrides."""
@@ -50,16 +105,8 @@ class Config:
         chat_id: int | None = None,
         approver_id: int | None = None,
     ) -> None:
-        values: dict[str, str] = {}
-        for path in (REPOSITORY_DIR / ".env", REPOSITORY_DIR / ".env.local"):
-            values.update(
-                {
-                    key: value
-                    for key, value in dotenv_values(path).items()
-                    if value is not None
-                }
-            )
-        file_values = values.copy()
+        file_values = load_environment_values(include_environment=False)
+        values = file_values.copy()
         if include_environment:
             values.update(environ)
 

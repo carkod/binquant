@@ -6,11 +6,9 @@ import pytest
 from pybinbot import MarketType, Status
 from requests import HTTPError
 
-from agent.shared.production import (
-    WEEKLY_REPORT_REQUEST_TIMEOUT,
-    ProductionApi,
-    ProductionApiError,
-)
+from agent.api.constants import WEEKLY_REPORT_REQUEST_TIMEOUT
+from agent.api.exceptions import ProductionApiError
+from agent.api.production import ProductionApi
 from agent.tests.test_agent import (
     bot as bot,
     config as config,
