@@ -172,9 +172,9 @@ def entry_message_text(
     )
     dashboard_label = "Open bot dashboard" if bot_id is not None else "Open dashboard"
     lines = [
+        *([f"<b>{escape(status_line)}</b>"] if status_line else []),
         f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a> · {Position(p.position).value.upper()}</b>',
         "",
-        *([f"<b>{escape(status_line)}</b>"] if status_line else []),
         "<b>available funds</b>: "
         + (
             f"{proposal.available_funds:g} USDT"

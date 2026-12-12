@@ -646,12 +646,18 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     # HOLD and the expired entry send nothing, the others one message each.
     assert sent_before_decision == [0, 0, 0, 1, 2, 3]
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
-    assert [message.split('">')[1].split("</a>")[0] for message in messages] == [
+    assert all(
+        message.startswith("<b>✅ AUTO-APPROVED · bot activated</b>")
+        for message in messages
+    )
+    assert [message.split("</a>")[0].rsplit(">", 1)[-1] for message in messages] == [
         "HIGHUSDTM",
         "TIEAUSDTM",
         "TIEBUSDTM",
         "LOWUSDTM",
     ]
+    assert all(" · LONG</b>" in message for message in messages)
+    assert all("Open bot dashboard" in message for message in messages)
     assert [
         int(message.split("<b>Score</b>: ")[1].split("/")[0]) for message in messages
     ] == [95, 80, 80, 40]

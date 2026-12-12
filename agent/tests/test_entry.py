@@ -1369,7 +1369,8 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     assert "AUTO-APPROVED" in message["text"]
     assert "<b>available funds</b>: 100 USDT" in message["text"]
     assert message["text"].index("available funds") < message["text"].index("Score")
-    assert "· LONG" in message["text"]
+    assert message["text"].startswith("<b>✅ AUTO-APPROVED · bot activated</b>")
+    assert f">{SYMBOL}</a> · LONG</b>" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]
     assert "<b>3x</b>" in message["text"]
     assert api.entry_parameters.call_args.kwargs["futures_leverage"] == 3

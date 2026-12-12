@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from agent.shared.config import load_credentials
+from agent.shared.config import Config
 
 KUCOIN = "https://api-futures.kucoin.com"
 BAR_MS = 15 * 60 * 1000
@@ -349,7 +349,7 @@ def main() -> int:
     args = parser.parse_args()
     symbol = args.symbol.upper()
 
-    base, token = load_credentials()
+    base, token = Config.load_credentials()
 
     contract = next(
         c
