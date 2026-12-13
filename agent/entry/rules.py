@@ -31,6 +31,8 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 MIN_ENTRY_SCORE = 20
 PRICE_CROSSING_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
+ENTRY_5M_INDICATOR_MIN_BARS = 20
+ENTRY_5M_INDICATOR_WINDOW_BARS = 25
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 # Report fields the decision model may cite; prices and market caps are omitted
 # because they are snapshots from the report date, not live data.
@@ -538,6 +540,15 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     flow = tape_sample_quality(evidence)
     pattern = evidence["entry_structure"]
     candles = evidence["candles"]
+    five_minute = candles.get("5", {})
+    recent_5m = five_minute.get("recent_candles", [])
+    # Context contains sorted, distinct closed bars. Allow five empty slots
+    # in the latest 25 bars when awarding points from 14-period indicators.
+    usable_5m = (
+        len(recent_5m) >= ENTRY_5M_INDICATOR_MIN_BARS
+        and recent_5m[-1][0] - recent_5m[-ENTRY_5M_INDICATOR_MIN_BARS][0]
+        < ENTRY_5M_INDICATOR_WINDOW_BARS * 5 * 60_000
+    )
 
     def award(maximum: int, supported: bool) -> int:
         return maximum if supported else 0
@@ -553,7 +564,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     rsi_values = [
         rsi
         for minutes in ("3", "5", "15")
-        if isinstance(
+        if (minutes != "5" or usable_5m)
+        and isinstance(
             rsi := (candles.get(minutes, {}).get("indicators") or {}).get("rsi"),
             (int, float),
         )
@@ -563,7 +575,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     # chooses its actual invalidation later; it cannot change the prepared score.
     quote = book.get("bid" if direction < 0 else "ask")
     swing = (pattern or {}).get("second_swing_price")
-    atr = (candles.get("5", {}).get("indicators") or {}).get("14_ATR")
+    atr = (five_minute.get("indicators") or {}).get("14_ATR") if usable_5m else None
     risk_pct = risk_atr = inf
     if quote and swing and atr and min(quote, swing, atr) > 0:
         distance = (quote - swing) * direction

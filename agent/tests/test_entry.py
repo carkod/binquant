@@ -41,7 +41,7 @@ from agent.shared.context import build_market_context, short_momentum
 from agent.api.exceptions import ProductionApiError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
-from agent.tests.test_agent_runtime import market_snapshot, mock_production
+from agent.tests.test_agent_runtime import candle_rows, market_snapshot, mock_production
 from tests.test_lower_high_pattern import make_lower_high_df
 
 NOW = datetime(2026, 12, 2, 12, tzinfo=UTC)
@@ -1260,15 +1260,29 @@ async def test_shared_context_supports_a_flat_entry_without_inventing_position_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sparse_5m", [False, True])
 async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, sparse_5m
 ):
     from agent.api.production import ProductionApi
+    from agent.shared import context
 
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
-    monkeypatch.setattr(worker, "entry_structure", lambda *_args: {"confirmed": True})
+    monkeypatch.setattr(
+        worker, "entry_structure", lambda *_args: {"second_swing_price": 109.5}
+    )
+    build_candle_context = context.candle_context
+
+    def candle_context_with_known_indicators(raw, minutes, now, position):
+        result = build_candle_context(raw, minutes, now, position)
+        result["indicators"].update(rsi=75 if minutes == 3 else 55)
+        if minutes == 5:
+            result["indicators"]["14_ATR"] = 1
+        return result
+
+    monkeypatch.setattr(context, "candle_context", candle_context_with_known_indicators)
 
     current = snapshot(rising=(SYMBOL,))
     store = WorkflowStore(tmp_path / "entries.sqlite3")
@@ -1276,6 +1290,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
     market.sources["contract"].data["symbol"] = SYMBOL
     native_15m = market.sources.pop("candles_15").data
+    native_5m = market.sources.pop("candles_5").data
     market.sources.pop("candles_60")
 
     api = Mock(spec=ProductionApi)
@@ -1285,6 +1300,13 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
         market if pair == SYMBOL else market_snapshot(STAMP)
     )
     api.market_candle_fallbacks.return_value = {
+        5: {
+            "observed_at": STAMP,
+            "data": native_5m[-1::-2][::-1]
+            if sparse_5m
+            else [bar for i, bar in enumerate(native_5m) if i % 5 != 0],
+            "source_interval": "5min",
+        },
         15: {
             "observed_at": STAMP,
             "data": native_15m,
@@ -1305,7 +1327,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "ready"
-    api.market_candle_fallbacks.assert_called_once_with(SYMBOL, {1, 15, 30, 60})
+    api.market_candle_fallbacks.assert_called_once_with(SYMBOL, {1, 5, 15, 30, 60})
     evidence = json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
     assert evidence["candle_fallbacks"]["15"] == {
         "source": "kucoin_futures_uta",
@@ -1314,6 +1336,11 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
         "bars": 120,
     }
     assert "60" not in evidence["candles"]
+    assert evidence["candles"]["5"]["indicators"]["rsi"] == 55
+    assert evidence["candles"]["5"]["indicators"]["14_ATR"] == 1
+    points = evidence["score_breakdown"]
+    assert points["Room before momentum stretches"]["earned"] == (0 if sparse_5m else 4)
+    assert points["Estimated swing stop distance"]["earned"] == (0 if sparse_5m else 6)
     assert evidence["eligible_until"] == STAMP + 90
     assert evidence["blockers"] == []
 
@@ -1804,7 +1831,10 @@ def reward_evidence(flow_evidence):
         },
         "candles": {
             "3": {"indicators": {"rsi": 55}},
-            "5": {"indicators": {"rsi": 60, "14_ATR": 1}},
+            "5": {
+                "indicators": {"rsi": 60, "14_ATR": 1},
+                "recent_candles": candle_rows(STAMP, 5, count=20),
+            },
         },
         "weekly_report": {"asset": {"category": "stronger_candidate"}},
         "liquidity": {

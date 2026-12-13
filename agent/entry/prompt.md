@@ -31,6 +31,8 @@ separately, with lower weight for weak BTC relationships. The weekly report
 can support longs and concerns a multi-year thesis. The swing stop distance
 score is an estimate from the fresh quote, confirmed swing and 5m ATR. It is
 available before the model sets the actual invalidation.
+The 5m RSI and ATR contribute points only with at least 20 completed candles
+in the latest 25 slots. A thinner sample earns no points from these indicators.
 
 When the mandatory gates pass, return ENTER with concrete prices if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors
