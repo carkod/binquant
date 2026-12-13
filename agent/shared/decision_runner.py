@@ -31,10 +31,8 @@ from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 
 Workflow = Literal["entry", "exit"]
-DECISION_MODELS: dict[Workflow, tuple[str, str]] = {
-    "entry": ("gpt-6.1-sol", "low"),
-    "exit": ("gpt-6-luna", "medium"),
-}
+DECISION_MODEL = "gpt-6-luna"
+DECISION_REASONING_EFFORT = "medium"
 
 
 def _prepared_entry_score(row: dict) -> int:
@@ -76,7 +74,6 @@ async def decide_from_evidence(
     prompt += model_json(prepared)
     # An isolated cwd excludes repository instructions, credentials and other files
     # from automatic context. Disable tools and connectors for this decision call.
-    model_name, reasoning_effort = DECISION_MODELS[workflow]
     with TemporaryDirectory(prefix="binquant-decision-") as scratch:
         output = Path(scratch) / "decision.json"
         arguments = [
@@ -85,9 +82,9 @@ async def decide_from_evidence(
             "never",
             "exec",
             "--model",
-            model_name,
+            DECISION_MODEL,
             "-c",
-            f'model_reasoning_effort="{reasoning_effort}"',
+            f'model_reasoning_effort="{DECISION_REASONING_EFFORT}"',
             "--ephemeral",
             "--sandbox",
             "read-only",
