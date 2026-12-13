@@ -28,14 +28,13 @@ from agent.entry.rules import (
     entry_eligibility_deadline,
     entry_leverage_for_score,
     entry_structure,
-    flow_liquidity_quality,
-    market_trend_score_adjustment,
+    entry_score_breakdown,
     price_action_quality,
     price_crossing_quality,
     ranked_candidates,
     trend_quality,
     validate_ranking,
-    weekly_report_score_adjustment,
+    weekly_report_evidence,
 )
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
@@ -349,8 +348,7 @@ async def prepare_entries(
     for candidate in candidates:
         pair = candidate["symbol"]
         evidence = {"candidate": candidate, "entry_breadth": breadth, "symbol": pair}
-        soft_gates = list(candidate["soft_gates"])
-        score = 100 - 15 * len(soft_gates)
+        score = 0
         blockers = []
         if pair not in tradeable:
             blockers.append(
@@ -456,8 +454,7 @@ async def prepare_entries(
                         )
                     # Assess crossings once, on the final candle set (after any
                     # fallback) and the validated contract price. A known 15m
-                    # count at the limit blocks and an unknown one costs a soft
-                    # gate; known 5m/3m counts cost score.
+                    # count at the limit blocks. Complete, clean windows earn points.
                     crossings = price_crossing_quality(
                         crossing_candles(market),
                         evidence.get("contract", {}).get("lastTradePrice", 0),
@@ -465,37 +462,15 @@ async def prepare_entries(
                     )
                     evidence["price_crossings"] = crossings
                     blockers.extend(crossings["blockers"])
-                    soft_gates.extend(crossings["soft_penalties"])
-                    score -= crossings["penalty_points"]
                     pattern = entry_structure(
                         market.sources["candles_15"].data, candidate["position"], time()
                     )
                     evidence["entry_structure"] = pattern
-                    if pattern is None:
-                        soft_gates.append(
-                            "A confirmed higher low/ lower high matching the entry is required"
-                        )
-                        score -= 20
-                    quality = trend_quality(
+                    evidence["trend_quality"] = trend_quality(
                         evidence["candles"], candidate["position"], time()
                     )
-                    evidence["trend_quality"] = quality
-                    soft_gates.extend(quality["soft_penalties"])
-                    score -= 10 * len(quality["soft_penalties"])
-                    price_action = price_action_quality(
+                    evidence["price_action_quality"] = price_action_quality(
                         evidence, candidate["position"], time()
-                    )
-                    evidence["price_action_quality"] = price_action
-                    soft_gates.extend(price_action["soft_penalties"])
-                    score -= price_action["penalty_points"]
-                    flow_quality = flow_liquidity_quality(
-                        evidence, candidate["position"]
-                    )
-                    evidence["flow_liquidity_quality"] = flow_quality
-                    soft_gates.extend(flow_quality["soft_penalties"])
-                    score -= (
-                        flow_quality["flow_penalty_points"]
-                        + flow_quality["liquidity_penalty_points"]
                     )
                     confirmation = entry_confirmation(evidence, candidate["position"])
                     evidence["entry_confirmation"] = confirmation
@@ -507,25 +482,13 @@ async def prepare_entries(
                         blockers.append(
                             "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
                         )
-                    if not blockers:
-                        market_adjustment, market_context = (
-                            market_trend_score_adjustment(
-                                candidate["position"],
-                                evidence.get("btc_risk", {}),
-                                breadth,
-                            )
-                        )
-                        evidence["market_trend_adjustment"] = market_adjustment
-                        evidence["market_trend_context"] = market_context
-                        score += market_adjustment
-                        score += candidate["leader_score_adjustment"]
-                        report_quality = weekly_report_score_adjustment(
-                            candidate["position"], pair, weekly_report, time()
-                        )
-                        evidence["weekly_report"] = report_quality
-                        score += report_quality["score_adjustment"]
-                    score = min(100, max(0, score))
-                    if score < MIN_ENTRY_SCORE:
+                    evidence["weekly_report"] = weekly_report_evidence(
+                        pair, weekly_report, time()
+                    )
+                    breakdown = entry_score_breakdown(evidence)
+                    evidence["score_breakdown"] = breakdown
+                    score = sum(item["earned"] for item in breakdown.values())
+                    if not blockers and score < MIN_ENTRY_SCORE:
                         blockers.append(
                             f"Entry score below minimum recommendation score ({MIN_ENTRY_SCORE})"
                         )
@@ -538,8 +501,7 @@ async def prepare_entries(
                                 "Mandatory entry source data expired during preparation"
                             )
             evidence["blockers"] = blockers
-            evidence["soft_gates"] = soft_gates
-            evidence["score"] = min(100, max(0, score))
+            evidence["score"] = score
             if blockers:
                 store.record_assessment(
                     pair, evidence, {"action": "HOLD", "reason": blockers}
@@ -635,6 +597,7 @@ async def build_entry_proposal(
         invalidation_price=decision.invalidation_price,
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
+        score_breakdown=evidence.get("score_breakdown", {}),
     )
 
 

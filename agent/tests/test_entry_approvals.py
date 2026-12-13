@@ -453,3 +453,29 @@ async def test_failed_notice_after_unclaimed_entry_does_not_raise(
 
     assert status == "auto-approval-skipped"
     entry_api.client.create_bot.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_score_breakdown_expands_in_entry_notice(config, entry_proposal):
+    proposal = entry_proposal.model_copy(
+        update={
+            "score_breakdown": {
+                "15m crossings": {"earned": 12, "possible": 12},
+                "BTC & breadth": {"earned": 0, "possible": 24},
+            },
+            "gate_analysis": ["Flow sample < 60s"],
+        }
+    )
+    telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
+
+    await send_entry_notice(telegram, config, proposal)
+
+    message = telegram.send_message.await_args.kwargs
+    main, details = message["text"].split("<blockquote expandable>")
+    assert "Open dashboard</a>" in main
+    assert "<b>Score</b>" in main
+    assert "• 15m crossings · 12/12" in details
+    assert "• BTC &amp; breadth · 0/24" in details
+    assert "• Flow sample &lt; 60s" in details
+    assert details.endswith("</blockquote>")
+    assert message["reply_markup"] is None

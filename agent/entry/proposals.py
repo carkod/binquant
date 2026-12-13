@@ -28,6 +28,7 @@ class EntryProposal(BaseModel):
     invalidation_price: float = Field(gt=0)
     created_at: float = Field(default_factory=time)
     expires_at: float
+    score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
     gate_analysis: list[str] = Field(default_factory=list)
 
     @property
@@ -122,6 +123,12 @@ def gate_description(evidence: dict) -> list[str]:
     crossings = _mapping(evidence.get("price_crossings"))
     if summary := crossings.get("summary"):
         lines.append(str(summary))
+    elif counts := _mapping(crossings.get("counts")):
+        detail = " / ".join(
+            f"{interval}m {counts.get(interval) if counts.get(interval) is not None else 'unknown'}"
+            for interval in ("15", "5", "3")
+        )
+        lines.append(f"Six-hour crossings: {detail}")
     breadth = _mapping(evidence.get("entry_breadth"))
     gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
     if gainers is not None and losers is not None:
@@ -134,7 +141,7 @@ def gate_description(evidence: dict) -> list[str]:
         for gate in soft_gates
         if gate not in crossing_penalties
     )
-    if not soft_gates:
+    if not soft_gates and not evidence.get("score_breakdown"):
         lines.append("Optional score gates: no deductions")
     return lines
 
@@ -200,10 +207,26 @@ def entry_message_text(
         f'<a href="{escape(link, quote=True)}">{dashboard_label}</a>',
         *(
             ["", *[f"• {escape(line)}" for line in proposal.gate_analysis]]
-            if proposal.gate_analysis
+            if proposal.gate_analysis and not proposal.score_breakdown
             else []
         ),
     ]
+    if proposal.score_breakdown:
+        points = [
+            f"• {escape(name)} · {item['earned']}/{item['possible']}"
+            for name, item in proposal.score_breakdown.items()
+        ]
+        details = [f"• {escape(line)}" for line in proposal.gate_analysis]
+        lines.extend(
+            [
+                "",
+                "<blockquote expandable><b>Scoring breakdown</b>",
+                *points,
+                "",
+                *details,
+                "</blockquote>",
+            ]
+        )
     return "\n".join(lines)
 
 

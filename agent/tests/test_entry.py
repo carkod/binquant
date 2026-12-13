@@ -23,27 +23,25 @@ from agent.entry import worker
 from agent.entry.decisions import EntryDecision
 from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.rules import (
-    PRICE_ACTION_PENALTY,
     SPIKE_FADE_PCT,
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
     entry_structure,
-    flow_liquidity_quality,
-    leaderboard_score_adjustment,
-    market_trend_score_adjustment,
+    entry_score_breakdown,
+    tape_sample_quality,
+    weekly_report_evidence,
     momentum_matches_any_timeframe,
     price_action_quality,
     ranked_candidates,
     trend_quality,
-    weekly_report_score_adjustment,
 )
 from agent.shared.context import build_market_context, short_momentum
 from agent.api.exceptions import ProductionApiError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
-from agent.tests.test_agent_runtime import market_snapshot, mock_production
+from agent.tests.test_agent_runtime import candle_rows, market_snapshot, mock_production
 from tests.test_lower_high_pattern import make_lower_high_df
 
 NOW = datetime(2026, 12, 2, 12, tzinfo=UTC)
@@ -393,12 +391,10 @@ def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
     [("long", "rising", "gainers"), ("short", "falling", "losers")],
 )
 @pytest.mark.parametrize(
-    "leader_rank,expected_adjustment",
-    [(1, 0), (3, 0), (4, 5), (10, 5), (11, -8), (None, -8)],
+    "leader_rank",
+    [1, 3, 4, 10, 11, None],
 )
-def test_directional_leaderboard_score_adjustment(
-    position, side, leader_field, leader_rank, expected_adjustment
-):
+def test_directional_leaderboard_rank(position, side, leader_field, leader_rank):
     symbol = "BILLUSDTM"
     movers = snapshot(**{side: (symbol,)})
     previous = snapshot(NOW - timedelta(minutes=15))
@@ -421,7 +417,6 @@ def test_directional_leaderboard_score_adjustment(
 
     assert candidate["position"] == position
     assert candidate["leader_rank"] == leader_rank
-    assert candidate["leader_score_adjustment"] == expected_adjustment
 
 
 def weekly_report(report_date="2026-11-29", **asset):
@@ -441,36 +436,20 @@ def weekly_report(report_date="2026-11-29", **asset):
     }
 
 
-@pytest.mark.parametrize(
-    "position,category,expected",
-    [
-        (Position.long, "stronger_candidate", 10),
-        (Position.short, "stronger_candidate", -10),
-        (Position.long, "very_speculative", 5),
-        (Position.short, "very_speculative", -5),
-    ],
-)
-def test_weekly_report_listing_supports_longs_and_opposes_shorts(
-    position, category, expected
-):
-    result = weekly_report_score_adjustment(
-        position, SYMBOL, weekly_report(category=category), STAMP
-    )
+def test_weekly_report_includes_the_fresh_listing():
+    result = weekly_report_evidence(SYMBOL, weekly_report(), STAMP)
 
-    assert result["score_adjustment"] == expected
     assert result["report_date"] == "2026-11-29"
-    assert f"({expected:+d})" in result["context"]
     # Report-date prices are not live data, so they stay out of the evidence.
     assert "spot_price_usd" not in result["asset"]
     assert result["asset"]["thesis"] == "Fee-funded buybacks."
 
 
 def test_weekly_report_dated_seven_days_ago_is_still_fresh():
-    result = weekly_report_score_adjustment(
-        Position.long, SYMBOL, weekly_report(report_date="2026-11-25"), STAMP
+    result = weekly_report_evidence(
+        SYMBOL, weekly_report(report_date="2026-11-25"), STAMP
     )
-
-    assert result["score_adjustment"] == 10
+    assert "asset" in result
 
 
 @pytest.mark.parametrize(
@@ -494,13 +473,8 @@ def test_weekly_report_dated_seven_days_ago_is_still_fresh():
         "bad-assets",
     ],
 )
-def test_weekly_report_without_a_fresh_listing_costs_nothing(symbol, report):
-    for position in (Position.long, Position.short):
-        result = weekly_report_score_adjustment(position, symbol, report, STAMP)
-
-        assert result["score_adjustment"] == 0
-        assert "no adjustment" in result["context"]
-        assert "asset" not in result
+def test_weekly_report_without_a_fresh_listing_has_no_asset(symbol, report):
+    assert "asset" not in weekly_report_evidence(symbol, report, STAMP)
 
 
 @pytest.mark.asyncio
@@ -518,185 +492,6 @@ async def test_stalled_weekly_report_does_not_stop_the_assessment(monkeypatch):
     api.weekly_report.side_effect = lambda: sleep(0.3)
 
     assert await worker.read_weekly_report(api) is None
-
-
-def test_leaderboard_adjustment_is_smaller_than_other_soft_gates():
-    assert leaderboard_score_adjustment(4)[0] == 5
-    assert leaderboard_score_adjustment(10)[0] == 5
-    assert leaderboard_score_adjustment(None)[0] == -8
-
-
-@pytest.mark.parametrize(
-    "position,beta,btc_trend,breadth_position,expected",
-    [
-        ("long", 1.2, "down", Position.short, -20),
-        ("long", 1.2, "down", Position.long, -10),
-        ("long", 1.2, "up", Position.long, 0),
-        ("long", -1.2, "down", Position.short, -10),
-        ("long", -1.2, "up", Position.short, -20),
-        ("long", 0.2, "down", Position.short, -15),
-        ("long", 0.2, "up", Position.long, 0),
-        ("long", 0.2, "down", Position.long, -5),
-        ("long", 1.2, "down", Position.long, -10),
-    ],
-)
-def test_market_trend_adjustment_weights_btc_and_breadth_separately(
-    position, beta, btc_trend, breadth_position, expected
-):
-    high_beta = abs(beta) >= 0.5
-    btc_risk = {
-        "status": "strong" if high_beta else "weak",
-        "beta": beta,
-        "correlation": 0.8,
-        "consider_btc": high_beta,
-        "btc_market_trend_1h": {"direction": btc_trend},
-    }
-
-    adjustment, _context = market_trend_score_adjustment(
-        position, btc_risk, {"position": breadth_position}
-    )
-
-    assert adjustment == expected
-
-
-def test_unavailable_beta_still_uses_independent_breadth_direction():
-    adjustment, context = market_trend_score_adjustment(
-        "long",
-        {"status": "unavailable", "beta": None, "consider_btc": False},
-        {"position": Position.short},
-    )
-
-    assert adjustment == -10
-    assert "breadth opposes" in context
-    assert "BTC direction unavailable" not in context
-
-
-@pytest.mark.parametrize("position", [Position.long, Position.short])
-@pytest.mark.parametrize(
-    "opposing,supporting,expected",
-    [
-        (501, 499, -10),
-        (799, 201, -10),
-        (800, 200, -20),
-        (899, 101, -20),
-        (900, 100, -25),
-        (1000, 0, -25),
-    ],
-)
-def test_breadth_penalty_scales_with_opposition_for_both_entry_directions(
-    position, opposing, supporting, expected
-):
-    gainers, losers = (
-        (opposing, supporting) if position == Position.short else (supporting, opposing)
-    )
-    market = entry_breadth(breadth(gainers, losers), STAMP)
-    adjustment, context = market_trend_score_adjustment(position, {}, market)
-
-    assert adjustment == expected
-    assert f"{opposing / (opposing + supporting):.1%}" in context
-    assert f"({expected} for opposition)" in context
-    assert context in gate_description({"market_trend_context": context})
-    aligned = Position.long if position == Position.short else Position.short
-    assert market_trend_score_adjustment(aligned, {}, market)[0] == 0
-
-
-@pytest.mark.parametrize(
-    "counts",
-    [
-        {},
-        {"gainers": None, "losers": 10},
-        {"gainers": 0, "losers": 0},
-        {"gainers": -1, "losers": 10},
-        {"gainers": float("nan"), "losers": 10},
-        {"gainers": 10, "losers": float("inf")},
-        {"gainers": "90", "losers": 10},
-        {"gainers": True, "losers": 10},
-    ],
-)
-def test_invalid_breadth_strength_keeps_existing_direction_only_penalty(counts):
-    adjustment, context = market_trend_score_adjustment(
-        Position.short, {}, {"position": Position.long, **counts}
-    )
-    assert adjustment == -10
-    assert "of market opposes entry" not in context
-
-
-@pytest.mark.parametrize("position", [Position.long, Position.short])
-@pytest.mark.parametrize(
-    "beta,correlation,expected", [(1.2, 0.8, -35), (0.2, 0.1, -30), (None, None, -25)]
-)
-def test_extreme_breadth_and_btc_penalties_remain_independent(
-    position, beta, correlation, expected
-):
-    market = entry_breadth(
-        breadth(90, 10) if position == Position.short else breadth(10, 90), STAMP
-    )
-    adjustment, _ = market_trend_score_adjustment(
-        position,
-        {
-            "status": "unavailable" if beta is None else "available",
-            "beta": beta,
-            "correlation": correlation,
-            "consider_btc": correlation == 0.8,
-            "btc_market_trend_1h": {
-                "direction": "up" if position == Position.short else "down"
-            },
-        },
-        market,
-    )
-    assert adjustment == expected
-
-
-@pytest.mark.parametrize(
-    "gainers,losers,beta,btc_direction,base_score,expected_score",
-    [(605, 117, -0.2359, "down", 75, 55), (687, 37, 0.1391, "up", 87, 57)],
-)
-def test_extreme_breadth_opposition_reduces_recent_short_setups_to_two_times(
-    gainers, losers, beta, btc_direction, base_score, expected_score
-):
-    market = entry_breadth(breadth(gainers, losers), STAMP)
-    adjustment, _ = market_trend_score_adjustment(
-        Position.short,
-        {
-            "status": "weak",
-            "beta": beta,
-            "correlation": 0.1,
-            "consider_btc": False,
-            "btc_market_trend_1h": {"direction": btc_direction},
-        },
-        market,
-    )
-    score = base_score + adjustment
-    assert score == expected_score
-    assert entry_leverage_for_score(score) == 2
-
-
-def test_unavailable_beta_and_market_direction_add_no_adjustment():
-    adjustment, context = market_trend_score_adjustment(
-        "long",
-        {"status": "unavailable", "beta": None, "consider_btc": False},
-        {"position": None},
-    )
-
-    assert adjustment == 0
-    assert "direction unavailable" in context
-
-
-def test_large_beta_with_weak_correlation_does_not_weight_btc_direction():
-    adjustment, context = market_trend_score_adjustment(
-        "long",
-        {
-            "status": "weak",
-            "beta": 1.2,
-            "correlation": 0.2,
-            "consider_btc": False,
-            "btc_market_trend_1h": {"direction": "down"},
-        },
-        {"position": Position.long},
-    )
-
-    assert adjustment == 0
-    assert "unreliable beta; no weight" in context
 
 
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
@@ -1465,15 +1260,29 @@ async def test_shared_context_supports_a_flat_entry_without_inventing_position_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sparse_5m", [False, True])
 async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, sparse_5m
 ):
     from agent.api.production import ProductionApi
+    from agent.shared import context
 
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
-    monkeypatch.setattr(worker, "entry_structure", lambda *_args: {"confirmed": True})
+    monkeypatch.setattr(
+        worker, "entry_structure", lambda *_args: {"second_swing_price": 109.5}
+    )
+    build_candle_context = context.candle_context
+
+    def candle_context_with_known_indicators(raw, minutes, now, position):
+        result = build_candle_context(raw, minutes, now, position)
+        result["indicators"].update(rsi=75 if minutes == 3 else 55)
+        if minutes == 5:
+            result["indicators"]["14_ATR"] = 1
+        return result
+
+    monkeypatch.setattr(context, "candle_context", candle_context_with_known_indicators)
 
     current = snapshot(rising=(SYMBOL,))
     store = WorkflowStore(tmp_path / "entries.sqlite3")
@@ -1481,6 +1290,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
     market.sources["contract"].data["symbol"] = SYMBOL
     native_15m = market.sources.pop("candles_15").data
+    native_5m = market.sources.pop("candles_5").data
     market.sources.pop("candles_60")
 
     api = Mock(spec=ProductionApi)
@@ -1490,6 +1300,13 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
         market if pair == SYMBOL else market_snapshot(STAMP)
     )
     api.market_candle_fallbacks.return_value = {
+        5: {
+            "observed_at": STAMP,
+            "data": native_5m[-1::-2][::-1]
+            if sparse_5m
+            else [bar for i, bar in enumerate(native_5m) if i % 5 != 0],
+            "source_interval": "5min",
+        },
         15: {
             "observed_at": STAMP,
             "data": native_15m,
@@ -1510,7 +1327,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "ready"
-    api.market_candle_fallbacks.assert_called_once_with(SYMBOL, {1, 15, 30, 60})
+    api.market_candle_fallbacks.assert_called_once_with(SYMBOL, {1, 5, 15, 30, 60})
     evidence = json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
     assert evidence["candle_fallbacks"]["15"] == {
         "source": "kucoin_futures_uta",
@@ -1519,6 +1336,11 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
         "bars": 120,
     }
     assert "60" not in evidence["candles"]
+    assert evidence["candles"]["5"]["indicators"]["rsi"] == 55
+    assert evidence["candles"]["5"]["indicators"]["14_ATR"] == 1
+    points = evidence["score_breakdown"]
+    assert points["Room before momentum stretches"]["earned"] == (0 if sparse_5m else 4)
+    assert points["Estimated swing stop distance"]["earned"] == (0 if sparse_5m else 6)
     assert evidence["eligible_until"] == STAMP + 90
     assert evidence["blockers"] == []
 
@@ -1549,48 +1371,15 @@ def flow_evidence():
     }
 
 
-@pytest.mark.parametrize("position", [Position.long, Position.short])
 @pytest.mark.parametrize(
-    "seconds,count,expected", [(60, 20, 8), (59, 20, 6), (60, 19, 6)]
+    "seconds,count,representative", [(60, 20, True), (59, 20, False), (60, 19, False)]
 )
-def test_opposing_flow_is_bounded_and_brief_tape_is_context_only(
-    flow_evidence, position, seconds, count, expected
-):
-    if position == Position.short:
-        flow_evidence["symbol_cvd"]["windows"]["60"]["delta_usdt"] *= -1
-        flow_evidence["liquidity"]["book"]["depth"]["25"]["imbalance"] *= -1
-        flow_evidence["liquidity"]["tape"]["imbalance"] *= -1
+def test_tape_sample_quality(flow_evidence, seconds, count, representative):
     tape = flow_evidence["liquidity"]["tape"]
     tape.update(oldest_at=STAMP - seconds, count=count)
-    quality = flow_liquidity_quality(flow_evidence, position)
-    assert quality["flow_penalty_points"] == expected
-    assert quality["tape_representative"] is (expected == 8)
+    quality = tape_sample_quality(flow_evidence)
+    assert quality["tape_representative"] is representative
     assert quality["tape_window_seconds"] == seconds
-
-
-@pytest.mark.parametrize(
-    "spread,depth,expected",
-    [(100, 100, 0), (100.01, 100, 1), (100, 99.99, 1), (200, 0, 2)],
-)
-def test_relaxed_liquidity_tolerances_have_only_capped_score_penalties(
-    flow_evidence, spread, depth, expected
-):
-    book = flow_evidence["liquidity"]["book"]
-    book["spread_bps"] = spread
-    book["depth"]["50"] = {"bid_usdt": depth, "ask_usdt": depth}
-    assert (
-        flow_liquidity_quality(flow_evidence, Position.long)["liquidity_penalty_points"]
-        == expected
-    )
-
-
-def test_unknown_or_stale_optional_flow_is_not_assumed_opposing(flow_evidence):
-    flow_evidence["symbol_cvd"]["stale"] = True
-    flow_evidence["liquidity"]["tape"]["imbalance"] = 0
-    flow_evidence["liquidity"]["book"]["depth"]["25"]["imbalance"] = None
-    assert (
-        flow_liquidity_quality(flow_evidence, Position.long)["flow_penalty_points"] == 0
-    )
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
@@ -1765,29 +1554,18 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         "moonshot" if position == Position.long else "skyfall"
     )
     assert evidence["blockers"] == []
-    assert isinstance(evidence["market_trend_adjustment"], int)
-    assert evidence["market_trend_context"]
-    # The weekly report lists the symbol as a stronger long-term candidate.
-    assert evidence["weekly_report"]["score_adjustment"] == (
-        10 if position == Position.long else -10
+    breakdown = evidence["score_breakdown"]
+    assert sum(item["possible"] for item in breakdown.values()) == 100
+    assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
+    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
+    assert breakdown["Weekly report"]["earned"] == (
+        2 if position == Position.long else 0
     )
     assert evidence["weekly_report"]["asset"]["verdict"] == "Attractive now"
-    assert evidence["weekly_report"]["context"] in gate_description(evidence)
     if opposing_flow_and_thin_book:
-        assert evidence["flow_liquidity_quality"]["flow_penalty_points"] == 5
-        assert evidence["flow_liquidity_quality"]["liquidity_penalty_points"] == 1
-        # Both penalties come off the full score before the market, leaderboard
-        # and weekly-report adjustments are added.
-        assert evidence["score"] == min(
-            100,
-            100
-            - 15 * len(evidence["candidate"]["soft_gates"])
-            - 5
-            - 1
-            + evidence["market_trend_adjustment"]
-            + evidence["candidate"]["leader_score_adjustment"]
-            + evidence["weekly_report"]["score_adjustment"],
-        )
+        assert breakdown["Symbol CVD"]["earned"] == 0
+        assert breakdown["Displayed depth"]["earned"] == 0
+        assert breakdown["Book pressure"]["earned"] == 4
     assert evidence["entry_confirmation"]["agreeing"] >= 2
     assert evidence["trend_quality"]["window_minutes"] == 60
     assert evidence["trend_quality"]["directional_efficiency_1h"] == 1
@@ -1966,18 +1744,17 @@ async def test_malformed_gate_evidence_does_not_stop_an_eligible_entry(
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
-def test_price_action_quality_ignores_a_price_at_the_last_close(position):
+def test_price_action_quality_at_the_last_close(position):
     candles = trends(position)
     live = candles["15"]["recent_candles"][-1][4]
     quality = price_action_quality(
         {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
     )
-    assert quality["soft_penalties"] == []
-    assert quality["penalty_points"] == 0
+    assert quality["drift_vs_last_close_pct"] == 0
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
-def test_price_action_quality_penalizes_drift_against_the_entry(position):
+def test_price_action_quality_directional_drift(position):
     candles = trends(position)
     last_close = candles["15"]["recent_candles"][-1][4]
     against = -1 if position == Position.long else 1
@@ -1986,18 +1763,16 @@ def test_price_action_quality_penalizes_drift_against_the_entry(position):
         {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
     )
     assert quality["drift_vs_last_close_pct"] == pytest.approx(-0.6)
-    assert len(quality["soft_penalties"]) == 1
-    assert quality["penalty_points"] == PRICE_ACTION_PENALTY
-    # The same distance in the entry direction is not a penalty.
+    # The same distance in the entry direction is positive.
     live = last_close * (1 - against * 0.006)
     quality = price_action_quality(
         {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
     )
-    assert quality["penalty_points"] == 0
+    assert quality["drift_vs_last_close_pct"] == pytest.approx(0.6)
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
-def test_price_action_quality_penalizes_a_move_that_has_already_reversed(position):
+def test_price_action_quality_measures_reversal(position):
     candles = trends(position)
     rows = candles["15"]["recent_candles"]
     # Spike: the last hour holds an extreme 10% beyond the current price.
@@ -2011,17 +1786,133 @@ def test_price_action_quality_penalizes_a_move_that_has_already_reversed(positio
         {"candles": candles, "contract": {"lastTradePrice": live}}, position, STAMP
     )
     assert quality["retreat_from_one_hour_extreme_pct"] > SPIKE_FADE_PCT
-    assert len(quality["soft_penalties"]) == 1
-    assert quality["penalty_points"] == PRICE_ACTION_PENALTY
 
 
-def test_price_action_quality_costs_nothing_without_a_path_or_price():
-    assert price_action_quality(
-        {"candles": {}, "contract": {"lastTradePrice": 100}}, "long", STAMP
-    ) == {"soft_penalties": [], "penalty_points": 0}
+def test_price_action_quality_is_unknown_without_a_path_or_price():
     assert (
-        price_action_quality({"candles": trends(), "contract": {}}, "long", STAMP)[
-            "penalty_points"
-        ]
-        == 0
+        price_action_quality(
+            {"candles": {}, "contract": {"lastTradePrice": 100}}, "long", STAMP
+        )
+        == {}
     )
+    assert (
+        price_action_quality({"candles": trends(), "contract": {}}, "long", STAMP) == {}
+    )
+
+
+@pytest.fixture
+def reward_evidence(flow_evidence):
+    return {
+        **flow_evidence,
+        "candidate": {
+            "position": "long",
+            "leader_rank": 7,
+            "mover": {"price_change_1h_percent": 2},
+        },
+        "btc_risk": {
+            "beta": 0.9,
+            "correlation": 0.8,
+            "consider_btc": True,
+            "btc_market_trend_1h": {"direction": "up"},
+        },
+        "entry_breadth": {"position": "long"},
+        "entry_confirmation": {
+            "trend_aligned": True,
+            "votes": dict.fromkeys(
+                ("book_pressure", "recent_tape", "symbol_cvd"), True
+            ),
+        },
+        "price_crossings": {"counts": {"15": 0, "5": 1, "3": 2}},
+        "entry_structure": {"second_swing_price": 98},
+        "trend_quality": {"directional_efficiency_1h": 0.7, "wick_share_1h": 0.35},
+        "price_action_quality": {
+            "drift_vs_last_close_pct": 0.2,
+            "retreat_from_one_hour_extreme_pct": 0.2,
+        },
+        "candles": {
+            "3": {"indicators": {"rsi": 55}},
+            "5": {
+                "indicators": {"rsi": 60, "14_ATR": 1},
+                "recent_candles": candle_rows(STAMP, 5, count=20),
+            },
+        },
+        "weekly_report": {"asset": {"category": "stronger_candidate"}},
+        "liquidity": {
+            **flow_evidence["liquidity"],
+            "book": {
+                **flow_evidence["liquidity"]["book"],
+                "ask": 100,
+                "spread_bps": 25,
+            },
+        },
+    }
+
+
+def test_all_supported_entry_factors_earn_100_and_crossings_and_market_outweigh_flow(
+    reward_evidence,
+):
+    score = entry_score_breakdown(reward_evidence)
+    assert sum(row["earned"] for row in score.values()) == 100
+    flow = sum(
+        score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
+    )
+    crossings = sum(
+        score[f"{interval}m crossings"]["earned"] for interval in (15, 5, 3)
+    )
+    market = sum(score[key]["earned"] for key in ("BTC alignment", "Market breadth"))
+    assert crossings > flow and market > flow
+
+
+@pytest.mark.parametrize(
+    "beta,correlation,reliable,direction,expected",
+    [
+        (0.9, 0.8, True, "up", 10),
+        (-0.9, -0.8, True, "down", 10),
+        (-0.9, -0.8, True, "up", 0),
+        (0.3, 0.2, False, "up", 5),
+        (0.9, 0.2, False, "up", 0),
+        (None, None, False, "up", 0),
+    ],
+)
+def test_btc_rewards_scale_with_relationship_independently_of_breadth(
+    reward_evidence,
+    beta,
+    correlation,
+    reliable,
+    direction,
+    expected,
+):
+    reward_evidence["btc_risk"].update(
+        beta=beta,
+        correlation=correlation,
+        consider_btc=reliable,
+        btc_market_trend_1h={"direction": direction},
+    )
+    score = entry_score_breakdown(reward_evidence)
+    assert score["BTC alignment"]["earned"] == expected
+    assert score["Market breadth"]["earned"] == 14
+
+
+def test_unsupported_factors_do_not_earn_points(reward_evidence):
+    reward_evidence["price_crossings"]["counts"] = {"15": None, "5": 6, "3": None}
+    reward_evidence["entry_breadth"]["position"] = "short"
+    reward_evidence["entry_confirmation"]["votes"]["book_pressure"] = False
+    reward_evidence["liquidity"]["tape"]["count"] = 19
+    reward_evidence["candidate"]["leader_rank"] = 3
+    reward_evidence["candles"]["3"]["indicators"]["rsi"] = 73
+    reward_evidence["entry_structure"]["second_swing_price"] = 93
+    reward_evidence["weekly_report"] = {}
+    score = entry_score_breakdown(reward_evidence)
+    assert score["Recent tape"]["earned"] == 2
+    for factor in (
+        "15m crossings",
+        "5m crossings",
+        "3m crossings",
+        "Market breadth",
+        "Book pressure",
+        "Directional leaderboard",
+        "Room before momentum stretches",
+        "Estimated swing stop distance",
+        "Weekly report",
+    ):
+        assert score[factor]["earned"] == 0

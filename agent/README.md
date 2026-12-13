@@ -148,28 +148,29 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-Entry assessments inspect both Rising longs and Falling shorts. Market breadth
-sets priority and risk context; 24h leaderboard membership supports leadership
-instead of excluding a symbol. Ranks 4–10 get a small early-opportunity score
-bonus, ranks 1–3 are neutral, and missing top-ten membership gets a smaller
-penalty. BTC and market breadth are scored independently: strong beta gives a
-10-point BTC-conflict penalty, low beta gives 5 points, and breadth conflict
-costs 10 below 80% opposing market share, 20 at 80%–below 90%, and 25 at 90% or
-more, regardless of beta. Opposing share counts gainers for shorts and losers for
-longs, divided by gainers plus losers. Missing or invalid counts retain the
-10-point direction-only penalty. These are soft score deductions, included in
-the Telegram analysis. Low beta weakens BTC's information; it does not
-reverse BTC direction. Missing beta does not suppress a breadth penalty.
-The latest weekly research report from Binbot (`/charts/weekly-report`) lists
-long-term bullish candidates, so it biases direction towards longs: a listed
-symbol gets +10 on a long entry (+5 if not a stronger candidate) and the same
-deduction on a short entry. Unlisted symbols and a missing or stale report
-(older than 7 days) cost nothing.
-Entry requires completed-candle directional momentum and two agreeing observations
-from book pressure, recent tape and symbol CVD. Other factors affect its score. These recommendation rules are separate
-from the deployed Moonshot/Skyfall service rules. Historical Rising/Falling
-membership is available only for locally observed snapshots; candles cannot
-establish an exact historical rank or list-entry time.
+Entry assessments inspect both Rising longs and Falling shorts. Eligible
+candidates start at zero and earn up to 100 points for observed evidence.
+Telegram shows earned and possible points in an expandable section.
+
+| Evidence | Maximum points |
+| --- | ---: |
+| Clean six-hour price crossings (15m, 5m, 3m) | 22 |
+| BTC alignment and market breadth | 24 |
+| Book pressure, recent tape and symbol CVD | 12 |
+| Completed candle trend, confirmed swing and one-hour trend quality | 14 |
+| Spread and displayed depth | 6 |
+| Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
+| Live price alignment and RSI room on short intervals | 8 |
+| Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
+| Fresh weekly research report support for longs | 2 |
+
+The entry still requires completed candle momentum and two agreeing flow
+observations. Strong BTC alignment earns 10 points and weak alignment earns 5.
+Unreliable BTC evidence earns zero while breadth is scored independently.
+The score checks estimated risk before the model chooses a stop, awarding
+points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
+move can leave points unearned. Historical Rising/Falling membership is only
+available for locally observed snapshots. These rules apply to the local agent.
 
 Exit assessments compare completed 3m, 5m and 15m snapshots for pullbacks,
 momentum and volatility before choosing whether to change parameters, with 1h
@@ -181,20 +182,9 @@ Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
 candle history remain visible as blockers or unknown evidence.
 
-Entry checks six-hour crossings of the current price using completed native
-candles: 15m has a hard rejection threshold of three; 5m and 3m apply capped
-exponential score penalties: 3/4/5/6+ crossings deduct 5/10/20/40 points
-per interval, summed across 5m and 3m. Outside the directional top 10 costs
-8 points; excessive spread and insufficient displayed depth cost 1 point each
-(at most 2 combined). Where 15m history is missing, stale or has gaps,
-the hard threshold cannot be checked, so the candidate loses 15 points (one soft
-gate); unknown 5m and 3m counts cost nothing. A rejected candidate
-is recorded as a hold and is not announced on Telegram. The decision policy is in `agent/entry/prompt.md`.
-
-Entry also deducts 10 points when the live price is more than 0.5% beyond the
-last completed short-interval close against the entry direction, and 10 points
-when it has retreated 3% or more from the one-hour extreme (a fading spike).
-Both are score-only and cost nothing when the one-hour path or price is unknown.
+Entry awards crossing points on each interval with fewer than three crossings.
+At least three known 15m crossings still reject the candidate. Unknown counts
+earn zero. The entry decision policy is in [agent/entry/prompt.md](entry/prompt.md).
 
 ## Scheduled model and input size
 
