@@ -8,8 +8,9 @@ from telegram import Bot
 from telegram.error import TelegramError
 
 from agent.entry.decisions import EntryDecision
-from agent.entry.worker import prepare_entries, submit_entry
+from agent.entry.worker import evidence_path, prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
+from agent.shared.decision_runner import decide_from_evidence
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
@@ -23,7 +24,16 @@ async def run(args: Namespace) -> None:
     if args.command == "prepare":
         result = await prepare_entries(api, store, symbol=args.symbol)
     else:
-        decision = EntryDecision.model_validate_json(args.decision_file.read_text())
+        if args.decision_file is None:
+            path = evidence_path(args.symbol)
+            if not path.is_file():
+                raise RuntimeError(
+                    "No prepared evidence for this symbol; run 'prepare' first"
+                )
+            decision = await decide_from_evidence("entry", path)
+            assert isinstance(decision, EntryDecision)
+        else:
+            decision = EntryDecision.model_validate_json(args.decision_file.read_text())
         if api.telegram_delivery_enabled():
             async with Bot(config.telegram_token) as bot:
                 result = await submit_entry(
@@ -61,7 +71,9 @@ def main() -> None:
         "decide", help="Record a recommendation; delivery follows account settings"
     )
     decide.add_argument("--symbol", required=True, type=str.upper)
-    decide.add_argument("--decision-file", required=True, type=Path)
+    decide.add_argument(
+        "--decision-file", type=Path, help="Use a supplied decision JSON"
+    )
     decide.add_argument(
         "--notify",
         action="store_true",

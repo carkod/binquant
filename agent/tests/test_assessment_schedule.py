@@ -14,6 +14,7 @@ import pytest
 from pybinbot import BotBase
 
 from agent.entry.decisions import EntryDecision
+from agent.entry import main as entry_cli
 from agent.entry import worker as entry_worker
 from agent.exit import main as exit_cli
 from agent.exit.proposals import ExitDecision
@@ -335,12 +336,9 @@ def hold(workflow):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "workflow,model,effort",
-    [("entry", "gpt-6.1-sol", "low"), ("exit", "gpt-6-luna", "medium")],
-)
+@pytest.mark.parametrize("workflow", ["entry", "exit"])
 async def test_codex_returns_validated_json_without_service_secrets_or_shell_access(
-    tmp_path, monkeypatch, workflow, model, effort
+    tmp_path, monkeypatch, workflow
 ):
     path = prepared_file(tmp_path)
     monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
@@ -364,8 +362,33 @@ async def test_codex_returns_validated_json_without_service_secrets_or_shell_acc
     assert args[args.index("--sandbox") + 1] == "read-only"
     assert args[args.index("--disable") + 1] == "shell_tool"
     assert "--output-schema" in args
-    assert args[args.index("--model") + 1] == model
-    assert f'model_reasoning_effort="{effort}"' in args
+    assert args[args.index("--model") + 1] == "gpt-6-luna"
+    assert 'model_reasoning_effort="medium"' in args
+
+
+@pytest.mark.asyncio
+async def test_single_entry_uses_the_shared_model_runner(tmp_path, monkeypatch, config):
+    path = prepared_file(tmp_path)
+    symbol = "SOLUSDTM"
+    decision = hold("entry")
+    run_model = AsyncMock(return_value=decision)
+    submit = AsyncMock(return_value={"action": "HOLD"})
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = False
+    store = Mock()
+    monkeypatch.setattr(entry_cli, "evidence_path", lambda _: path)
+    monkeypatch.setattr(entry_cli, "decide_from_evidence", run_model)
+    monkeypatch.setattr(entry_cli, "submit_entry", submit)
+    monkeypatch.setattr(entry_cli, "Config", Mock(return_value=config))
+    monkeypatch.setattr(entry_cli, "ProductionApi", Mock(return_value=api))
+    monkeypatch.setattr(entry_cli, "WorkflowStore", Mock(return_value=store))
+
+    await entry_cli.run(
+        argparse.Namespace(command="decide", symbol=symbol, decision_file=None)
+    )
+
+    run_model.assert_awaited_once_with("entry", path)
+    submit.assert_awaited_once_with(config, api, store, None, symbol, decision)
 
 
 @pytest.mark.asyncio

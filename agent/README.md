@@ -188,9 +188,8 @@ earn zero. The entry decision policy is in [agent/entry/prompt.md](entry/prompt.
 
 ## Assessment models and input size
 
-Scheduled entry decisions use `gpt-6.1-sol` with low reasoning. Scheduled and
-single-run exit decisions use `gpt-6-luna` with medium reasoning. The shared
-runner selects the model for each workflow. Python calculates gates and scores
+The shared runner uses `gpt-6-luna` with medium reasoning for scheduled and
+single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence
 remains in the local SQLite history and prepared files.
