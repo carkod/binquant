@@ -45,13 +45,13 @@ from agent.shared.market_wide import (
     GAINERS_LOSERS,
     MarketWideCache,
 )
-from agent.shared.production import (
+from agent.api.constants import (
     ENTRY_BOT_NAME,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
-    ProductionApi,
-    ProductionApiError,
 )
+from agent.api.exceptions import ProductionApiError
+from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 
 logger = logging.getLogger(__name__)

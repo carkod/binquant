@@ -1,26 +1,18 @@
 """Production API reads, bot logs and approved Update deal writes for local skills."""
 
 import logging
-import threading
-from asyncio import CancelledError, sleep
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
 from math import isfinite
-from time import monotonic, time
-from time import sleep as pause
+from time import time
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import UUID
 
-from aiohttp import ClientConnectionError, ClientTimeout
 
 from pybinbot import (
-    BinbotApi,
     BotBase,
     BotModel,
-    BotResponse,
     FuturesMarketSnapshot,
     ExchangeId,
     KucoinFutures,
@@ -36,251 +28,24 @@ from pybinbot import (
     round_numbers_ceiling,
 )
 from requests import HTTPError
-from requests.exceptions import ConnectionError as RequestsConnectionError
-from requests.exceptions import Timeout as RequestsTimeout
 
+from agent.api.bounded_binbot_api import BoundedBinbotApi
+from agent.api.constants import (
+    ENTRY_BOT_NAME,
+    MANAGED_MANUAL_BOT_NAMES,
+    PERCENT_DECIMALS,
+    WEEKLY_REPORT_REQUEST_TIMEOUT,
+)
+from agent.api.exceptions import ProductionApiError
+from agent.api.utils import (
+    checked_write,
+    production_errors,
+    unconfirmed_write,
+    validate_manual_bot,
+)
 from agent.shared.config import Config
 
 logger = logging.getLogger(__name__)
-
-ENTRY_BOT_NAME = "agent"
-MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
-# Bot percentages are settings, not exchange values: Binbot converts them to
-# prices from the actual fill and rounds those to the tick. Two decimals keep
-# entry-created bots on the same grid the exit workflow accepts and repeats.
-PERCENT_DECIMALS = 2
-
-
-class ProductionApiError(RuntimeError):
-    pass
-
-
-class UnconfirmedWriteError(ProductionApiError):
-    """A write may have reached production, but its outcome is unknown or partial.
-
-    The caller must keep its lock until production shows the outcome: releasing
-    it would let another update, entry or panic close run before the first one
-    is known.
-    """
-
-
-# Longer than any HTTP timeout: an unconfirmed write that still shows no effect
-# after this long did not apply.
-UNCONFIRMED_WRITE_GRACE_SECONDS = 10 * 60
-
-
-@contextmanager
-def unconfirmed_write(action: str) -> Generator[None]:
-    """Report any failure here as a write production may have applied."""
-    try:
-        yield
-    except Exception as error:
-        # Worker-written ValueErrors and sanitized ProductionApiErrors are safe
-        # to repeat; anything else is reduced to its type.
-        detail = (
-            str(error)
-            if isinstance(error, ProductionApiError) or type(error) is ValueError
-            else type(error).__name__
-        )
-        raise UnconfirmedWriteError(f"{action} is unconfirmed: {detail}") from None
-
-
-@contextmanager
-def production_errors(action: str) -> Generator[None]:
-    # HTTP client messages can contain URLs and tokens, so keep only the type.
-    try:
-        yield
-    except ProductionApiError:
-        raise
-    except Exception as error:
-        raise ProductionApiError(
-            f"Production {action} failed ({type(error).__name__})"
-        ) from None
-
-
-def validate_manual_bot(bot: BotModel) -> None:
-    """Only manually managed bots with an open position can take an approved update.
-
-    Activating a bot without a filled entry would open a new deal instead of
-    updating protection, so the position checks stay alongside the name gate.
-    Agent-created bots and legacy terminal bots are managed by this workflow.
-    """
-    if bot.status != Status.active or bot.market_type != MarketType.FUTURES:
-        raise ValueError("Only active futures bots can be updated")
-    if bot.name not in MANAGED_MANUAL_BOT_NAMES:
-        raise ValueError("Only agent or terminal bots can be updated")
-    if bot.deal.opening_price <= 0 or not bot.orders:
-        raise ValueError("The bot must have a filled position and existing orders")
-
-
-def checked_write(response: BotResponse, action: str) -> None:
-    # Binbot reports some rejected writes as HTTP 200 with error=1.
-    if response.error:
-        raise ProductionApiError(f"Production rejected the {action}")
-
-
-def bot_status_value(status: Status | str) -> str:
-    """Persist a Pydantic str-enum's value, while accepting raw status strings."""
-    return str(getattr(status, "value", status))
-
-
-# Every production read must give up: a request that waits forever holds its
-# worker thread, and a held thread keeps the whole assessment process alive.
-REQUEST_TIMEOUT_SECONDS = (5, 30)  # connect, read
-FETCH_TIMEOUT = ClientTimeout(total=30, connect=5)
-# The weekly report is optional context: its read gives up well inside the
-# 30 s batch it runs in, so a slow report cannot cancel the required reads.
-WEEKLY_REPORT_REQUEST_TIMEOUT = (3, 5)  # connect, read
-WEEKLY_REPORT_DEADLINE_SECONDS = 10
-
-# A dropped connection is retried for reads only, so one network blip does not
-# cost the run (and the ranking snapshot it would record). Read timeouts are not
-# retried: they would overrun the per-read budget. Writes are never retried;
-# an uncertain write must be inspected, not repeated.
-READ_RETRIES = 2
-READ_RETRY_BACKOFF_SECONDS = 0.5
-SLOW_READ_SECONDS = 5.0
-
-
-class RequestStats:
-    """Counts of notable reads in one run, safe to update from worker threads."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._counts = {"retries": 0, "failures": 0, "slow": 0}
-
-    def record(self, kind: str) -> None:
-        with self._lock:
-            self._counts[kind] += 1
-
-    def reset(self) -> None:
-        with self._lock:
-            self._counts = dict.fromkeys(self._counts, 0)
-
-    def snapshot(self) -> dict[str, int]:
-        with self._lock:
-            return dict(self._counts)
-
-
-REQUEST_STATS = RequestStats()
-
-
-def _describe(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
-    """Method and endpoint path of a call; never the query string or headers."""
-    url = kwargs.get("url", args[0] if args else "")
-    method = kwargs.get("method", args[1] if len(args) > 1 else "GET")
-    return str(method).upper(), urlsplit(str(url)).path or "/"
-
-
-def _attempts(method: str) -> int:
-    """Tries for a call: reads get retries, anything else exactly one."""
-    return 1 + READ_RETRIES if method == "GET" else 1
-
-
-def _note_success(method: str, path: str, started: float) -> None:
-    elapsed = monotonic() - started
-    if elapsed >= SLOW_READ_SECONDS:
-        REQUEST_STATS.record("slow")
-        logger.warning("slow read: %s %s took %.1fs", method, path, elapsed)
-
-
-def _note_failure(
-    method: str, path: str, started: float, attempt: int, attempts: int, error: str
-) -> None:
-    """Log a failed attempt; error is a type name, never a message or URL."""
-    elapsed = monotonic() - started
-    if attempt < attempts - 1:
-        REQUEST_STATS.record("retries")
-        logger.warning(
-            "read retry: %s %s attempt %d/%d failed after %.1fs (%s)",
-            method,
-            path,
-            attempt + 1,
-            attempts,
-            elapsed,
-            error,
-        )
-    else:
-        REQUEST_STATS.record("failures")
-        logger.warning(
-            "read failed: %s %s after %.1fs on attempt %d/%d (%s)",
-            method,
-            path,
-            elapsed,
-            attempt + 1,
-            attempts,
-            error,
-        )
-
-
-class BoundedBinbotApi(BinbotApi):
-    """BinbotApi whose requests always carry a timeout, and reads a few retries.
-
-    pybinbot's `request` and `fetch` pass no timeout unless a method sets one, so
-    the rest wait on a stalled connection indefinitely. An explicit timeout from a
-    caller (some reads allow 90 s) is kept. Failed, retried and slow reads are
-    logged by endpoint path only, so a stall can be traced later.
-    """
-
-    def request(self, *args: Any, **kwargs: Any) -> dict[Any, Any]:
-        kwargs.setdefault("timeout", REQUEST_TIMEOUT_SECONDS)
-        method, path = _describe(args, kwargs)
-        attempts = _attempts(method)
-        for attempt in range(attempts):
-            started = monotonic()
-            try:
-                result = super().request(*args, **kwargs)
-            except RequestsConnectionError as error:
-                _note_failure(
-                    method, path, started, attempt, attempts, type(error).__name__
-                )
-                if attempt == attempts - 1:
-                    raise
-                pause(READ_RETRY_BACKOFF_SECONDS * 2**attempt)
-            except RequestsTimeout as error:
-                _note_failure(
-                    method, path, started, attempts - 1, attempts, type(error).__name__
-                )
-                raise
-            else:
-                _note_success(method, path, started)
-                return result
-        raise AssertionError("unreachable")
-
-    async def fetch(self, *args: Any, **kwargs: Any) -> dict[Any, Any]:
-        kwargs.setdefault("timeout", FETCH_TIMEOUT)
-        method, path = _describe(args, kwargs)
-        attempts = _attempts(method)
-        for attempt in range(attempts):
-            started = monotonic()
-            try:
-                result = await super().fetch(*args, **kwargs)
-            except ClientConnectionError as error:
-                _note_failure(
-                    method, path, started, attempt, attempts, type(error).__name__
-                )
-                if attempt == attempts - 1:
-                    raise
-                await sleep(READ_RETRY_BACKOFF_SECONDS * 2**attempt)
-            except TimeoutError as error:
-                _note_failure(
-                    method, path, started, attempts - 1, attempts, type(error).__name__
-                )
-                raise
-            except CancelledError:
-                # A caller's timeout stopped this read mid-flight: the stall.
-                REQUEST_STATS.record("failures")
-                logger.warning(
-                    "read cancelled: %s %s after %.1fs",
-                    method,
-                    path,
-                    monotonic() - started,
-                )
-                raise
-            else:
-                _note_success(method, path, started)
-                return result
-        raise AssertionError("unreachable")
 
 
 class ProductionApi:
@@ -669,8 +434,98 @@ class ProductionApi:
         price = (bot.deal.opening_price + cost_per_unit) / (1 - fee)
         return ceil_price_to_tick(price, tick)
 
+    def fading_take_profit_price(self, bot: BotModel) -> float:
+        """One native tick farther into profit than fee-adjusted break-even."""
+        break_even = self.break_even_price(bot)
+        with production_errors("take-profit tick read"):
+            contract = self.kucoin_futures.get_symbol_info(bot.pair)
+        tick = Decimal(str(contract.tick_size))
+        direction = -1 if bot.position == Position.short else 1
+        price = float(Decimal(str(break_even)) + direction * tick)
+        rounding = floor_price_to_tick if direction < 0 else ceil_price_to_tick
+        return rounding(price, float(tick))
+
+    def configure_fading_take_profit(
+        self, bot: BotModel, target_price: float, captured_at: float
+    ) -> BotModel:
+        """Recheck a model-selected young-position target immediately before saving.
+
+        The caller owns the existing take_profit_config operation lock. Fees,
+        age, identity and target are checked again here so callers cannot bypass
+        the assessment constraints by calling this write method directly.
+        """
+        current = self.get_bot(bot.id)
+        validate_manual_bot(current)
+        now = time()
+        if not -10 <= now - captured_at <= 180:
+            raise ValueError("The market snapshot is too old for take profit")
+        opened = current.deal.opening_timestamp
+        if not opened > 0 or not 0 <= now * 1000 - opened <= 30 * 60 * 1000:
+            raise ValueError(
+                "Fading take profit requires a position in its first 30 minutes"
+            )
+        if (
+            current.pair != bot.pair
+            or current.position != bot.position
+            or opened != bot.deal.opening_timestamp
+            or current.deal.opening_price != bot.deal.opening_price
+            or current.deal.current_position_qty != bot.deal.current_position_qty
+        ):
+            raise ValueError("Position changed since assessment")
+        if (
+            current.deal.current_position_qty <= 0
+            or current.deal.position_size_order is not None
+        ):
+            raise ValueError(
+                "An open position without a pending sizing order is required"
+            )
+        if current.deal.trailing_stop_loss_price > 0:
+            raise ValueError(
+                "An armed trail must not be replaced by fading take profit"
+            )
+        if not current.trailing and current.take_profit > 0:
+            raise ValueError("A fixed take profit is already configured")
+        expected = self.fading_take_profit_price(current)
+        if target_price != expected:
+            raise ValueError(
+                "Fee-adjusted one-tick take-profit target changed; reassess"
+            )
+        price = self.current_price(current.pair)
+        direction = -1 if current.position == Position.short else 1
+        if (target_price - price) * direction <= 0:
+            raise ValueError(
+                "The recovery target has already been reached; reassess trailing protection"
+            )
+        # Network reads above may cross either eligibility boundary.
+        now = time()
+        if (
+            not -10 <= now - captured_at <= 180
+            or not 0 <= now * 1000 - opened <= 30 * 60 * 1000
+        ):
+            raise ValueError(
+                "Fading take-profit evidence or position age expired; reassess"
+            )
+
+        def check_deadline() -> None:
+            now = time()
+            if (
+                not -10 <= now - captured_at <= 180
+                or not 0 <= now * 1000 - opened <= 30 * 60 * 1000
+            ):
+                raise ValueError(
+                    "Fading take-profit evidence or position age expired; reassess"
+                )
+
+        return self.configure_fixed_take_profit(
+            bot, target_price, eligibility_check=check_deadline
+        )
+
     def configure_fixed_take_profit(
-        self, bot: BotModel, target_price: float
+        self,
+        bot: BotModel,
+        target_price: float,
+        *,
+        eligibility_check: Callable[[], None] | None = None,
     ) -> BotModel:
         """Disable trailing and save a fixed take profit; binbot places the exchange order."""
         validate_manual_bot(bot)
@@ -705,6 +560,28 @@ class ProductionApi:
         expected = BotBase.model_validate(
             {**bot.model_dump(), "trailing": False, "take_profit": take_profit_pct}
         )
+
+        def check_model_eligibility(candidate: BotModel) -> None:
+            if eligibility_check is None:
+                return
+            if (
+                any(
+                    getattr(candidate.deal, key) != getattr(bot.deal, key)
+                    for key in (
+                        "opening_timestamp",
+                        "opening_price",
+                        "current_position_qty",
+                    )
+                )
+                or candidate.deal.trailing_stop_loss_price > 0
+                or candidate.deal.position_size_order is not None
+            ):
+                raise ValueError(
+                    "Position or armed protection changed before fading take profit"
+                )
+            eligibility_check()
+
+        check_model_eligibility(current)
         with (
             unconfirmed_write("Fixed take-profit edit"),
             production_errors("fixed take-profit edit"),
@@ -725,6 +602,7 @@ class ProductionApi:
                 if key not in {"updated_at", "logs"}
             ):
                 raise ValueError("Bot settings changed while saving take profit")
+            check_model_eligibility(saved)
             with production_errors("fixed take-profit activation"):
                 response = self.client.activate_bot(str(bot.id))
             checked_write(response, "fixed take-profit activation")

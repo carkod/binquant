@@ -23,10 +23,8 @@ from agent.shared.context import (
     liquidity_context,
     regime_measures,
 )
-from agent.shared.production import (
-    ProductionApi,
-    ProductionApiError,
-)
+from agent.api.exceptions import ProductionApiError
+from agent.api.production import ProductionApi
 from agent.tests.test_agent import (
     bot as bot,
 )

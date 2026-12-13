@@ -15,7 +15,7 @@ from uuid import UUID
 from pybinbot import FastestMoversSnapshot
 
 from agent.shared.config import DATABASE_PATH
-from agent.shared.production import UnconfirmedWriteError
+from agent.api.exceptions import UnconfirmedWriteError
 
 ExitOperationKind = Literal["panic_close", "take_profit_config"]
 

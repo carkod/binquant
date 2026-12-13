@@ -15,9 +15,14 @@ import pytest
 import requests
 
 from agent.shared import config as config_module
-from agent.shared import production, schedule
+from agent.api import bounded_binbot_api as production
+from agent.api import constants as api_constants
+from agent.api import request_stats
+from agent.api import utils as api_utils
+from agent.shared import schedule
 from agent.shared.config import REPOSITORY_DIR
-from agent.shared.production import BoundedBinbotApi, ProductionApi
+from agent.api.bounded_binbot_api import BoundedBinbotApi
+from agent.api.production import ProductionApi
 from agent.tests.test_agent import config as config
 
 
@@ -90,7 +95,7 @@ async def test_async_fetches_are_bounded_too(client, monkeypatch):
 
     await client.fetch(url="http://x")
 
-    assert seen["timeout"] == production.FETCH_TIMEOUT
+    assert seen["timeout"] == api_constants.FETCH_TIMEOUT
     assert seen["timeout"].total == 30
 
 
@@ -288,7 +293,7 @@ def test_a_read_gives_up_after_its_retries(client):
         url = f"http://127.0.0.1:{server.getsockname()[1]}/bots"
         with pytest.raises(requests.exceptions.ConnectionError):
             client.request(url=url, authenticate=False)
-        assert len(accepted) == 1 + production.READ_RETRIES
+        assert len(accepted) == 1 + api_constants.READ_RETRIES
     finally:
         server.close()
 
@@ -359,7 +364,7 @@ async def test_an_async_read_gives_up_and_async_writes_are_not_retried(
 
     with pytest.raises(aiohttp.ClientConnectionError):
         await client.fetch(url="http://x")
-    assert len(seen) == 1 + production.READ_RETRIES
+    assert len(seen) == 1 + api_constants.READ_RETRIES
 
     seen.clear()
     with pytest.raises(aiohttp.ClientConnectionError):
@@ -448,13 +453,13 @@ def test_a_rollover_moves_the_old_week_aside(log_dir):
 def test_failed_retried_and_slow_reads_are_logged_by_path_only(
     client, caplog, monkeypatch
 ):
-    caplog.set_level(logging.INFO, logger="agent.shared.production")
-    production.REQUEST_STATS.reset()
+    caplog.set_level(logging.INFO, logger="agent.api.bounded_binbot_api")
+    request_stats.REQUEST_STATS.reset()
     server, accepted = flaky_server(1)
     try:
         port = server.getsockname()[1]
         url = f"http://127.0.0.1:{port}/bots?token=SECRET&symbol=SOLUSDTM"
-        monkeypatch.setattr(production, "SLOW_READ_SECONDS", 0)
+        monkeypatch.setattr(api_utils, "SLOW_READ_SECONDS", 0)
         client.request(url=url, authenticate=False)
     finally:
         server.close()
@@ -465,7 +470,7 @@ def test_failed_retried_and_slow_reads_are_logged_by_path_only(
     assert "slow read: GET /bots took" in text
     # The query string, host and any token never reach the log.
     assert "SECRET" not in text and "symbol=" not in text and "127.0.0.1" not in text
-    assert production.REQUEST_STATS.snapshot() == {
+    assert request_stats.REQUEST_STATS.snapshot() == {
         "retries": 1,
         "failures": 0,
         "slow": 1,
@@ -474,8 +479,8 @@ def test_failed_retried_and_slow_reads_are_logged_by_path_only(
 
 @pytest.mark.usefixtures("no_backoff")
 def test_an_exhausted_read_is_logged_as_failed_with_its_attempts(client, caplog):
-    caplog.set_level(logging.INFO, logger="agent.shared.production")
-    production.REQUEST_STATS.reset()
+    caplog.set_level(logging.INFO, logger="agent.api.bounded_binbot_api")
+    request_stats.REQUEST_STATS.reset()
     server, _ = flaky_server(99)
     try:
         url = f"http://127.0.0.1:{server.getsockname()[1]}/series"
@@ -486,7 +491,7 @@ def test_an_exhausted_read_is_logged_as_failed_with_its_attempts(client, caplog)
 
     assert "read failed: GET /series after" in caplog.text
     assert "on attempt 3/3 (ConnectionError)" in caplog.text
-    assert production.REQUEST_STATS.snapshot() == {
+    assert request_stats.REQUEST_STATS.snapshot() == {
         "retries": 2,
         "failures": 1,
         "slow": 0,
@@ -494,9 +499,9 @@ def test_an_exhausted_read_is_logged_as_failed_with_its_attempts(client, caplog)
 
 
 def test_a_read_timeout_is_logged(client, caplog, monkeypatch):
-    caplog.set_level(logging.INFO, logger="agent.shared.production")
+    caplog.set_level(logging.INFO, logger="agent.api.bounded_binbot_api")
     monkeypatch.setattr(production, "REQUEST_TIMEOUT_SECONDS", (0.2, 0.3))
-    production.REQUEST_STATS.reset()
+    request_stats.REQUEST_STATS.reset()
     server, held = silent_server()
     try:
         with pytest.raises(requests.exceptions.ReadTimeout):
@@ -517,8 +522,8 @@ def test_a_read_timeout_is_logged(client, caplog, monkeypatch):
 async def test_a_stalled_async_read_cancelled_by_its_caller_is_logged(
     client, caplog, monkeypatch
 ):
-    caplog.set_level(logging.INFO, logger="agent.shared.production")
-    production.REQUEST_STATS.reset()
+    caplog.set_level(logging.INFO, logger="agent.api.bounded_binbot_api")
+    request_stats.REQUEST_STATS.reset()
 
     async def stalled(_self, *_args, **_kwargs):
         await asyncio.sleep(30)
@@ -531,7 +536,7 @@ async def test_a_stalled_async_read_cancelled_by_its_caller_is_logged(
 
     assert "read cancelled: GET /charts/cvd/symbol after" in caplog.text
     assert "x=1" not in caplog.text and "api.example" not in caplog.text
-    assert production.REQUEST_STATS.snapshot()["failures"] == 1
+    assert request_stats.REQUEST_STATS.snapshot()["failures"] == 1
 
 
 @pytest.mark.asyncio
@@ -540,7 +545,7 @@ async def test_a_run_logs_its_start_and_finish_with_request_counts(caplog, monke
     caplog.set_level(logging.INFO, logger="agent.shared.schedule")
 
     async def assessed(*_args, **_kwargs):
-        production.REQUEST_STATS.record("retries")
+        request_stats.REQUEST_STATS.record("retries")
         return []
 
     monkeypatch.setattr(schedule, "assess_once", assessed)

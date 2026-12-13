@@ -13,7 +13,8 @@ from agent.exit.proposals import (
     ExitProposal,
 )
 from agent.shared.config import Config
-from agent.shared.production import ProductionApi, bot_status_value
+from agent.api.production import ProductionApi
+from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import send_html_message
 
@@ -38,14 +39,15 @@ async def send_auto_approval_notice(
     lines = [
         f'<b><a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
         status,
-        *(
-            [f"Reason: {escape(error)}"]
-            if error
-            else [
-                f"<b>{key}</b>: {getattr(proposal.before, key):g} → <b>{value:g}</b>"
-                for key, value in proposal.changes.items()
-            ]
-        ),
+        "Action: trailing parameters; saved and activated"
+        if success
+        else "Action: trailing parameters; update failed or unconfirmed",
+        *[
+            f"<b>{key}</b>: {getattr(proposal.before, key):g} → <b>{value:g}</b>"
+            for key, value in proposal.changes.items()
+        ],
+        *([f"Assessment: {escape(proposal.reason[:650])}"] if proposal.reason else []),
+        *([f"Error: {escape(error)}"] if error else []),
         f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>',
     ]
     await send_html_message(bot, config.chat_id, "\n".join(lines), None)
@@ -93,3 +95,38 @@ async def poll_bot_status_watches(
             )
             continue
         store.mark_bot_status_event_notified(event["id"], time())
+
+
+async def send_assessed_take_profit_notice(
+    bot: Bot, config: Config, result: dict, reason: str
+) -> None:
+    """Report the existing configuration pipeline's saved/activated/uncertain outcome."""
+    link = config.bot_dashboard_url(result["bot_id"])
+    status = result["status"]
+    lines = [
+        f'<b><a href="{escape(link, quote=True)}">{escape(result["symbol"])}</a></b>',
+        "✅ <b>AUTO-APPROVED · fixed take profit saved and activated</b>"
+        if status == "take-profit-set"
+        else f"⚠️ <b>Fixed take profit: {escape(status)}</b>",
+        "Action: disable trailing; preserve emergency stop and sizing",
+        f"Requested recovery target: {result['target_price']:g}",
+        f"Assessment: {escape(reason[:650])}",
+    ]
+    if status == "take-profit-set":
+        lines.extend(
+            [
+                f"Saved take_profit: {result['saved_take_profit_pct']:g}%",
+                f"Saved target before native outward tick rounding: {result['saved_price_before_tick_rounding']:g}",
+                "Binbot owns the exchange limit order; no agent price watcher or market fallback.",
+            ]
+        )
+    elif status == "uncertain":
+        lines.append(
+            "Edit or activation unconfirmed; inspect saved settings and activation before releasing the lock."
+        )
+    elif status == "failed":
+        lines.append("No confirmed configuration; inspect error before retrying.")
+    if result.get("error"):
+        lines.append(f"Error: {escape(result['error'])}")
+    lines.append(f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>')
+    await send_html_message(bot, config.chat_id, "\n".join(lines), None)

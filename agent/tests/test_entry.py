@@ -40,7 +40,7 @@ from agent.entry.rules import (
     weekly_report_score_adjustment,
 )
 from agent.shared.context import build_market_context, short_momentum
-from agent.shared.production import ProductionApiError
+from agent.api.exceptions import ProductionApiError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
 from agent.tests.test_agent_runtime import market_snapshot, mock_production
@@ -1369,7 +1369,8 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     assert "AUTO-APPROVED" in message["text"]
     assert "<b>available funds</b>: 100 USDT" in message["text"]
     assert message["text"].index("available funds") < message["text"].index("Score")
-    assert "· LONG" in message["text"]
+    assert message["text"].startswith("<b>✅ AUTO-APPROVED · bot activated</b>")
+    assert f">{SYMBOL}</a> · LONG</b>" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]
     assert "<b>3x</b>" in message["text"]
     assert api.entry_parameters.call_args.kwargs["futures_leverage"] == 3
@@ -1467,7 +1468,7 @@ async def test_shared_context_supports_a_flat_entry_without_inventing_position_r
 async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid(
     tmp_path, monkeypatch
 ):
-    from agent.shared.production import ProductionApi
+    from agent.api.production import ProductionApi
 
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)

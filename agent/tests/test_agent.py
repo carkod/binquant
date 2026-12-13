@@ -23,12 +23,12 @@ from agent.exit.proposals import (
 )
 from agent.exit import worker as exit_worker
 from agent.shared.config import Config
-from agent.shared.production import (
-    ProductionApi,
+from agent.api.exceptions import (
     ProductionApiError,
     UnconfirmedWriteError,
-    validate_manual_bot,
 )
+from agent.api.production import ProductionApi
+from agent.api.utils import validate_manual_bot
 from agent.shared.store import WorkflowStore
 
 
@@ -307,7 +307,7 @@ def test_exit_activation_rechecks_deadline_after_save(
     config, bot, proposal, monkeypatch, slow_operation
 ):
     clock = [100.0]
-    monkeypatch.setattr("agent.shared.production.time", lambda: clock[0])
+    monkeypatch.setattr("agent.api.production.time", lambda: clock[0])
     saved = bot.model_copy(update={**proposal.after.model_dump(), "name": "agent"})
     api = production(config, [])
     reads = iter([bot, saved])

@@ -69,7 +69,8 @@ Translate the user's request into an exact bot or symbol and one target mode:
 
 `--symbol SYMBOL` may replace `--bot-id`; it uses the same newest-bot selection
 as panic. Require an explicitly requested price, percentage or break-even mode;
-routine model assessments do not choose fixed targets. The scheduled 36-hour
+routine assessments may choose only the guarded young-position fading target
+defined in [prompt.md](prompt.md), never an arbitrary fixed target. The scheduled 36-hour
 fallback below is a separate deterministic rule authorized by the user.
 
 The command turns the target into a percentage of the opening price, disables
@@ -158,12 +159,18 @@ preparation while a background assessment is in progress.
    within three minutes of preparation; otherwise prepare fresh evidence.
 
 `prepare` only reads production and writes local evidence. Eligible notified
-UPDATE decisions are claimed and applied automatically. Report exact outcomes,
+UPDATE and TAKE_PROFIT decisions are claimed and applied automatically. Report exact outcomes,
 methods and missing evidence; never infer success from a proposal. Only active
 futures `agent` and legacy `terminal` bots with a filled position can be updated.
 Legacy `terminal` bots become `agent` when their routine exit settings are updated.
 Updates reuse edit/activate, including its armed-trail reset; streaming continues
-to manage exchange protection. The model's policy lives only in `prompt.md`.
+to manage exchange protection. The model's policy lives only in `prompt.md`. Every scheduled assessment reviews
+settling/fading; profit is not a review trigger. For TAKE_PROFIT, preserve current
+parameters and use the supplied fee-adjusted target exactly. The worker checks
+first-30-minute deal age, snapshot freshness, settings/position identity and fees
+again under the shared configuration lock. No notifier means no model write.
+Report saved/activated versus failed/uncertain accurately; preserve safe backend
+error details in Telegram and inspect uncertain operations before release.
 
 Configuration comes from binquant's `.env` and optional `.env.local` through
 `agent/shared/config.py`. Never expose credentials. Binbot supplies private

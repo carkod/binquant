@@ -38,6 +38,68 @@ class Config:
         init=False, default=False, repr=False, compare=False
     )
 
+    @staticmethod
+    def load_env(path: Path) -> dict[str, str]:
+        """Parse one dotenv file without mutating the process environment."""
+        return {
+            key: value
+            for key, value in dotenv_values(path).items()
+            if value is not None
+        }
+
+    @classmethod
+    def _environment_file_paths(
+        cls, env_file_variable: str | None = None
+    ) -> tuple[Path, ...]:
+        override_path = environ.get(env_file_variable) if env_file_variable else None
+        if override_path:
+            return (Path(override_path).expanduser(),)
+        return (REPOSITORY_DIR / ".env", REPOSITORY_DIR / ".env.local")
+
+    @classmethod
+    def load_environment_values(
+        cls,
+        *,
+        include_environment: bool = True,
+        env_file_variable: str | None = None,
+    ) -> dict[str, str]:
+        """Merge repository dotenv files and optional shell overrides."""
+        values: dict[str, str] = {}
+        for path in cls._environment_file_paths(env_file_variable):
+            values.update(cls.load_env(path))
+        if include_environment:
+            values.update(environ)
+        return values
+
+    @classmethod
+    def load_credentials(cls) -> tuple[str, str]:
+        """Load analysis credentials without constructing the full config."""
+        base = token = ""
+        sources = [
+            cls.load_env(path)
+            for path in cls._environment_file_paths("BINBOT_ENV_FILE")
+        ]
+        sources.append(dict(environ))
+        for values in sources:
+            source_base = values.get("BINBOT_API_BASE") or values.get(
+                "BINBOT_TERMINAL_API_BASE_URL"
+            )
+            source_token = values.get("BINBOT_API_TOKEN") or values.get(
+                "BINBOT_TERMINAL_API_TOKEN"
+            )
+            if source_base:
+                base = source_base
+            if source_token:
+                token = source_token
+        if not base or not token:
+            raise SystemExit(
+                "Missing API credentials. Set BINBOT_TERMINAL_API_BASE_URL and "
+                "BINBOT_TERMINAL_API_TOKEN (or BINBOT_API_BASE and BINBOT_API_TOKEN) "
+                "in the environment, binquant .env or .env.local. "
+                "BINBOT_ENV_FILE selects a different file."
+            )
+        return base.rstrip("/"), token
+
     def __init__(
         self,
         *,
@@ -50,16 +112,8 @@ class Config:
         chat_id: int | None = None,
         approver_id: int | None = None,
     ) -> None:
-        values: dict[str, str] = {}
-        for path in (REPOSITORY_DIR / ".env", REPOSITORY_DIR / ".env.local"):
-            values.update(
-                {
-                    key: value
-                    for key, value in dotenv_values(path).items()
-                    if value is not None
-                }
-            )
-        file_values = values.copy()
+        file_values = self.load_environment_values(include_environment=False)
+        values = file_values.copy()
         if include_environment:
             values.update(environ)
 

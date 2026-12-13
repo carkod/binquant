@@ -10,7 +10,8 @@ from pybinbot import BotResponse, Position, Status
 from agent.exit import main
 from agent.exit import worker
 from agent.exit.commands import panic, take_profit
-from agent.shared.production import ProductionApi, UnconfirmedWriteError
+from agent.api.exceptions import UnconfirmedWriteError
+from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import (
     bot as bot,
@@ -112,7 +113,7 @@ async def test_lost_take_profit_activation_stays_locked_after_grace_and_blocks_r
     config, bot, store, entry_store, monkeypatch
 ):
     from agent.exit.worker import reconcile_uncertain_exits
-    from agent.shared.production import UNCONFIRMED_WRITE_GRACE_SECONDS
+    from agent.api.constants import UNCONFIRMED_WRITE_GRACE_SECONDS
     from requests import Timeout
 
     clock = [time()]

@@ -12,10 +12,11 @@ from pybinbot import BotModel, Position
 from agent.entry.worker import reconcile_uncertain_entries
 from agent.exit.worker import has_fixed_take_profit, reconcile_uncertain_exits
 from agent.shared.config import Config
-from agent.shared.production import (
-    MANAGED_MANUAL_BOT_NAMES,
-    ProductionApi,
-    UnconfirmedWriteError,
+from agent.api.constants import MANAGED_MANUAL_BOT_NAMES
+from agent.api.exceptions import UnconfirmedWriteError
+from agent.api.production import ProductionApi
+from agent.api.utils import (
+    safe_error_detail,
     validate_manual_bot,
 )
 from agent.shared.store import ExitOperationKind, WorkflowStore
@@ -66,7 +67,7 @@ async def process_stale_positions(
                     "bot_id": str(bot.id),
                     "symbol": bot.pair,
                     "status": "stale-take-profit-error",
-                    "error": type(error).__name__,
+                    "error": safe_error_detail(error),
                 }
             )
     return results
@@ -132,7 +133,7 @@ async def apply_command(
             result = await asyncio.shield(task)
         except Exception as error:
             store.finish_panic_command(
-                0, command_id, status="uncertain", error=type(error).__name__
+                0, command_id, status="uncertain", error=safe_error_detail(error)
             )
         else:
             store.finish_panic_command(0, command_id, status="completed")
@@ -145,7 +146,7 @@ async def apply_command(
             else "failed"
         )
         store.finish_panic_command(
-            0, command_id, status=status, error=type(error).__name__
+            0, command_id, status=status, error=safe_error_detail(error)
         )
         raise
     store.finish_panic_command(0, command_id, status="completed")
@@ -180,7 +181,7 @@ async def panic(
             store, command_id, lambda: api.panic_close(bot.id, bot.pair), close=True
         )
     except Exception as error:
-        return {**result, "status": "uncertain", "error": type(error).__name__}
+        return {**result, "status": "uncertain", "error": safe_error_detail(error)}
     api.log(bot.id, f"Local /panic confirmed; request {command_id}")
     return {**result, "status": "closed"}
 
@@ -262,10 +263,61 @@ async def take_profit(
         )
     except Exception as error:
         status = "uncertain" if isinstance(error, UnconfirmedWriteError) else "failed"
-        return {**result, "status": status, "error": type(error).__name__}
+        return {**result, "status": status, "error": safe_error_detail(error)}
     api.log(
         bot.id,
         f"{'36-hour low-conviction' if stale_only else 'Local'} take profit {target_price:g} saved; "
         "trailing disabled; the exchange limit order is managed by binbot",
     )
     return {**result, "status": "take-profit-set"}
+
+
+async def assessed_take_profit(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    config: Config,
+    bot: BotModel,
+    target_price: float,
+    captured_at: float,
+) -> dict:
+    """Apply a prepared model target using the shared configuration operation lock."""
+    command_id = uuid4().int % (2**63 - 1)
+    status = await claim_command(
+        api, store, entry_store, bot, command_id, operation_kind="take_profit_config"
+    )
+    result = {
+        "bot_id": str(bot.id),
+        "symbol": bot.pair,
+        "request_id": command_id,
+        "target_price": target_price,
+        "dashboard_url": config.bot_dashboard_url(bot.id),
+    }
+    if status != "claimed":
+        return {**result, "status": status}
+    try:
+        saved = await apply_command(
+            store,
+            command_id,
+            lambda: api.configure_fading_take_profit(bot, target_price, captured_at),
+            close=False,
+        )
+    except Exception as error:
+        return {
+            **result,
+            "status": "uncertain"
+            if isinstance(error, UnconfirmedWriteError)
+            else "failed",
+            "error": safe_error_detail(error),
+        }
+    direction = -1 if saved.position == Position.short else 1
+    effective = float(
+        Decimal(str(saved.deal.opening_price))
+        * (1 + direction * Decimal(str(saved.take_profit)) / 100)
+    )
+    return {
+        **result,
+        "status": "take-profit-set",
+        "saved_take_profit_pct": saved.take_profit,
+        "saved_price_before_tick_rounding": effective,
+    }

@@ -18,19 +18,15 @@ Output: one JSON object on stdout. Exit code 0 on success.
 
 import argparse
 import json
-import os
 import statistics
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
-BINQUANT_ENV_PATHS = (
-    Path(__file__).resolve().parents[2] / ".env",
-    Path(__file__).resolve().parents[2] / ".env.local",
-)
+from agent.shared.config import Config
+
 KUCOIN = "https://api-futures.kucoin.com"
 BAR_MS = 15 * 60 * 1000
 # KuCoin returns the OLDEST bars from `from`, capped at about 200 per request.
@@ -48,43 +44,6 @@ MIN_CHANGE = 0.25  # smaller changes are not worth an exchange order replace
 FLOW_THRESHOLD = 0.10  # taker buy/sell imbalance that counts as directional
 FRACTAL_WING = 2  # same as LowerHighPattern.FRACTAL_WING
 STRUCTURE_BARS = 40  # same as LowerHighPattern.LOOKBACK_BARS
-
-
-def load_env(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def load_credentials() -> tuple[str, str]:
-    env_override = os.environ.get("BINBOT_ENV_FILE")
-    paths = (Path(env_override).expanduser(),) if env_override else BINQUANT_ENV_PATHS
-    sources = [load_env(path) for path in paths if path.is_file()]
-    sources.append(dict(os.environ))
-    base, token = "", ""
-    for values in sources:
-        base = (
-            values.get("BINBOT_API_BASE")
-            or values.get("BINBOT_TERMINAL_API_BASE_URL")
-            or base
-        )
-        token = (
-            values.get("BINBOT_API_TOKEN")
-            or values.get("BINBOT_TERMINAL_API_TOKEN")
-            or token
-        )
-    if not base or not token:
-        sys.exit(
-            "Missing API credentials. Set BINBOT_TERMINAL_API_BASE_URL and "
-            "BINBOT_TERMINAL_API_TOKEN (or BINBOT_API_BASE and BINBOT_API_TOKEN) "
-            "in the environment, binquant .env or .env.local. "
-            "BINBOT_ENV_FILE selects a different file."
-        )
-    return base.rstrip("/"), token
 
 
 def http_get(url: str, headers: dict[str, str] | None = None) -> dict:
@@ -390,7 +349,7 @@ def main() -> int:
     args = parser.parse_args()
     symbol = args.symbol.upper()
 
-    base, token = load_credentials()
+    base, token = Config.load_credentials()
 
     contract = next(
         c

@@ -8,6 +8,7 @@ from typing import Literal
 from uuid import UUID
 
 from pybinbot import (
+    BotBase,
     BotModel,
     FuturesMarketSnapshot,
     MarketObservation,
@@ -23,15 +24,23 @@ from agent.exit.proposals import (
     ExitProposal,
     exit_parameters,
 )
-from agent.shared.config import APPROVAL_TIMEOUT_SECONDS, Config, RUNTIME_DIR
+from agent.shared.config import (
+    APPROVAL_TIMEOUT_SECONDS,
+    Config,
+    RUNTIME_DIR,
+    ENTRY_DATABASE_PATH,
+)
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.market_wide import MarketWideCache
-from agent.shared.production import (
+from agent.api.constants import (
     MANAGED_MANUAL_BOT_NAMES,
     PERCENT_DECIMALS,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
-    ProductionApi,
-    ProductionApiError,
+)
+from agent.api.exceptions import ProductionApiError
+from agent.api.production import ProductionApi
+from agent.api.utils import (
+    safe_error_detail,
     validate_manual_bot,
 )
 from agent.shared.store import WorkflowStore
@@ -51,6 +60,8 @@ def decision_proposal(
         return None
     if now - captured_at > 180 or captured_at > now + 10:
         raise ValueError("The market snapshot is too old for a new proposal")
+    if decision.action != "UPDATE":
+        raise ValueError("Only UPDATE creates a trailing parameter proposal")
     after = decision.parameters
     if all(
         abs(getattr(after, key) - getattr(before, key)) < 0.25
@@ -71,6 +82,7 @@ def decision_proposal(
         after=after,
         created_at=now,
         expires_at=now + APPROVAL_TIMEOUT_SECONDS,
+        reason=decision.reason,
     )
 
 
@@ -257,6 +269,19 @@ async def prepare_assessments(
                 )
                 results.append({**result, "status": "held", "reason": reason})
                 continue
+            opened = bot.deal.opening_timestamp
+            if opened > 0 and 0 <= time() * 1000 - opened <= 30 * 60 * 1000:
+                try:
+                    evidence["fading_take_profit"] = {
+                        "target_price": await asyncio.to_thread(
+                            api.fading_take_profit_price, bot
+                        ),
+                        "policy": "one tick beyond fee-adjusted break-even; requires supported recovery",
+                    }
+                except Exception as error:
+                    evidence["fading_take_profit"] = {
+                        "unavailable": safe_error_detail(error)
+                    }
             path = evidence_path(bot.id)
             path.write_text(
                 json.dumps(
@@ -301,8 +326,13 @@ async def submit_decision(
     prepared = json.loads(path.read_text())
     evidence = prepared["evidence"]
     prepared_parameters = ExitParameters.model_validate(prepared["parameters"])
-    if decision.action == "HOLD" and decision.parameters != prepared_parameters:
-        raise ValueError("A HOLD decision must preserve the current parameters")
+    if (
+        decision.action in {"HOLD", "TAKE_PROFIT"}
+        and decision.parameters != prepared_parameters
+    ):
+        raise ValueError(
+            f"A {decision.action} decision must preserve the current parameters"
+        )
     store.record_assessment(bot_id, evidence, decision.model_dump(mode="json"))
     path.unlink()
     if decision.action == "HOLD":
@@ -310,12 +340,64 @@ async def submit_decision(
     current = await asyncio.to_thread(api.get_bot, bot_id)
     # Strategy bots are recorded, while agent and legacy terminal bots update.
     if current.name not in MANAGED_MANUAL_BOT_NAMES:
-        return {"status": "recorded", "action": "UPDATE", "proposal": None}
+        return {"status": "recorded", "action": decision.action, "proposal": None}
     if exit_parameters(current) != prepared_parameters:
         return {
             "status": "superseded",
             "reason": "Bot parameters changed since prepare",
         }
+    if decision.action == "TAKE_PROFIT":
+        # Import locally: commands shares the reconciliation functions above.
+        from agent.exit.commands import assessed_take_profit
+        from agent.exit.notifications import send_assessed_take_profit_notice
+
+        validate_manual_bot(current)
+        prepared_bot = evidence.get("bot", {})
+        if any(
+            prepared_bot.get(key) != value
+            for key, value in BotBase.model_validate(current.model_dump())
+            .model_dump(mode="json")
+            .items()
+            if key not in {"logs", "updated_at"}
+        ) or any(
+            prepared_bot.get("deal", {}).get(key) != getattr(current.deal, key)
+            for key in ("opening_timestamp", "opening_price", "current_position_qty")
+        ):
+            return {
+                "status": "superseded",
+                "reason": "Bot settings or position changed since prepare",
+            }
+        target = evidence.get("fading_take_profit", {}).get("target_price")
+        if target is None or target != decision.target_price:
+            raise ValueError(
+                "TAKE_PROFIT must use the prepared fee-adjusted one-tick target"
+            )
+        if not -10 <= time() - evidence["captured_at"] <= 180:
+            raise ValueError("The market snapshot is too old for take profit")
+        if telegram_bot is None:
+            return {
+                "status": "recorded",
+                "action": "TAKE_PROFIT",
+                "proposal": "not-notified",
+            }
+        result = await assessed_take_profit(
+            api,
+            store,
+            WorkflowStore(ENTRY_DATABASE_PATH),
+            config,
+            current,
+            target,
+            evidence["captured_at"],
+        )
+        try:
+            await send_assessed_take_profit_notice(
+                telegram_bot, config, result, decision.reason
+            )
+        except Exception as error:
+            logger.warning(
+                "Take-profit result notification failed (%s)", type(error).__name__
+            )
+        return result
     proposal = decision_proposal(
         current,
         decision,
@@ -381,7 +463,7 @@ async def submit_decision(
             api.log,
             proposal.bot_id,
             f"Auto-approval for proposal {proposal.id} {outcome} "
-            f"({type(error).__name__})",
+            f"({safe_error_detail(error)})",
         )
         try:
             await send_auto_approval_notice(
@@ -389,7 +471,7 @@ async def submit_decision(
                 config,
                 proposal,
                 success=False,
-                error=f"{type(error).__name__}; {outcome}",
+                error=f"{safe_error_detail(error)}; {outcome}",
             )
         except Exception as delivery_error:
             logger.warning(

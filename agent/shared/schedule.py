@@ -20,7 +20,7 @@ from uuid import UUID
 
 from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config, configure_logging
 from agent.shared.decision_runner import Workflow, assess_once
-from agent.shared.production import REQUEST_STATS
+from agent.api.request_stats import REQUEST_STATS
 
 logger = logging.getLogger(__name__)
 

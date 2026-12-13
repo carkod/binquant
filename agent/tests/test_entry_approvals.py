@@ -9,11 +9,11 @@ from telegram.error import NetworkError
 
 from agent.entry.worker import auto_approve_entry
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
-from agent.shared.production import (
-    ProductionApi,
+from agent.api.exceptions import (
     ProductionApiError,
     UnconfirmedWriteError,
 )
+from agent.api.production import ProductionApi
 from agent.tests.test_agent import bot as bot, config as config, store as store
 
 
@@ -347,7 +347,7 @@ def test_expiry_after_creation_preserves_inactive_bot(
     entry_api, entry_proposal, monkeypatch
 ):
     now = [time()]
-    monkeypatch.setattr("agent.shared.production.time", lambda: now[0])
+    monkeypatch.setattr("agent.api.production.time", lambda: now[0])
 
     def pin(_bot_id):
         now[0] = entry_proposal.expires_at + 1

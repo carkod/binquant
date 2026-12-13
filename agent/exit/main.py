@@ -20,7 +20,8 @@ from agent.shared.config import (
     ENTRY_DATABASE_PATH,
     configure_logging,
 )
-from agent.shared.production import ProductionApi, bot_status_value
+from agent.api.production import ProductionApi
+from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 from agent.shared.telegram_notifications import send_html_message

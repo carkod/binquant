@@ -7,6 +7,8 @@ values and historical hold/update rules.
 import pytest
 
 from agent.shared import analysis as analyze
+from agent.shared import config as config_module
+from agent.shared.config import Config
 
 
 @pytest.fixture
@@ -19,10 +21,10 @@ def credential_files(tmp_path, monkeypatch):
         "BINBOT_TERMINAL_API_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
-    binquant_env = tmp_path / "binquant.env"
-    binquant_local = tmp_path / "binquant.env.local"
+    binquant_env = tmp_path / ".env"
+    binquant_local = tmp_path / ".env.local"
     selected_env = tmp_path / "selected.env"
-    monkeypatch.setattr(analyze, "BINQUANT_ENV_PATHS", (binquant_env, binquant_local))
+    monkeypatch.setattr(config_module, "REPOSITORY_DIR", tmp_path)
     return binquant_env, binquant_local, selected_env
 
 
@@ -38,7 +40,40 @@ def test_live_analysis_credentials_load_from_binquant_env_local(credential_files
     )
     selected_env.write_text("BACKEND_DOMAIN=http://localhost:8008\n")
 
-    assert analyze.load_credentials() == ("https://live.example.com", "live-token")
+    assert Config.load_credentials() == ("https://live.example.com", "live-token")
+
+
+def test_local_terminal_aliases_override_generic_repository_credentials(
+    credential_files,
+):
+    binquant_env, binquant_local, _ = credential_files
+    binquant_env.write_text(
+        "BINBOT_API_BASE=https://staging.example.com\nBINBOT_API_TOKEN=staging-token\n"
+    )
+    binquant_local.write_text(
+        "BINBOT_TERMINAL_API_BASE_URL=https://production.example.com\n"
+        "BINBOT_TERMINAL_API_TOKEN=production-token\n"
+    )
+
+    assert Config.load_credentials() == (
+        "https://production.example.com",
+        "production-token",
+    )
+
+
+def test_blank_local_credentials_preserve_nonempty_repository_defaults(
+    credential_files,
+):
+    binquant_env, binquant_local, _ = credential_files
+    binquant_env.write_text(
+        "BINBOT_API_BASE=https://staging.example.com\nBINBOT_API_TOKEN=staging-token\n"
+    )
+    binquant_local.write_text("BINBOT_API_BASE=\nBINBOT_API_TOKEN=\n")
+
+    assert Config.load_credentials() == (
+        "https://staging.example.com",
+        "staging-token",
+    )
 
 
 def test_nested_agent_env_is_not_a_configuration_source(credential_files):
@@ -51,7 +86,7 @@ def test_nested_agent_env_is_not_a_configuration_source(credential_files):
         "BINBOT_API_BASE=https://binbot.example.com\nBINBOT_API_TOKEN=binbot-token\n"
     )
 
-    assert analyze.load_credentials() == ("https://root.example.com", "root-token")
+    assert Config.load_credentials() == ("https://root.example.com", "root-token")
 
 
 @pytest.mark.parametrize(
@@ -71,7 +106,7 @@ def test_environment_credentials_override_file_aliases(
     monkeypatch.setenv(base_key, "https://override.example.com/")
     monkeypatch.setenv(token_key, "env-token")
 
-    assert analyze.load_credentials() == ("https://override.example.com", "env-token")
+    assert Config.load_credentials() == ("https://override.example.com", "env-token")
 
 
 def test_explicit_env_file_selects_only_that_file(credential_files, monkeypatch):
@@ -86,7 +121,7 @@ def test_explicit_env_file_selects_only_that_file(credential_files, monkeypatch)
     monkeypatch.setenv("HOME", str(selected_env.parent))
     monkeypatch.setenv("BINBOT_ENV_FILE", "~/selected.env")
 
-    assert analyze.load_credentials() == (
+    assert Config.load_credentials() == (
         "https://selected.example.com",
         "selected-token",
     )
@@ -106,7 +141,7 @@ def test_incomplete_explicit_env_file_requires_its_own_credentials(
     monkeypatch.setenv("BINBOT_ENV_FILE", str(selected_env))
 
     with pytest.raises(SystemExit, match="Missing API credentials"):
-        analyze.load_credentials()
+        Config.load_credentials()
 
 
 def candle(open_time: int, high: float, low: float) -> list[float]:
