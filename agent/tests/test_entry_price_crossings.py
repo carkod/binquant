@@ -35,36 +35,19 @@ def test_fifteen_minute_threshold(count, blocked):
     assert result["blocked"] is blocked
 
 
-@pytest.mark.parametrize(
-    "count,points",
-    [(2, 0), (3, 5), (4, 10), (5, 20), (6, 40), (7, 40), (8, 40), (120, 40)],
-)
-def test_short_interval_penalties_are_exponential_and_capped(count, points):
+@pytest.mark.parametrize("count", [2, 3, 6, 120])
+def test_short_interval_crossing_counts_never_hard_block(count):
     result = price_crossing_quality(
         {15: candles(15, 2), 5: candles(5, min(count, 72)), 3: candles(3, count)},
         110,
         STAMP,
     )
     assert not result["blocked"]
-    assert result["penalty_points"] == points * 2
-
-
-def test_short_interval_deductions_are_independent_and_appear_in_gate_text():
-    result = price_crossing_quality(
-        {15: candles(15, 2), 5: candles(5, 4), 3: candles(3, 5)}, 110, STAMP
-    )
-    assert not result["blocked"]
-    assert result["penalty_points"] == 30
-    assert result["soft_penalties"] == [
-        "5m six-hour price crossings: 4 (-10 score)",
-        "3m six-hour price crossings: 5 (-20 score)",
-    ]
-    assert result["summary"] in gate_description({"price_crossings": result})
+    assert result["counts"] == {"15": 2, "5": min(count, 72), "3": count}
 
 
 @pytest.mark.parametrize("missing", ["gap", "stale", "empty"])
-def test_unknown_fifteen_minute_crossings_cost_one_soft_gate(missing):
-    """The hard 15m block cannot be checked, so the entry pays for not knowing."""
+def test_unknown_fifteen_minute_crossings_are_recorded_as_unknown(missing):
     rows = candles(15, 0)
     if missing == "gap":
         del rows[10]
@@ -75,17 +58,12 @@ def test_unknown_fifteen_minute_crossings_cost_one_soft_gate(missing):
     result = price_crossing_quality({15: rows}, 110, STAMP)
     assert result["counts"]["15"] is None
     assert not result["blocked"] and result["blockers"] == []
-    assert result["penalty_points"] == 15
-    assert result["soft_penalties"] == [
-        "15m six-hour price crossings: unavailable (incomplete history; -15 score)"
-    ]
-    assert "failed 15m (no complete history, -15 score)" in result["summary"]
 
 
 def test_unknown_short_intervals_cost_nothing():
     result = price_crossing_quality({15: candles(15, 2)}, 110, STAMP)
     assert result["counts"] == {"15": 2, "5": None, "3": None}
-    assert result["penalty_points"] == 0 and not result["blocked"]
+    assert not result["blocked"]
 
 
 def test_a_gap_that_closes_on_the_price_is_undercounted_never_overcounted():
@@ -167,7 +145,8 @@ async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitte
     assert result[0]["status"] == "ready"
     crossings = saved_evidence()["price_crossings"]
     assert crossings["counts"]["15"] == 2
-    assert crossings["blocked"] is False and crossings["penalty_points"] == 0
+    assert crossings["blocked"] is False
+    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == 12
     chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
     outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
     assert outcome["status"] == "recorded" and outcome["action"] == "ENTER"
@@ -203,23 +182,24 @@ async def test_short_interval_crossings_lower_the_score_and_are_saved(
     assert result[0]["status"] == "ready"
     evidence = saved_evidence()
     crossings = evidence["price_crossings"]
-    assert crossings["penalty_points"] == 40  # six 5m crossings: 5 * 2 ** 3
-    assert evidence["score"] == baseline - 40
-    assert "5m six-hour price crossings: 6 (-40 score)" in evidence["soft_gates"]
+    assert crossings["counts"]["5"] == 6
+    assert evidence["score"] == baseline - 5
+    assert evidence["score_breakdown"]["5m crossings"] == {"earned": 0, "possible": 5}
 
 
 @pytest.mark.asyncio
-async def test_combined_crossing_penalties_can_hold_an_otherwise_eligible_entry(
+async def test_both_short_crossing_windows_can_earn_zero_without_a_hard_block(
     tmp_path, monkeypatch
 ):
     api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 6, 3: 6})
 
     result = await worker.prepare_entries(api, store)
 
-    assert result[0]["status"] == "held"
-    assert any("score below minimum" in reason for reason in result[0]["reason"])
-    assert not any("repeated trading" in reason for reason in result[0]["reason"])
-    assert not worker.evidence_path(SYMBOL).exists()
+    assert result[0]["status"] == "ready"
+    breakdown = saved_evidence()["score_breakdown"]
+    assert [
+        breakdown[f"{interval}m crossings"]["earned"] for interval in (15, 5, 3)
+    ] == [12, 0, 0]
     api.open_entry.assert_not_called()
 
 
@@ -238,6 +218,7 @@ async def test_a_gap_in_the_fifteen_minute_history_is_not_enforced(
     crossings = saved_evidence()["price_crossings"]
     assert crossings["counts"]["15"] is None
     assert crossings["blocked"] is False
+    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == 0
     chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
     outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
     assert outcome["status"] == "recorded"
@@ -248,35 +229,9 @@ def test_crossings_are_one_line_in_the_proposal_text():
         {15: candles(15, 2), 5: candles(5, 6), 3: candles(3, 7)}, 110, STAMP
     )
     lines = gate_description({"price_crossings": quality})
-    assert [line for line in lines if "crossings" in line] == [quality["summary"]]
-
-
-@pytest.mark.parametrize(
-    "counts,summary",
-    [
-        ({15: 2, 5: 1, 3: 0}, "Price crossings (6h): all passed"),
-        (
-            {15: 2, 5: 4, 3: 0},
-            "Price crossings (6h): passed 15m, 3m; failed 5m (4 crossings, -10 score)",
-        ),
-        (
-            {15: 3, 5: 1, 3: 6},
-            "Price crossings (6h): passed 5m; failed 15m (3 crossings, blocks entry), "
-            "3m (6 crossings, -40 score)",
-        ),
-        (
-            {15: 2},
-            "Price crossings (6h): passed 15m; not checked 5m, 3m (no complete history)",
-        ),
-    ],
-)
-def test_crossing_summary_names_what_passed_and_what_did_not(counts, summary):
-    result = price_crossing_quality(
-        {minutes: candles(minutes, count) for minutes, count in counts.items()},
-        110,
-        STAMP,
-    )
-    assert result["summary"] == summary
+    assert [line for line in lines if "crossings" in line] == [
+        "Six-hour crossings: 15m 2 / 5m 6 / 3m 7"
+    ]
 
 
 @pytest.mark.asyncio

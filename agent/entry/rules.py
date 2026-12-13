@@ -26,30 +26,11 @@ from shared.fastest_mover_strategy import FastestMoverStrategy
 # market is rejecting prices rather than trending.
 MAX_WICK_SHARE_1H = 0.55
 
-# Recommendation tolerances, not execution or position-sizing limits.
-ENTRY_SPREAD_SOFT_LIMIT_BPS = 100
-ENTRY_SIDE_DEPTH_SOFT_MIN_USDT = 100
+ENTRY_SPREAD_REWARD_MAX_BPS = 25
+ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 MIN_ENTRY_SCORE = 20
-LEADERBOARD_EARLY_OPPORTUNITY_BONUS = 5
-LEADERBOARD_NOT_TOP_TEN_PENALTY = 8
 PRICE_CROSSING_LIMIT = 3
-PRICE_CROSSING_BASE_PENALTY = 5
-PRICE_CROSSING_PENALTY_CAP = 40
-# The 15m count is the only one that can block. When it cannot be computed the
-# block cannot be checked, so the entry pays one soft gate instead.
-UNKNOWN_15M_CROSSING_PENALTY = 15
-# Score-only checks against a spike that is already fading. Each costs
-# PRICE_ACTION_PENALTY; neither blocks an entry.
-ADVERSE_DRIFT_PCT = 0.5
 SPIKE_FADE_PCT = 3.0
-PRICE_ACTION_PENALTY = 10
-# The weekly research report (Binbot /charts/weekly-report) lists long-term
-# bullish candidates, so it is a long-only directional bias: a listed symbol
-# supports a long entry and opposes a short one. Stronger candidates carry more
-# weight than very speculative ones. A report whose date is more than 7 days old
-# is stale and costs nothing.
-WEEKLY_REPORT_STRONGER_CANDIDATE_POINTS = 10
-WEEKLY_REPORT_SPECULATIVE_POINTS = 5
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 # Report fields the decision model may cite; prices and market caps are omitted
 # because they are snapshots from the report date, not live data.
@@ -68,20 +49,9 @@ WEEKLY_REPORT_ASSET_FIELDS = (
 def price_crossing_quality(
     raw_candles: dict[int, list], price: float, now: float
 ) -> dict:
-    """Assess repeated crossings of one fixed price using native completed bars.
-
-    Where history is missing, stale or has gaps, the count is unknown (`None`).
-    A known 15m count at the limit blocks; an unknown 15m count costs one soft
-    gate, because the block could not be checked. Known 5m and 3m counts only
-    cost score, and unknown ones are not enforced.
-    """
+    """Count crossings on native completed bars and enforce the known 15m limit."""
     counts: dict[str, int | None] = {}
-    passed: list[str] = []
-    failed: list[str] = []
-    unchecked: list[str] = []
     blockers = []
-    soft_penalties = []
-    penalty = 0
     for minutes in (15, 5, 3):
         try:
             rows = completed_candles(raw_candles.get(minutes, []), minutes, now)
@@ -95,79 +65,21 @@ def price_crossing_quality(
         except TypeError, ValueError, OverflowError:
             count = None
         counts[str(minutes)] = count
-        interval = f"{minutes}m"
-        label = f"{interval} six-hour price crossings"
-        if count is None and minutes == 15:
-            failed.append(
-                f"{interval} (no complete history, "
-                f"-{UNKNOWN_15M_CROSSING_PENALTY} score)"
-            )
-            soft_penalties.append(
-                f"{label}: unavailable (incomplete history; "
-                f"-{UNKNOWN_15M_CROSSING_PENALTY} score)"
-            )
-            penalty += UNKNOWN_15M_CROSSING_PENALTY
-        elif count is None:
-            unchecked.append(interval)
-        elif count < PRICE_CROSSING_LIMIT:
-            passed.append(interval)
-        elif minutes == 15:
-            failed.append(f"{interval} ({count} crossings, blocks entry)")
+        if minutes == 15 and count is not None and count >= PRICE_CROSSING_LIMIT:
             blockers.append(
-                f"{label}: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
+                f"15m six-hour price crossings: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
             )
-        else:
-            points = min(
-                PRICE_CROSSING_PENALTY_CAP,
-                PRICE_CROSSING_BASE_PENALTY * 2 ** min(count - PRICE_CROSSING_LIMIT, 3),
-            )
-            failed.append(f"{interval} ({count} crossings, -{points} score)")
-            soft_penalties.append(f"{label}: {count} (-{points} score)")
-            penalty += points
-    if len(passed) == len(counts):
-        summary = "Price crossings (6h): all passed"
-    else:
-        parts = []
-        if passed:
-            parts.append(f"passed {', '.join(passed)}")
-        if failed:
-            parts.append(f"failed {', '.join(failed)}")
-        if unchecked:
-            parts.append(f"not checked {', '.join(unchecked)} (no complete history)")
-        summary = f"Price crossings (6h): {'; '.join(parts)}"
     return {
         "price": price,
         "lookback_hours": 6,
         "counts": counts,
         "blocked": bool(blockers),
         "blockers": blockers,
-        "soft_penalties": soft_penalties,
-        "penalty_points": penalty,
-        "summary": summary,
     }
 
 
-def leaderboard_score_adjustment(rank: int | None) -> tuple[int, str]:
-    """Reward rising/falling leaders in ranks 4–10; softly penalize off-list names."""
-    if rank is not None and 4 <= rank <= 10:
-        return (
-            LEADERBOARD_EARLY_OPPORTUNITY_BONUS,
-            f"Top 4–10 directional leaderboard opportunity (+{LEADERBOARD_EARLY_OPPORTUNITY_BONUS})",
-        )
-    if rank is not None and 1 <= rank <= 3:
-        return 0, "Top-three directional leaderboard: neutral score adjustment"
-    return (
-        -LEADERBOARD_NOT_TOP_TEN_PENALTY,
-        f"Outside top 10 directional leaderboard (-{LEADERBOARD_NOT_TOP_TEN_PENALTY})",
-    )
-
-
-def market_trend_score_adjustment(
-    position: Position | str, btc_risk: dict, market_breadth: dict
-) -> tuple[int, str]:
-    """Penalize opposing BTC and breadth trends, weighted independently."""
-    position = Position(position)
-    symbol_direction = -1 if position == Position.short else 1
+def _btc_entry_direction(btc_risk: dict) -> tuple[int | None, int]:
+    """Return the direction BTC implies for the symbol and the relationship tier."""
     beta_raw = btc_risk.get("beta")
     correlation_raw = btc_risk.get("correlation")
     beta = float(beta_raw) if isinstance(beta_raw, (int, float)) else None
@@ -189,8 +101,6 @@ def market_trend_score_adjustment(
     )
     low_beta = bool(beta_available and beta is not None and abs(beta) < 0.5)
 
-    adjustments: list[str] = []
-    penalty = 0
     btc_trend = btc_risk.get("btc_market_trend_1h") or {}
     btc_direction = (
         1
@@ -199,102 +109,26 @@ def market_trend_score_adjustment(
         if btc_trend.get("direction") == "down"
         else None
     )
-    if btc_direction is not None:
-        expected_symbol_direction = (
-            -btc_direction
-            if high_beta and beta is not None and beta < 0
-            else btc_direction
-        )
-        btc_opposes = expected_symbol_direction != symbol_direction
-        btc_penalty = 10 if high_beta else 5 if low_beta else 0
-        if btc_opposes and btc_penalty:
-            penalty += btc_penalty
-        adjustments.append(
-            f"BTC {'inverse-beta ' if high_beta and beta is not None and beta < 0 else ''}"
-            f"{'opposes' if btc_opposes else 'supports'}"
-            + (
-                f" (-{btc_penalty} for opposition)"
-                if btc_penalty
-                else " (unreliable beta; no weight)"
-            )
-        )
-
-    breadth_position = market_breadth.get("position")
-    breadth_direction = (
-        1
-        if breadth_position == Position.long
-        else -1
-        if breadth_position == Position.short
-        else None
+    inverse = high_beta and beta is not None and beta < 0
+    expected = (
+        -btc_direction if inverse and btc_direction is not None else btc_direction
     )
-    if breadth_direction is not None:
-        breadth_opposes = breadth_direction != symbol_direction
-        breadth_penalty = 10
-        opposition_share = None
-        gainers, losers = market_breadth.get("gainers"), market_breadth.get("losers")
-        if (
-            isinstance(gainers, (int, float))
-            and not isinstance(gainers, bool)
-            and isinstance(losers, (int, float))
-            and not isinstance(losers, bool)
-            and isfinite(gainers)
-            and isfinite(losers)
-            and gainers >= 0
-            and losers >= 0
-            and isfinite(gainers + losers)
-            and gainers + losers > 0
-        ):
-            opposition_share = (gainers if symbol_direction < 0 else losers) / (
-                gainers + losers
-            )
-            breadth_penalty = (
-                25 if opposition_share >= 0.9 else 20 if opposition_share >= 0.8 else 10
-            )
-        if breadth_opposes:
-            penalty += breadth_penalty
-        adjustments.append(
-            f"gainers-versus-losers breadth {'opposes' if breadth_opposes else 'supports'}"
-            + (
-                f" ({opposition_share:.1%} of market opposes entry)"
-                if breadth_opposes and opposition_share is not None
-                else ""
-            )
-            + (f" (-{breadth_penalty} for opposition)" if breadth_opposes else "")
-        )
-
-    if not adjustments:
-        return 0, "Market trend: BTC and breadth direction unavailable; no adjustment"
-
-    tier = "high-beta" if high_beta else "low-beta" if low_beta else "unreliable beta"
-    description = f"Market trend ({tier}): " + "; ".join(adjustments)
-    description += f" ({-penalty} score)" if penalty else " (no penalty)"
-    return -penalty, description
+    return expected, 10 if high_beta else 5 if low_beta else 0
 
 
-def weekly_report_score_adjustment(
-    position: Position | str, symbol: str, report: dict | None, now: float
-) -> dict[str, Any]:
-    """Score a candidate against the latest weekly research report.
-
-    A listed symbol adds points to a long entry and removes them from a short
-    one. An unlisted symbol, or a missing, invalid or stale report, has no
-    effect: the report is optional score context, never a gate.
-    """
-    result: dict[str, Any] = {"score_adjustment": 0, "report_date": None}
+def weekly_report_evidence(symbol: str, report: dict | None, now: float) -> dict:
+    """Extract the fresh research report listing for this candidate."""
+    result: dict[str, Any] = {"report_date": None}
     try:
         if not isinstance(report, dict) or not isinstance(report["assets"], list):
             raise TypeError
         report_date = date.fromisoformat(report["report_date"])
         assets = report["assets"]
     except KeyError, TypeError, ValueError:
-        result["context"] = "Weekly report: unavailable; no adjustment"
         return result
     result["report_date"] = report_date.isoformat()
     age_days = (datetime.fromtimestamp(now, UTC).date() - report_date).days
     if not 0 <= age_days <= WEEKLY_REPORT_MAX_AGE_DAYS:
-        result["context"] = (
-            f"Weekly report: {report_date} is stale or future-dated; no adjustment"
-        )
         return result
     asset = next(
         (
@@ -304,25 +138,12 @@ def weekly_report_score_adjustment(
         ),
         None,
     )
-    if asset is None:
-        result["context"] = f"Weekly report {report_date}: not listed; no adjustment"
-        return result
-    points = (
-        WEEKLY_REPORT_STRONGER_CANDIDATE_POINTS
-        if asset.get("category") == "stronger_candidate"
-        else WEEKLY_REPORT_SPECULATIVE_POINTS
-    )
-    supports = Position(position) == Position.long
-    result["score_adjustment"] = points if supports else -points
-    result["asset"] = {
-        field: asset[field] for field in WEEKLY_REPORT_ASSET_FIELDS if field in asset
-    }
-    result["context"] = (
-        f"Weekly report {report_date}: #{asset.get('rank')} "
-        f"{asset.get('category')} ({asset.get('verdict')}) "
-        f"{'supports LONG' if supports else 'opposes SHORT'} "
-        f"({'+' if supports else '-'}{points})"
-    )
+    if asset is not None:
+        result["asset"] = {
+            field: asset[field]
+            for field in WEEKLY_REPORT_ASSET_FIELDS
+            if field in asset
+        }
     return result
 
 
@@ -379,48 +200,13 @@ def entry_confirmation(evidence: dict, position: str) -> dict:
     }
 
 
-def flow_liquidity_quality(evidence: dict, position: str) -> dict:
-    """Apply bounded entry penalties to the existing shared market measures."""
-    direction = -1 if position == Position.short else 1
-    flow_penalties = []
-    flow_points = 0
-    cvd = evidence.get("symbol_cvd") or {}
-    if not cvd.get("stale", True) and any(
-        (window := cvd.get("windows", {}).get(minutes, {})).get("coverage", 0) >= 0.8
-        and (delta := window.get("delta_usdt")) is not None
-        and delta * direction < 0
-        for minutes in ("15", "60")
-    ):
-        flow_penalties.append("Opposing symbol_cvd direction (-5)")
-        flow_points += 5
-    liquidity = evidence["liquidity"]
-    tape = liquidity["tape"]
-    tape_seconds = tape["newest_at"] - tape["oldest_at"]
-    tape_representative = tape_seconds >= 60 and tape["count"] >= 20
-    if tape_representative and tape["imbalance"] * direction < -0.2:
-        flow_penalties.append("Opposing recent taker pressure (-2)")
-        flow_points += 2
-    book = liquidity["book"]
-    imbalance = book["depth"]["25"]["imbalance"]
-    if imbalance is not None and imbalance * direction < -0.5:
-        flow_penalties.append("Opposing displayed book imbalance (-1)")
-        flow_points += 1
-    liquidity_penalties = []
-    if book["spread_bps"] > ENTRY_SPREAD_SOFT_LIMIT_BPS:
-        liquidity_penalties.append("Spread above 100 bps (-1)")
-    if (
-        min(book["depth"]["50"][side] for side in ("bid_usdt", "ask_usdt"))
-        < ENTRY_SIDE_DEPTH_SOFT_MIN_USDT
-    ):
-        liquidity_penalties.append(
-            "Displayed side depth below 100 USDT within 50 bps (-1)"
-        )
+def tape_sample_quality(evidence: dict) -> dict:
+    """Identify when the supporting tape vote merits full credit."""
+    tape = evidence["liquidity"]["tape"]
+    seconds = tape["newest_at"] - tape["oldest_at"]
     return {
-        "flow_penalty_points": min(10, flow_points),
-        "liquidity_penalty_points": len(liquidity_penalties),
-        "soft_penalties": flow_penalties + liquidity_penalties,
-        "tape_window_seconds": tape_seconds,
-        "tape_representative": tape_representative,
+        "tape_window_seconds": seconds,
+        "tape_representative": seconds >= 60 and tape["count"] >= 20,
     }
 
 
@@ -564,9 +350,6 @@ def ranked_candidates(
                 or mover.price_change_1h_percent * direction <= 0
             ):
                 soft_gates.append("Aligned 1h move required")
-            ranking_adjustment, ranking_context = leaderboard_score_adjustment(
-                leaders.get(mover.symbol)
-            )
             candidates.append(
                 {
                     "symbol": mover.symbol,
@@ -584,8 +367,6 @@ def ranked_candidates(
                     "previous_snapshot_recorded_at": previous.recorded_at.timestamp(),
                     "leader_ranking_recorded_at": stamp,
                     "leader_rank": leaders.get(mover.symbol),
-                    "leader_score_adjustment": ranking_adjustment,
-                    "leader_score_context": ranking_context,
                     "mover": mover_evidence,
                     "soft_gates": soft_gates,
                 }
@@ -712,20 +493,11 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
 
 
 def price_action_quality(evidence: dict, position: str, now: float) -> dict:
-    """Penalize a price that is already moving against the entry direction.
-
-    Adverse drift: the live price sits beyond ADVERSE_DRIFT_PCT on the wrong
-    side of the last completed short-interval close, so the prepared candles are
-    behind the market. Spike fade: the live price has retreated by at least
-    SPIKE_FADE_PCT from the extreme of the last hour, which is buying (or
-    selling) into a move that has already reversed. When the path or the price
-    is unavailable the checks cannot run and cost nothing; trend_quality already
-    penalizes a missing one-hour path.
-    """
+    """Measure directional drift and fading against the completed one-hour path."""
     selected = _one_hour_trend_rows(evidence["candles"], now)
     live = (evidence.get("contract") or {}).get("lastTradePrice")
     if selected is None or not isinstance(live, (int, float)) or not 0 < live < inf:
-        return {"soft_penalties": [], "penalty_points": 0}
+        return {}
     minutes, rows = selected
     direction = -1 if position == Position.short else 1
     last_close = rows[-1][4]
@@ -734,23 +506,10 @@ def price_action_quality(evidence: dict, position: str, now: float) -> dict:
         min(row[3] for row in rows) if direction < 0 else max(row[2] for row in rows)
     )
     fade_pct = (live - extreme) / extreme * 100 * -direction
-    reasons = []
-    if drift_pct < -ADVERSE_DRIFT_PCT:
-        reasons.append(
-            f"Price {abs(drift_pct):.2f}% beyond the last {minutes}m close against "
-            f"the entry (-{PRICE_ACTION_PENALTY} score)"
-        )
-    if fade_pct >= SPIKE_FADE_PCT:
-        reasons.append(
-            f"Price {fade_pct:.2f}% back from the one-hour extreme, a fading move "
-            f"(-{PRICE_ACTION_PENALTY} score)"
-        )
     return {
         "source_interval_minutes": minutes,
         "drift_vs_last_close_pct": drift_pct,
         "retreat_from_one_hour_extreme_pct": fade_pct,
-        "soft_penalties": reasons,
-        "penalty_points": PRICE_ACTION_PENALTY * len(reasons),
     }
 
 
@@ -760,3 +519,136 @@ def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
         candles.get(str(minutes), {}).get("short_momentum") == expected
         for minutes in (1, 3, 5, 15, 30, 60)
     )
+
+
+def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
+    """Award up to 100 points from prepared, pre-decision evidence."""
+    candidate = evidence["candidate"]
+    position = Position(candidate["position"])
+    direction = -1 if position == Position.short else 1
+    direction_btc, btc_points = _btc_entry_direction(evidence.get("btc_risk") or {})
+    breadth = evidence["entry_breadth"]
+    confirmation = evidence["entry_confirmation"]
+    votes = confirmation["votes"]
+    counts = evidence["price_crossings"]["counts"]
+    quality = evidence["trend_quality"]
+    action = evidence["price_action_quality"]
+    book = evidence["liquidity"]["book"]
+    depth = book["depth"]["50"]
+    flow = tape_sample_quality(evidence)
+    pattern = evidence["entry_structure"]
+    candles = evidence["candles"]
+
+    def award(maximum: int, supported: bool) -> int:
+        return maximum if supported else 0
+
+    mover_return = (candidate.get("mover") or {}).get("price_change_1h_percent")
+    aligned_mover = (
+        isinstance(mover_return, (int, float))
+        and isfinite(mover_return)
+        and mover_return * direction > 0
+    )
+    previous_flags = candidate.get("soft_gates", [])
+    leader_rank = candidate.get("leader_rank")
+    rsi_values = [
+        rsi
+        for minutes in ("3", "5", "15")
+        if isinstance(
+            rsi := (candles.get(minutes, {}).get("indicators") or {}).get("rsi"),
+            (int, float),
+        )
+        and isfinite(rsi)
+    ]
+    # Estimate risk from the observed quote and confirmed swing. The model
+    # chooses its actual invalidation later; it cannot change the prepared score.
+    quote = book.get("bid" if direction < 0 else "ask")
+    swing = (pattern or {}).get("second_swing_price")
+    atr = (candles.get("5", {}).get("indicators") or {}).get("14_ATR")
+    risk_pct = risk_atr = inf
+    if quote and swing and atr and min(quote, swing, atr) > 0:
+        distance = (quote - swing) * direction
+        if distance > 0:
+            buffered_distance = distance + 0.5 * atr
+            risk_pct = buffered_distance / quote * 100
+            risk_atr = buffered_distance / atr
+
+    report = evidence.get("weekly_report") or {}
+    report_asset = report.get("asset")
+    report_points = (
+        (2 if report_asset.get("category") == "stronger_candidate" else 1)
+        if report_asset and position == Position.long
+        else 0
+    )
+
+    awards = {
+        "15m crossings": (
+            award(12, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
+            12,
+        ),
+        "5m crossings": (award(5, counts.get("5") in range(PRICE_CROSSING_LIMIT)), 5),
+        "3m crossings": (award(5, counts.get("3") in range(PRICE_CROSSING_LIMIT)), 5),
+        "BTC alignment": (
+            award(btc_points, direction_btc == direction),
+            10,
+        ),
+        "Market breadth": (award(14, breadth.get("position") == position), 14),
+        "Book pressure": (award(4, votes["book_pressure"]), 4),
+        "Recent tape": (
+            award(4 if flow["tape_representative"] else 2, votes["recent_tape"]),
+            4,
+        ),
+        "Symbol CVD": (award(4, votes["symbol_cvd"]), 4),
+        "Completed candle trend": (award(6, confirmation["trend_aligned"]), 6),
+        "Confirmed swing": (award(4, pattern is not None), 4),
+        "One-hour trend quality": (
+            award(2, quality.get("directional_efficiency_1h", -inf) >= 0.35)
+            + award(2, quality.get("wick_share_1h", inf) <= MAX_WICK_SHARE_1H),
+            4,
+        ),
+        "Spread": (
+            award(3, 0 <= book.get("spread_bps", inf) <= ENTRY_SPREAD_REWARD_MAX_BPS),
+            3,
+        ),
+        "Displayed depth": (
+            award(
+                3,
+                min(depth.get("bid_usdt", 0), depth.get("ask_usdt", 0))
+                >= ENTRY_SIDE_DEPTH_REWARD_MIN_USDT,
+            ),
+            3,
+        ),
+        "Fresh one-hour mover": (
+            award(2, aligned_mover)
+            + award(
+                1,
+                aligned_mover
+                and "Already in the previous top five" not in previous_flags,
+            ),
+            3,
+        ),
+        "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
+        "Live price alignment": (
+            award(2, action.get("drift_vs_last_close_pct", -inf) >= 0)
+            + award(
+                2, action.get("retreat_from_one_hour_extreme_pct", inf) < SPIKE_FADE_PCT
+            ),
+            4,
+        ),
+        "Room before momentum stretches": (
+            award(
+                4,
+                sum((rsi < 70 if direction > 0 else rsi > 30) for rsi in rsi_values)
+                >= 2,
+            ),
+            4,
+        ),
+        "Estimated swing stop distance": (
+            award(3, risk_pct <= 5) + award(3, risk_atr <= 3),
+            6,
+        ),
+        "Weekly report": (report_points, 2),
+    }
+    return {
+        name: {"earned": earned, "possible": possible}
+        for name, (earned, possible) in awards.items()
+    }

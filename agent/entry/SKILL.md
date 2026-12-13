@@ -95,8 +95,8 @@ writes local entry state only. `decide` sends a compact notice when
 `autotrade_settings.telegram_signals` is not explicitly `false`, with a linked
 symbol, direction, score, entry, invalidation,
 USDT margin, leverage, stop/trailing parameters and an explicit Open dashboard
-link. Telegram uses brief analysis bullets, omitting passed hard gates and
-information already implied by the title or other fields; full reasoning remains in SQLite.
+link. An expandable Telegram section shows points earned and possible for
+each scoring factor, with brief supporting observations. Full reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking, even with
 insufficient or unavailable funds, to preserve ranking continuity. Before candidate
 market preparation and each background model call, compare available KuCoin
@@ -114,10 +114,11 @@ During auto-approval, check available funds again before creating an `agent` bot
 Parameters reuse Binbot autotrade size through published pybinbot models.
 Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
-listed symbol adds points to a long entry and removes them from a short entry
-(10 for a stronger candidate, 5 otherwise); a missing, unreadable or stale report
-(more than 7 days old) costs nothing and never holds an entry. The decision
-policy in `prompt.md` gives the details.
+listed symbol earns 2 points for a stronger long candidate or 1 for another
+long candidate. A missing, unreadable or stale report (more than 7 days old)
+earns no points. Scores start at zero. Clean crossings can earn 22 points,
+BTC and breadth 24, and flow 12. Other points come from trend, liquidity,
+ranking and entry quality. See the [decision policy](prompt.md).
 The worker maps eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
 61–80 → 3x, and 81–100 → 5x, overriding symbol leverage. Eligible notified
 entries are created and activated automatically without an expiry window.
@@ -140,8 +141,7 @@ Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
 
 Crossing rejections follow the decision policy in `prompt.md`. A candidate that
-fails the 15m crossing threshold is held with the six-hour counts in its reason
-and no Telegram message is sent for it. Missing, stale or gappy 15m history leaves
-the count unknown and costs 15 points (one soft gate); unknown 5m and 3m counts
-cost nothing. `prepare`
-remains read-only against production and returns the rejection reason.
+fails the 15m crossing threshold is held with the six-hour counts in its reason and no Telegram message is sent
+for it. Missing, stale or gappy history earns no crossing points for that
+interval. `prepare` remains read-only against production and returns the
+rejection reason.
