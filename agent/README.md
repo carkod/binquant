@@ -186,14 +186,14 @@ Entry awards crossing points on each interval with fewer than three crossings.
 At least three known 15m crossings still reject the candidate. Unknown counts
 earn zero. The entry decision policy is in [agent/entry/prompt.md](entry/prompt.md).
 
-## Scheduled model and input size
+## Assessment models and input size
 
-Both scheduled decision workflows explicitly use `gpt-6.1-sol` with low reasoning
-in `shared/decision_runner.py`; they do not inherit the model from the user's
-Codex config. Python continues to calculate gates and scores and validate all
-production writes. Model input removes duplicated position fields and repeated
-record keys, using `columns`/`rows` tables without dropping observations or
-candles. Full evidence remains in the local SQLite history and prepared files.
+Scheduled entry decisions use `gpt-6.1-sol` with low reasoning. Scheduled and
+single-run exit decisions use `gpt-6-luna` with medium reasoning. The shared
+runner selects the model for each workflow. Python calculates gates and scores
+and validates all production writes. Model input uses `columns`/`rows` tables
+to remove duplicated position fields and repeated record keys. Full evidence
+remains in the local SQLite history and prepared files.
 Changing model or reasoning effort may change decision quality; input
 compaction preserves the evidence and all existing deterministic checks remain.
 

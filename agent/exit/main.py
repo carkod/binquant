@@ -13,7 +13,7 @@ from telegram.error import TelegramError
 
 from agent.exit.commands import panic, take_profit
 from agent.exit.proposals import ExitDecision
-from agent.exit.worker import prepare_assessments, submit_decision
+from agent.exit.worker import evidence_path, prepare_assessments, submit_decision
 from agent.shared.config import (
     Config,
     DATABASE_PATH,
@@ -23,6 +23,7 @@ from agent.shared.config import (
 from agent.api.production import ProductionApi
 from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
+from agent.shared.decision_runner import decide_from_evidence
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 from agent.shared.telegram_notifications import send_html_message
 
@@ -36,7 +37,14 @@ async def run_prepare(config: Config, args: argparse.Namespace) -> None:
 
 
 async def run_decide(config: Config, args: argparse.Namespace) -> None:
-    decision = ExitDecision.model_validate_json(args.decision_file.read_text())
+    if args.decision_file is None:
+        path = evidence_path(args.bot_id)
+        if not path.is_file():
+            raise RuntimeError("No prepared evidence for this bot; run 'prepare' first")
+        decision = await decide_from_evidence("exit", path)
+        assert isinstance(decision, ExitDecision)
+    else:
+        decision = ExitDecision.model_validate_json(args.decision_file.read_text())
     api = ProductionApi(config)
     store = WorkflowStore()
     if api.telegram_delivery_enabled():
@@ -147,9 +155,13 @@ def main() -> None:
     scope = prepare.add_mutually_exclusive_group()
     scope.add_argument("--symbol", type=str.upper)
     scope.add_argument("--bot-id", type=UUID)
-    decide = commands.add_parser("decide", help="Apply a validated assessment decision")
+    decide = commands.add_parser(
+        "decide", help="Assess and apply prepared exit evidence"
+    )
     decide.add_argument("--bot-id", type=UUID, required=True)
-    decide.add_argument("--decision-file", type=Path, required=True)
+    decide.add_argument(
+        "--decision-file", type=Path, help="Use a supplied decision JSON"
+    )
     decide.add_argument(
         "--notify", action="store_true", help="Delivery follows account settings"
     )

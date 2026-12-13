@@ -47,6 +47,12 @@ Swing structure and room for pullbacks:
   wick extremes, not just candle bodies. Confirm pivots using completed candles
   with subsequent completed bars on their right; do not label an unfinished
   extreme as a confirmed swing.
+- Reassess which swing invalidates the trade as structure develops. Compare the
+  current stop's anchor, when known, with the most relevant confirmed 3m and 5m
+  wick highs for a short or lows for a long, in the context of the 15m trend.
+  A newer 3m or 5m swing can anchor an UPDATE when a break would invalidate the
+  trade and the buffered stop clears the observed pullback range. Use the 15m
+  anchor when the lower-timeframe levels still sit within ordinary pullbacks.
 - Add room beyond that swing for ordinary wicks, spread and volatility, using
   the supplied ATR on the relevant timeframe and observed pullback ranges.
   Choose the buffer for this asset and regime rather than a universal ATR
@@ -65,11 +71,18 @@ Swing structure and room for pullbacks:
   by a positive emergency stop_loss; do not take an absolute value to force it.
   Assess profit protection separately through the supported trailing settings.
   Check the implied stop price after rounding the percentage to two decimals.
-- Explain the selected swing's price, timestamp, timeframe, volatility buffer,
-  resulting stop price and entry-relative percentage in reason. Use only levels
-  visible in the supplied candles; structure labels alone do not supply a
-  numeric pivot. If the relevant swing or its confirmation is unavailable,
-  retain the current stop rather than inventing a level.
+- For a stop-loss change, state what changed in the invalidation thesis. Give
+  the selected wick's price, candle timestamp and timeframe, the buffer,
+  resulting stop price and entry-relative percentage. Give the 3m and 5m
+  candidate wick prices and explain why each supports the chosen anchor or why
+  a break there would be insufficient, citing the measured pullback or
+  volatility when relevant. If a candidate is unsuitable because its buffered
+  stop is on the wrong side of entry or market, show those prices. If either
+  timeframe lacks a suitable confirmed swing, say why. When keeping the stop
+  despite a plausible closer 3m or 5m swing, identify it and explain why it does
+  not replace the anchor in one short sentence.
+  Use only levels visible in the supplied candles. If the relevant swing or
+  its confirmation is unavailable, retain the current stop.
 
 Settling/fading review on every assessment:
 - Review completed 5m candles for settling or fading at every 15-minute
@@ -168,9 +181,12 @@ Use the independent evidence blocks rather than legacy LiveMarketContext:
 These sources are independently observed, not one atomic snapshot. Disclose
 material timing/coverage differences and avoid claiming persistence from samples.
 
-Lead reason with the settling/fading evidence, confirmation and ability to arm
-protection, or the supported recovery for TAKE_PROFIT. Keep it within 2000
-characters; do not spend the budget repeating macro history.
+For a stop-loss UPDATE, lead reason with the invalidation change and the 3m/5m
+comparison. Use at most two short sentences within the first 650 characters
+so the explanation is visible in the Telegram result. Then cover settling/fading
+and the ability to arm protection. For other decisions, lead with settling/fading
+and the ability to arm protection, or the supported recovery for TAKE_PROFIT.
+Keep reason within 2000 characters.
 
 The model only advises. A local worker reports the action, reason, changes and
 bot link in Telegram. The local worker applies eligible notified decisions
