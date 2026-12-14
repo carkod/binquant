@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime
 from itertools import pairwise
-from math import inf, isfinite
+from math import inf, isclose, isfinite
 from statistics import median
 from typing import Any
 
@@ -29,6 +29,8 @@ MAX_WICK_SHARE_1H = 0.55
 
 ENTRY_SPREAD_REWARD_MAX_BPS = 25
 ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
+ENTRY_QUOTE_TOLERANCE_BPS = 25
+ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 MIN_ENTRY_SCORE = 20
 PRICE_CROSSING_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
@@ -80,44 +82,6 @@ def price_crossing_quality(
         "blocked": bool(blockers),
         "blockers": blockers,
     }
-
-
-def _btc_entry_direction(btc_risk: dict) -> tuple[int | None, int]:
-    """Return the direction BTC implies for the symbol and the relationship tier."""
-    beta_raw = btc_risk.get("beta")
-    correlation_raw = btc_risk.get("correlation")
-    beta = float(beta_raw) if isinstance(beta_raw, (int, float)) else None
-    correlation = (
-        float(correlation_raw) if isinstance(correlation_raw, (int, float)) else None
-    )
-    beta_available = bool(
-        btc_risk.get("status") != "unavailable" and beta is not None and isfinite(beta)
-    )
-    high_beta = bool(
-        btc_risk.get("consider_btc")
-        and beta_available
-        and beta is not None
-        and isfinite(beta)
-        and correlation is not None
-        and isfinite(correlation)
-        and abs(beta) >= 0.5
-        and abs(correlation) >= 0.6
-    )
-    low_beta = bool(beta_available and beta is not None and abs(beta) < 0.5)
-
-    btc_trend = btc_risk.get("btc_market_trend_1h") or {}
-    btc_direction = (
-        1
-        if btc_trend.get("direction") == "up"
-        else -1
-        if btc_trend.get("direction") == "down"
-        else None
-    )
-    inverse = high_beta and beta is not None and beta < 0
-    expected = (
-        -btc_direction if inverse and btc_direction is not None else btc_direction
-    )
-    return expected, 10 if high_beta else 5 if low_beta else 0
 
 
 def weekly_report_evidence(symbol: str, report: dict | None, now: float) -> dict:
@@ -517,6 +481,32 @@ def price_action_quality(evidence: dict, position: str, now: float) -> dict:
     }
 
 
+def entry_quote_proximity(
+    quote: float | None, entry_price: float | None, tick_size: float | None
+) -> dict:
+    """Measure the planned entry's distance from the observed executable quote."""
+    if (
+        not isinstance(quote, (float, int))
+        or not isfinite(quote)
+        or quote <= 0
+        or entry_price is None
+        or not isfinite(entry_price)
+        or entry_price <= 0
+    ):
+        return {}
+    tolerance = quote * ENTRY_QUOTE_TOLERANCE_BPS / 10_000
+    if isinstance(tick_size, (float, int)) and isfinite(tick_size) and tick_size > 0:
+        tolerance = max(tolerance, tick_size)
+    gap = abs(entry_price - quote)
+    return {
+        "quote": quote,
+        "entry_price": entry_price,
+        "gap_bps": gap / quote * 10_000,
+        "tolerance_bps": tolerance / quote * 10_000,
+        "within_tolerance": gap <= tolerance or isclose(gap, tolerance),
+    }
+
+
 def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
     expected = "UP" if position == Position.long else "DOWN"
     return any(
@@ -641,17 +631,17 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
 
 
 def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
-    """Award up to 100 points from prepared, pre-decision evidence."""
+    """Award setup points, with one point reserved for the proposed entry price."""
     candidate = evidence["candidate"]
     position = Position(candidate["position"])
     direction = position_direction(position)
-    direction_btc, btc_points = _btc_entry_direction(evidence.get("btc_risk") or {})
     breadth = evidence["entry_breadth"]
     confirmation = evidence["entry_confirmation"]
     votes = confirmation["votes"]
     counts = evidence["price_crossings"]["counts"]
     quality = evidence["trend_quality"]
     action = evidence["price_action_quality"]
+    drift = action.get("drift_vs_last_close_pct")
     book = evidence["liquidity"]["book"]
     depth = book["depth"]["50"]
     flow = tape_sample_quality(evidence)
@@ -714,12 +704,17 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             award(12, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
             12,
         ),
-        "5m crossings": (award(5, counts.get("5") in range(PRICE_CROSSING_LIMIT)), 5),
-        "3m crossings": (award(5, counts.get("3") in range(PRICE_CROSSING_LIMIT)), 5),
-        "BTC alignment": (
-            award(btc_points, direction_btc == direction),
-            10,
+        "5m continuation and live price": (
+            award(
+                6,
+                counts.get("5") in range(PRICE_CROSSING_LIMIT)
+                and isinstance(drift, (int, float))
+                and isfinite(drift)
+                and drift >= 0,
+            ),
+            6,
         ),
+        "3m crossings": (award(5, counts.get("3") in range(PRICE_CROSSING_LIMIT)), 5),
         "Market breadth": (award(14, breadth.get("position") == position), 14),
         "Book pressure": (award(4, votes["book_pressure"]), 4),
         "Recent tape": (
@@ -756,13 +751,13 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             3,
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
-        "Live price alignment": (
-            award(2, action.get("drift_vs_last_close_pct", -inf) >= 0)
-            + award(
+        "Limited retreat from hourly extreme": (
+            award(
                 2, action.get("retreat_from_one_hour_extreme_pct", inf) < SPIKE_FADE_PCT
             ),
-            4,
+            2,
         ),
+        ENTRY_QUOTE_SCORE_FACTOR: (0, 1),
         "Room before momentum stretches": (
             award(
                 4,

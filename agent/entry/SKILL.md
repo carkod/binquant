@@ -110,11 +110,15 @@ Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
 listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
-earns no points. Scores start at zero. Clean crossings can earn 22 points,
-BTC and breadth 24, and flow 12. Other points come from trend, liquidity,
+earns no points. Scores start at zero. Clean 15m and 3m crossings can earn
+17 points, breadth 14, and flow 12. Clean 5m crossings and aligned live price
+can earn six points together when both observations are available. Other points
+come from trend, liquidity,
 ranking and entry quality. See the [decision policy](prompt.md).
-The worker maps eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
-61–80 → 3x, and 81–100 → 5x, overriding symbol leverage. Eligible notified
+After preparation, the proposed entry can earn one execution point if it is
+within 25 bps or one tick of the executable quote, whichever is larger. The
+worker maps final eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
+61–80 → 3x, and 81 or higher → 5x, overriding symbol leverage. Eligible notified
 entries are created and activated automatically without an expiry window.
 Telegram receives a result message marked `AUTO-APPROVED`; failed or uncertain
 creation is reported for inspection and never retried automatically. The funds

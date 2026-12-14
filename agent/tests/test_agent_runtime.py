@@ -251,7 +251,7 @@ async def test_production_context_includes_live_position_risk_and_all_available_
     mock_production(api, now, bot)
     snapshot = market_snapshot(now)
     evidence = await build_market_context(
-        api, bot.pair, bot.position, snapshot, snapshot, bot=bot
+        api, bot.pair, bot.position, snapshot, bot=bot
     )
     assert evidence["blockers"] == []
     assert evidence["symbol_cvd"]["windows"]["60"]["imbalance"] == pytest.approx(1 / 3)
@@ -266,7 +266,6 @@ async def test_production_context_includes_live_position_risk_and_all_available_
         "exchange_position",
         "symbol_cvd",
         "symbol_metadata",
-        "btc_risk",
         "derivatives",
         "liquidity",
         "breadth",
@@ -286,7 +285,7 @@ async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
         "ts": int(now * 1e9),
     }
 
-    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
 
     assert evidence["blockers"] == []
     assert evidence["liquidity"]["book"]["spread_bps"] > 100
@@ -793,7 +792,7 @@ async def test_context_sources_are_fetched_concurrently():
         slow_sync(getattr(api.client, name))
     snapshot = market_snapshot(now)
 
-    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
 
     assert state["peak"] >= 5
     assert evidence["blockers"] == []
@@ -810,7 +809,7 @@ async def test_one_failing_context_source_only_warns_for_that_source():
     api.client.get_signals.side_effect = ValueError("down")
     snapshot = market_snapshot(now)
 
-    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
 
     assert evidence["symbol_cvd"] is None
     assert evidence["leadership"] is None
@@ -829,7 +828,7 @@ async def test_cancellation_is_not_swallowed_by_context_reads():
     snapshot = market_snapshot(now)
 
     with pytest.raises(asyncio.CancelledError):
-        await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+        await build_market_context(api, "XBTUSDTM", "long", snapshot)
 
 
 @pytest.mark.asyncio
@@ -877,9 +876,7 @@ async def test_slow_market_wide_reads_are_shared_but_fast_sources_stay_fresh():
     shared = MarketWideCache()
 
     for _ in range(3):
-        await build_market_context(
-            api, "XBTUSDTM", "long", snapshot, snapshot, shared=shared
-        )
+        await build_market_context(api, "XBTUSDTM", "long", snapshot, shared=shared)
 
     # Sampled every 15 minutes: one read serves every candidate in the cycle.
     assert api.client.get_market_breadth.await_count == 1
@@ -900,7 +897,7 @@ async def test_without_a_shared_cache_every_call_reads_everything():
     snapshot = market_snapshot(now)
 
     for _ in range(2):
-        await build_market_context(api, "XBTUSDTM", "long", snapshot, snapshot)
+        await build_market_context(api, "XBTUSDTM", "long", snapshot)
 
     assert api.client.get_market_breadth.await_count == 2
     assert api.client.get_fastest_movers.await_count == 2

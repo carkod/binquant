@@ -149,24 +149,25 @@ live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
 Entry assessments inspect both Rising longs and Falling shorts. Eligible
-candidates start at zero and earn up to 100 points for observed evidence.
+candidates start at zero and earn up to 90 points for observed evidence.
+Shorts can earn up to 88 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
-| Clean six-hour price crossings (15m, 5m, 3m) | 22 |
-| BTC alignment and market breadth | 24 |
+| Clean six-hour price crossings (15m and 3m) | 17 |
+| Clean six-hour 5m crossings and aligned live price | 6 |
+| Market breadth | 14 |
 | Book pressure, recent tape and symbol CVD | 12 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
-| Live price alignment and RSI room on short intervals | 8 |
+| Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
+| Proposed entry near the executable quote | 1 |
 | Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
 | Fresh weekly research report support for longs | 2 |
 
-The entry still requires completed candle momentum and two agreeing flow
-observations. Strong BTC alignment earns 10 points and weak alignment earns 5.
-Unreliable BTC evidence earns zero while breadth is scored independently.
+Entry requires completed candle momentum and two agreeing flow observations.
 The score checks estimated risk before the model chooses a stop, awarding
 points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
 move can leave points unearned. Historical Rising/Falling membership is only
@@ -197,9 +198,13 @@ Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
 candle history remain visible as blockers or unknown evidence.
 
-Entry awards crossing points on each interval with fewer than three crossings.
-At least three known 15m crossings still reject the candidate. Unknown counts
-earn zero. The entry decision policy is in [agent/entry/prompt.md](entry/prompt.md).
+At least three known 15m crossings reject the candidate. The 5m award requires
+fewer than three crossings and live price holding the intended direction.
+Unknown counts or unavailable drift earn zero for that combined rule. After the
+model proposes a price, the worker awards one point when the snapped entry
+is within the larger of 25 bps or one tick of a fresh KuCoin ask for a long or
+bid for a short. An unavailable quote earns zero. The entry decision policy is in
+[agent/entry/prompt.md](entry/prompt.md).
 
 ## Assessment models and input size
 

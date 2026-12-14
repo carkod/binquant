@@ -27,7 +27,6 @@ from pydantic import BaseModel
 
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
-    btc_relationship,
     derivatives_context,
     leadership_context,
 )
@@ -333,7 +332,6 @@ async def build_market_context(
     symbol: str,
     position: str,
     market: FuturesMarketSnapshot,
-    benchmark: FuturesMarketSnapshot | None,
     *,
     bot: BotModel | None = None,
     shared: MarketWideCache | None = None,
@@ -387,18 +385,6 @@ async def build_market_context(
             )
         elif minutes == 15:
             evidence["baseline_parameters"] = recommend(context["range_median_6h_pct"])
-    relationship = btc_relationship(market, benchmark, now)
-    evidence["btc_risk"] = relationship
-    if relationship["status"] == "unavailable":
-        warnings.append(f"BTC risk unavailable: {relationship.get('reason')}")
-    if benchmark is not None and relationship["consider_btc"]:
-        try:
-            evidence["btc"] = candle_context(
-                benchmark.sources["candles_15"].data, 15, now, position
-            )
-        except KeyError, TypeError, ValueError:
-            warnings.append("BTC context unavailable")
-
     # Each read runs as its own task, so preparation takes as long as the
     # slowest source. attempt() returns an ordinary failure as a value, which
     # only adds a warning for that source. Cancellation is not an Exception, so
