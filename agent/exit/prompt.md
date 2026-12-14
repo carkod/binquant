@@ -100,9 +100,8 @@ Settling/fading review on every assessment:
   keeping supported settings. There are no fixed profit review checkpoints.
 - Judge this asset's direction and ordinary noise using supplied ATR, observed
   pullbacks/wicks, spread, fees and tick precision. Profit determines whether
-  protection can safely arm; it does not determine when to review. BTC and
-  breadth can support confirmed price evidence, never replace it. Respect
-  btc_risk.consider_btc and inverse beta; disclose breadth coverage/timing.
+  protection can safely arm; it does not determine when to review. Breadth can
+  support confirmed price evidence. Disclose breadth coverage and timing.
 - For an established profitable fading position, prioritize reducing
   trailing_profit enough to activate at the current price, together with a
   trailing_deviation that protects gains while allowing measured candle noise.
@@ -168,12 +167,6 @@ order-book or trade-tape snapshot proves persistent behavior or that indicator
 selection is backtested. A positive CVD imbalance favors longs, not shorts.
 
 Use the independent evidence blocks rather than legacy LiveMarketContext:
-- `btc_risk` reuses pybinbot's return beta on aligned completed hourly closes
-  (at least six days; up to seven). Consider BTC candle context and relative
-  strength only when `consider_btc=true` (absolute beta >= 0.5 and absolute
-  correlation >= 0.6). An inverse beta reverses BTC's directional implication.
-  Weak or unavailable beta is not evidence of a BTC-driven move; do not use BTC
-  to justify an exit change then. Missing beta is unknown, not zero risk.
 - `leadership` contains actual fastest one-hour ranks plus appearances in the
   stored 24-hour top-mover lists. Distinguish one-hour moves from 24-hour ranks,
   stale snapshots from fresh ones, and missing ranks from zero performance.

@@ -1,4 +1,5 @@
 from datetime import date
+from time import time
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -36,6 +37,26 @@ def test_bot_listing_errors_keep_private_request_details_out_of_workflow_errors(
     with pytest.raises(ProductionApiError, match="bot list read failed") as caught:
         api.active_futures_bots()
     assert "private credentials" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "position,age,expected",
+    [("long", 0, 101), ("short", 0, 99), ("long", 30, None)],
+)
+def test_entry_executable_quote_uses_fresh_kucoin_book(config, position, age, expected):
+    api = ProductionApi(config)
+    read_book = Mock(
+        return_value=Mock(
+            symbol="SOLUSDTM",
+            ts=int((time() - age) * 1e9),
+            asks=[[101, 1]],
+            bids=[[99, 1]],
+        )
+    )
+    api.kucoin_futures.futures_market_api = Mock(get_part_order_book=read_book)
+
+    assert api.entry_executable_quote("SOLUSDTM", position) == expected
+    assert read_book.call_args.args[0].symbol == "SOLUSDTM"
 
 
 def weekly_report_api(config, response=None, error=None):

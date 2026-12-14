@@ -1,16 +1,12 @@
-import json
 from copy import deepcopy
 from datetime import UTC, datetime
-from math import exp, sin
 from time import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pybinbot import FuturesMarketSnapshot, MarketObservation
 
 from agent.exit.worker import prepare_assessments
 from agent.shared.context_features import (
-    btc_relationship,
     derivatives_context,
     leadership_context,
 )
@@ -27,103 +23,6 @@ from agent.tests.test_agent import (
     store as store,
 )
 from agent.tests.test_agent_runtime import market_snapshot
-
-
-def hourly_pair(beta=2.0):
-    now = time()
-    end = int(now * 1000) // 3_600_000 * 3_600_000
-    prices = [100 * exp(0.01 * sin(i / 3) + i * 0.0001) for i in range(169)]
-    snapshots = []
-    for symbol, values in (
-        ("ALTUSDTM", [price**beta for price in prices]),
-        ("XBTUSDTM", prices),
-    ):
-        snapshots.append(
-            FuturesMarketSnapshot(
-                symbol=symbol,
-                captured_at=now,
-                sources={
-                    "candles_60": MarketObservation(
-                        observed_at=now,
-                        data=[
-                            [end - (169 - i) * 3_600_000, value, value, value, value, 1]
-                            for i, value in enumerate(values)
-                        ],
-                    )
-                },
-            )
-        )
-    return now, *snapshots
-
-
-@pytest.mark.parametrize("beta", [2, -1])
-def test_strong_btc_relationship_uses_published_beta_and_preserves_direction(beta):
-    now, asset, btc = hourly_pair(beta)
-    result = btc_relationship(asset, btc, now)
-    assert result["beta"] == pytest.approx(beta, abs=0.01)
-    assert result["consider_btc"] is True
-    assert result["relationship"] == ("inverse" if beta < 0 else "same_direction")
-    assert result["return_observations"] == 168
-    assert result["relative_strength"]["24"]["asset_return_pct"] is not None
-    assert json.loads(json.dumps(result, allow_nan=False))["consider_btc"] is True
-
-
-def test_weak_beta_excludes_btc_from_exit_drivers():
-    now, asset, btc = hourly_pair(0.1)
-    result = btc_relationship(asset, btc, now)
-    assert result["status"] == "weak"
-    assert result["consider_btc"] is False
-    assert result["relative_strength"] is None
-    assert result["btc_market_trend_1h"]["direction"] in {"up", "down", "flat"}
-
-
-def test_reused_hourly_history_is_valid_until_its_next_candle_boundary():
-    now, asset, btc = hourly_pair()
-    for snapshot in (asset, btc):
-        snapshot.sources["candles_60"].observed_at = now - 1800
-    assert btc_relationship(asset, btc, now)["status"] == "strong"
-
-
-def test_btc_evidence_reports_close_times_for_the_aligned_completed_hourly_candles():
-    now, asset, btc = hourly_pair()
-    btc.sources["candles_60"].data = btc.sources["candles_60"].data[-160:]
-    current_hour = int(now) // 3600 * 3600
-    for snapshot in (asset, btc):
-        snapshot.sources["candles_60"].data.append(
-            [current_hour * 1000, 999, 999, 999, 999, 1]
-        )
-
-    result = btc_relationship(asset, btc, now)
-
-    assert result["status"] == "strong"
-    assert result["return_observations"] == 159
-    assert result["first_close_at"] == current_hour - 159 * 3600
-    assert result["last_close_at"] == current_hour
-
-
-@pytest.mark.parametrize(
-    "problem", ["gap", "stale", "flat", "short", "missing", "bad_price"]
-)
-def test_unknown_btc_risk_does_not_become_zero_beta(problem):
-    now, asset, btc = hourly_pair()
-    source = btc.sources["candles_60"]
-    if problem == "gap":
-        del source.data[50]
-    elif problem == "stale":
-        source.data = [[row[0] - 7_200_000, *row[1:]] for row in source.data]
-    elif problem == "flat":
-        for row in source.data:
-            row[4] = 100
-    elif problem == "short":
-        source.data = source.data[-144:]
-    elif problem == "bad_price":
-        source.data[-1][4] = float("nan")
-    else:
-        btc = None
-    result = btc_relationship(asset, btc, now)
-    assert result["status"] == "unavailable"
-    assert result["beta"] is None
-    assert result["consider_btc"] is False
 
 
 def signal(now, **features):
@@ -231,7 +130,7 @@ def test_leadership_keeps_actual_ranks_and_original_snapshot_times():
 
 
 @pytest.mark.asyncio
-async def test_multiple_bots_share_one_fresh_asset_and_btc_snapshot(
+async def test_multiple_bots_share_one_fresh_asset_snapshot(
     bot, store, monkeypatch, tmp_path
 ):
     from uuid import uuid4
@@ -252,4 +151,4 @@ async def test_multiple_bots_share_one_fresh_asset_and_btc_snapshot(
     )
     results = await prepare_assessments(api, store)
     assert [r["status"] for r in results] == ["ready", "ready"]
-    assert api.market_snapshot.call_count == 2
+    api.market_snapshot.assert_called_once_with(bot.pair)

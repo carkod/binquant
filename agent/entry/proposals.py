@@ -104,6 +104,11 @@ def gate_description(evidence: dict) -> list[str]:
         )
     elif spread is not None:
         lines.append(f"Liquidity: {spread:.1f} bps spread (score only)")
+    proximity = _mapping(evidence.get("entry_quote_proximity"))
+    gap = _number(proximity.get("gap_bps"))
+    tolerance = _number(proximity.get("tolerance_bps"))
+    if gap is not None and tolerance is not None:
+        lines.append(f"Entry quote gap: {gap:.1f} bps (allowance {tolerance:.1f} bps)")
     if "entry_structure" in evidence:
         lines.append(
             f"Swing structure: {'confirmed' if evidence['entry_structure'] else 'unconfirmed'} (optional)"
@@ -184,6 +189,9 @@ def entry_message_text(
         else f"{config.terminal_url}/bots/futures/new/{proposal.symbol}"
     )
     dashboard_label = "Open bot dashboard" if bot_id is not None else "Open dashboard"
+    possible_points = sum(
+        points["possible"] for points in proposal.score_breakdown.values()
+    )
     lines = [
         *([f"<b>{escape(status_line)}</b>"] if status_line else []),
         f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a> · {Position(p.position).value.upper()}</b>',
@@ -202,7 +210,7 @@ def entry_message_text(
             and p.fiat_order_size > proposal.available_funds
             else []
         ),
-        f"<b>Score</b>: {proposal.score}/100",
+        f"<b>Score</b>: {proposal.score}/{possible_points or 100}",
         f"<b>Entry</b>: {proposal.entry_price:g}",
         f"<b>Invalidation</b>: {proposal.invalidation_price:g}",
         f"<b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",

@@ -247,19 +247,11 @@ async def prepare_assessments(
                         "observed_at": candle_data["observed_at"],
                         "bars": len(candle_data["data"]),
                     }
-            benchmark = markets.get("XBTUSDTM")
-            if benchmark is None or time() - benchmark.captured_at > 30:
-                try:
-                    benchmark = await asyncio.to_thread(api.market_snapshot, "XBTUSDTM")
-                    markets["XBTUSDTM"] = benchmark
-                except Exception:
-                    benchmark = None
             evidence = await build_market_context(
                 api,
                 bot.pair,
                 bot.position,
                 market,
-                benchmark,
                 bot=bot,
                 shared=shared,
             )

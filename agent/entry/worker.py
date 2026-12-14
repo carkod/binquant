@@ -23,6 +23,7 @@ from agent.entry.proposals import (
     send_entry_notice,
 )
 from agent.entry.rules import (
+    ENTRY_QUOTE_SCORE_FACTOR,
     MIN_ENTRY_SCORE,
     PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
@@ -30,6 +31,7 @@ from agent.entry.rules import (
     entry_eligibility_deadline,
     entry_leverage_for_score,
     entry_pullback,
+    entry_quote_proximity,
     entry_structure,
     entry_score_breakdown,
     price_action_quality,
@@ -355,7 +357,6 @@ async def prepare_entries(
             }
         ]
     active = {bot.pair for bot in await asyncio.to_thread(api.active_futures_bots)}
-    benchmark = None
     results = []
     for candidate in candidates:
         pair = candidate["symbol"]
@@ -424,22 +425,12 @@ async def prepare_entries(
                             "observed_at": candle_data["observed_at"],
                             "bars": len(candle_data["data"]),
                         }
-                if pair == "XBTUSDTM":
-                    benchmark = market
-                elif benchmark is None or time() - benchmark.captured_at > 30:
-                    try:
-                        benchmark = await asyncio.to_thread(
-                            api.market_snapshot, "XBTUSDTM"
-                        )
-                    except ProductionApiError:
-                        benchmark = None
                 evidence.update(
                     await build_market_context(
                         api,
                         pair,
                         candidate["position"],
                         market,
-                        benchmark,
                         shared=shared,
                     )
                 )
@@ -626,6 +617,30 @@ async def build_entry_proposal(
         outer_stop = swing - direction * pullback.get("buffer", 0)
         if 0 < outer_stop and (risk_stop - outer_stop) * direction > 0:
             risk_stop = outer_stop
+    breakdown = evidence.get("score_breakdown", {}).copy()
+    score = decision.score
+    if ENTRY_QUOTE_SCORE_FACTOR in breakdown:
+        try:
+            async with asyncio.timeout(2):
+                quote = await asyncio.to_thread(
+                    api.entry_executable_quote, symbol, position
+                )
+        except ProductionApiError, TimeoutError:
+            quote = None
+        proximity = entry_quote_proximity(
+            quote,
+            parameters.entry_price,
+            (evidence.get("contract") or {}).get("tickSize"),
+        )
+        points = int(proximity.get("within_tolerance", False))
+        breakdown[ENTRY_QUOTE_SCORE_FACTOR] = {"earned": points, "possible": 1}
+        score += points
+        leverage = entry_leverage_for_score(score)
+        if leverage != parameters.futures_leverage:
+            parameters = parameters.model_copy(update={"futures_leverage": leverage})
+        evidence["entry_quote_proximity"] = proximity
+        evidence["proposal_score"] = score
+    # Size only after the quote bonus has selected the final leverage tier.
     parameters, estimated_risk = await asyncio.to_thread(
         size_entry,
         api,
@@ -639,7 +654,7 @@ async def build_entry_proposal(
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,
-        score=decision.score,
+        score=score,
         available_funds=available_funds,
         entry_price=parameters.entry_price,
         invalidation_price=actual_stop,
@@ -651,7 +666,7 @@ async def build_entry_proposal(
         stretch_limit=pullback.get("stretch_limit"),
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
-        score_breakdown=evidence.get("score_breakdown", {}),
+        score_breakdown=breakdown,
     )
 
 

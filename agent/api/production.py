@@ -264,6 +264,7 @@ class ProductionApi:
         return float(margin)
 
     def entry_executable_quote(self, symbol: str, position: str) -> float | None:
+        """Read the fresh executable side of KuCoin's public futures book."""
         request = GetPartOrderBookReqBuilder().set_size("20").set_symbol(symbol).build()
         with production_errors("entry quote read"):
             book = self.kucoin_futures.futures_market_api.get_part_order_book(request)

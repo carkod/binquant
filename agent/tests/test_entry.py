@@ -22,7 +22,9 @@ from telegram.error import TimedOut
 from agent.entry import worker
 from agent.entry.decisions import EntryDecision
 from agent.entry.proposals import EntryProposal, gate_description
+from agent.entry.sizing import size_entry
 from agent.entry.rules import (
+    ENTRY_QUOTE_SCORE_FACTOR,
     SPIKE_FADE_PCT,
     entry_breadth,
     entry_confirmation,
@@ -1335,6 +1337,76 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "position,bid,ask,tick,expected",
+    [
+        ("long", 99, 100.20, 0.01, 1),
+        ("long", 99, 100.50, 0.01, 0),
+        ("long", 99, None, 0.01, 0),
+        ("short", 99, 100, 0.01, 0),
+        ("short", 99.50, 100, 0.50, 1),
+    ],
+)
+async def test_proposed_entry_quote_bonus_is_optional_and_uses_executable_side(
+    prepared, position, bid, ask, tick, expected
+):
+    api, _, evidence = prepared
+    api.entry_executable_quote.return_value = bid if position == "short" else ask
+    evidence["contract"] = {"tickSize": tick}
+    evidence["score_breakdown"] = {
+        ENTRY_QUOTE_SCORE_FACTOR: {"earned": 0, "possible": 1},
+    }
+    invalidation = 95 if position == "long" else 105
+    proposal = await worker.build_entry_proposal(
+        api, SYMBOL, position, decision(invalidation=invalidation), evidence
+    )
+
+    assert proposal.score == evidence["proposal_score"] == 80 + expected
+    assert proposal.score_breakdown[ENTRY_QUOTE_SCORE_FACTOR]["earned"] == expected
+    assert proposal.parameters.futures_leverage == (5 if expected else 3)
+    api.entry_executable_quote.assert_called_once_with(SYMBOL, position)
+    assert any(
+        line.startswith("Entry quote gap:") for line in proposal.gate_analysis
+    ) == ((bid if position == "short" else ask) is not None)
+    assert evidence["score"] == 80
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position,invalidation", [("long", 95), ("short", 105)])
+async def test_quote_bonus_leverage_is_applied_before_stop_risk_sizing(
+    prepared, monkeypatch, position, invalidation
+):
+    api, _, evidence = prepared
+    monkeypatch.setattr(worker, "size_entry", size_entry)
+    api.entry_executable_quote.return_value = 100
+    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        symbol=SYMBOL, multiplier=0.01, lot_size=1
+    )
+    evidence["contract"] = {"tickSize": 0.01}
+    evidence["score_breakdown"] = {
+        ENTRY_QUOTE_SCORE_FACTOR: {"earned": 0, "possible": 1},
+    }
+
+    proposal = await worker.build_entry_proposal(
+        api, SYMBOL, position, decision(invalidation=invalidation), evidence
+    )
+
+    assert proposal.score == 81
+    assert proposal.parameters.futures_leverage == 5
+    assert proposal.parameters.fiat_order_size == 6
+    assert proposal.invalidation_price == invalidation
+    assert proposal.risk_budget == worker.ENTRY_RISK_USDT
+    assert proposal.estimated_risk == pytest.approx(worker.ENTRY_RISK_USDT)
+    actual_risk = (
+        proposal.parameters.fiat_order_size
+        * proposal.parameters.futures_leverage
+        * proposal.parameters.stop_loss
+        / 100
+    )
+    assert actual_risk <= worker.ENTRY_RISK_USDT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "score,leverage", [(20, 1), (30, 1), (40, 1), (60, 2), (61, 3), (81, 5)]
 )
 async def test_telegram_proposal_uses_score_selected_leverage(
@@ -1412,9 +1484,7 @@ async def test_shared_context_supports_a_flat_entry_without_inventing_position_r
     from unittest.mock import patch
 
     with patch("agent.shared.context.time", return_value=STAMP):
-        evidence = await build_market_context(
-            api, "XBTUSDTM", "long", snapshot, snapshot
-        )
+        evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
     assert evidence["blockers"] == []
     assert evidence["liquidity"]["book"]["position_vs_exit_depth_25bps"] is None
 
@@ -1714,13 +1784,14 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         return
     assert result[0]["status"] == "ready"
     assert result[0]["position"] == position
+    api.market_snapshot.assert_called_once_with(SYMBOL)
     evidence = json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
     assert evidence["candidate"]["strategy"] == (
         "moonshot" if position == Position.long else "skyfall"
     )
     assert evidence["blockers"] == []
     breakdown = evidence["score_breakdown"]
-    assert sum(item["possible"] for item in breakdown.values()) == 100
+    assert sum(item["possible"] for item in breakdown.values()) == 90
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
     assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
     assert breakdown["Weekly report"]["earned"] == (
@@ -1974,12 +2045,6 @@ def reward_evidence(flow_evidence):
             "leader_rank": 7,
             "mover": {"price_change_1h_percent": 2},
         },
-        "btc_risk": {
-            "beta": 0.9,
-            "correlation": 0.8,
-            "consider_btc": True,
-            "btc_market_trend_1h": {"direction": "up"},
-        },
         "entry_breadth": {"position": "long"},
         "entry_confirmation": {
             "trend_aligned": True,
@@ -2013,49 +2078,17 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_all_supported_entry_factors_earn_100_and_crossings_and_market_outweigh_flow(
+def test_supported_setup_factors_earn_89_before_the_entry_quote_bonus(
     reward_evidence,
 ):
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 100
+    assert sum(row["earned"] for row in score.values()) == 89
+    assert sum(row["possible"] for row in score.values()) == 90
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
     )
-    crossings = sum(
-        score[f"{interval}m crossings"]["earned"] for interval in (15, 5, 3)
-    )
-    market = sum(score[key]["earned"] for key in ("BTC alignment", "Market breadth"))
-    assert crossings > flow and market > flow
-
-
-@pytest.mark.parametrize(
-    "beta,correlation,reliable,direction,expected",
-    [
-        (0.9, 0.8, True, "up", 10),
-        (-0.9, -0.8, True, "down", 10),
-        (-0.9, -0.8, True, "up", 0),
-        (0.3, 0.2, False, "up", 5),
-        (0.9, 0.2, False, "up", 0),
-        (None, None, False, "up", 0),
-    ],
-)
-def test_btc_rewards_scale_with_relationship_independently_of_breadth(
-    reward_evidence,
-    beta,
-    correlation,
-    reliable,
-    direction,
-    expected,
-):
-    reward_evidence["btc_risk"].update(
-        beta=beta,
-        correlation=correlation,
-        consider_btc=reliable,
-        btc_market_trend_1h={"direction": direction},
-    )
-    score = entry_score_breakdown(reward_evidence)
-    assert score["BTC alignment"]["earned"] == expected
-    assert score["Market breadth"]["earned"] == 14
+    crossings = score["15m crossings"]["earned"] + score["3m crossings"]["earned"]
+    assert crossings > flow and score["Market breadth"]["earned"] > flow
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):
@@ -2071,7 +2104,7 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
     assert score["Recent tape"]["earned"] == 2
     for factor in (
         "15m crossings",
-        "5m crossings",
+        "5m continuation and live price",
         "3m crossings",
         "Market breadth",
         "Book pressure",
@@ -2081,3 +2114,16 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
         "Weekly report",
     ):
         assert score[factor]["earned"] == 0
+
+
+@pytest.mark.parametrize(
+    "crossings,drift,points",
+    [(2, 0.0, 6), (2, -0.1, 0), (3, 0.1, 0), (None, 0.1, 0), (2, None, 0)],
+)
+def test_5m_continuation_requires_both_crossings_and_live_drift(
+    reward_evidence, crossings, drift, points
+):
+    reward_evidence["price_crossings"]["counts"]["5"] = crossings
+    reward_evidence["price_action_quality"]["drift_vs_last_close_pct"] = drift
+    score = entry_score_breakdown(reward_evidence)
+    assert score["5m continuation and live price"]["earned"] == points

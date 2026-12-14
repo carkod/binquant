@@ -184,8 +184,11 @@ async def test_short_interval_crossings_lower_the_score_and_are_saved(
     evidence = saved_evidence()
     crossings = evidence["price_crossings"]
     assert crossings["counts"]["5"] == 6
-    assert evidence["score"] == baseline - 5
-    assert evidence["score_breakdown"]["5m crossings"] == {"earned": 0, "possible": 5}
+    assert evidence["score"] == baseline - 6
+    assert evidence["score_breakdown"]["5m continuation and live price"] == {
+        "earned": 0,
+        "possible": 6,
+    }
 
 
 @pytest.mark.asyncio
@@ -198,9 +201,9 @@ async def test_both_short_crossing_windows_can_earn_zero_without_a_hard_block(
 
     assert result[0]["status"] == "ready"
     breakdown = saved_evidence()["score_breakdown"]
-    assert [
-        breakdown[f"{interval}m crossings"]["earned"] for interval in (15, 5, 3)
-    ] == [12, 0, 0]
+    assert breakdown["15m crossings"]["earned"] == 12
+    assert breakdown["5m continuation and live price"]["earned"] == 0
+    assert breakdown["3m crossings"]["earned"] == 0
     api.open_entry.assert_not_called()
 
 
