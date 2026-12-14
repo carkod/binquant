@@ -177,12 +177,15 @@ while the executable quote stays near the trigger. An intact 5m swing inside
 confirmed 15m structure can support continuation near the latest 5m close.
 The buffered 5m wick sets the initial stop when it agrees with the 15m
 structure. A wider confirmed
-15m anchor can set the sizing risk. The local worker caps estimated stop loss
-at 1.50 USDT per trade (`ENTRY_RISK_USDT` in `agent/api/constants.py`)
-and checks the current quote again before activation. The
-estimate includes fees and a fill allowance. Binbot still sizes the actual
-order from the submitted margin and leverage. Later stop widening must fit
-the recorded entry budget and the current budget using the live position.
+15m anchor can set the sizing risk. The local worker sizes margin so the price
+move to that stop is 1.50 USDT per trade (`ENTRY_RISK_USDT` in
+`agent/api/constants.py`) and checks the current quote again before activation.
+Binbot treats `stop_loss` as the budgeted stop: its budget is
+`fiat_order_size * futures_leverage * stop_loss / 100`, and when Binbot's limit
+is worse than `entry_price` it buys fewer contracts so the loss at the planned
+stop stays within it. Fees and stop-limit slippage are not included. Later stop
+widening must fit the recorded entry budget and the current budget using the
+live position.
 
 Exit assessments compare completed 3m, 5m and 15m snapshots for pullbacks,
 momentum and volatility before choosing whether to change parameters, with 1h

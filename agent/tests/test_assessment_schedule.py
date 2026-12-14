@@ -613,9 +613,10 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
             trailing_deviation=protection["trailing_deviation"],
         )
     )
-    api.size_entry.side_effect = lambda parameters, available, stop, **trigger: (
-        parameters,
-        1.0,
+    monkeypatch.setattr(
+        entry_worker,
+        "size_entry",
+        lambda api, parameters, *args, **kwargs: (parameters, 1.0),
     )
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)

@@ -67,9 +67,12 @@ Swing structure and room for pullbacks:
   peak just to justify extra risk, or assume a broken level still protects the
   trade. Flow and liquidity can support the interpretation but do not replace
   price structure or prove that a bounce will end.
-- Choose the candidate price first, then convert from the bot's opening price,
-  not the current market price: short stop_loss = 100 * (stop / opening - 1);
-  long stop_loss = 100 * (1 - stop / opening). The candidate must be beyond the
+- Choose the candidate price first, then convert from
+  position_metrics.stop_loss_base_price, not the current market price. It is
+  the planned entry_price for planned entries and otherwise the opening price;
+  stop_loss is the budgeted stop measured from it, and deal.stop_loss_price is
+  the actual stop. Short stop_loss = 100 * (stop / base - 1); long
+  stop_loss = 100 * (1 - stop / base). The candidate must be beyond the
   current market on the protective side and represent a positive stop_loss.
   A swing stop already on the profitable side of entry cannot be represented
   by a positive emergency stop_loss; do not take an absolute value to force it.

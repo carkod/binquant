@@ -54,12 +54,13 @@ def entry_proposal_clock(monkeypatch):
     monkeypatch.setattr("agent.entry.proposals.time", lambda: worker.time())
 
 
-def mock_entry_parameters(api):
+def mock_entry_parameters(api, monkeypatch):
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
-    api.size_entry.side_effect = lambda parameters, available, stop, **trigger: (
-        parameters,
-        1.0,
+    monkeypatch.setattr(
+        worker,
+        "size_entry",
+        Mock(side_effect=lambda api, parameters, *args, **kwargs: (parameters, 1.0)),
     )
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
@@ -908,7 +909,7 @@ def prepared(tmp_path, monkeypatch):
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
     api = Mock()
     api.active_futures_bots.return_value = []
-    mock_entry_parameters(api)
+    mock_entry_parameters(api, monkeypatch)
     api.open_entry.return_value = SimpleNamespace(id=uuid4())
     store = WorkflowStore(tmp_path / "state.sqlite3")
     return api, store, evidence
@@ -965,11 +966,63 @@ def test_stretched_entry_waits_for_closed_pullback_and_unchased_resume(short):
     assert worker.entry_pullback(evidence, position, STAMP)["hold"]
 
 
+@pytest.mark.parametrize(
+    ("position", "side", "quote", "limit"),
+    [(Position.long, "ask", 100.5, 101), (Position.short, "bid", 99.5, 99)],
+)
+def test_unconfirmed_entry_keeps_the_stretch_boundary_it_passed(
+    position, side, quote, limit
+):
+    """A 100 close with a typical 2.0 range stretches beyond half a range."""
+    rows = [
+        [int((STAMP - (4 - i) * 300) * 1000), 100, 101, 99, 100, 100] for i in range(4)
+    ]
+    evidence: dict = {
+        "candles": {"5": {"recent_candles": rows}},
+        "liquidity": {"book": {side: quote}},
+    }
+    plan = worker.entry_pullback(evidence, position, STAMP)
+    assert not plan["hold"]
+    assert "trigger" not in plan
+    assert plan["stretch_limit"] == limit
+
+
+@pytest.mark.parametrize(
+    ("position", "side", "limit"),
+    [(Position.long, "ask", 100 / 0.99), (Position.short, "bid", 100 / 1.01)],
+)
+def test_stretch_limit_follows_an_atr_range_that_scales_with_the_quote(
+    position, side, limit
+):
+    """A 100 close with 2% ATR and a 0.50 median range stays unstretched to the limit."""
+    rows = [
+        [int((STAMP - (4 - i) * 300) * 1000), 100, 100.25, 99.75, 100, 100]
+        for i in range(4)
+    ]
+    evidence: dict = {
+        "candles": {"5": {"recent_candles": rows, "atr_pct": {"14": 2}}},
+        "liquidity": {"book": {side: 100}},
+    }
+    plan = worker.entry_pullback(evidence, position, STAMP)
+    assert plan["stretch_limit"] == pytest.approx(limit)
+
+    direction = 1 if position == Position.long else -1
+    for offset, stretched in ((-1e-6, False), (1e-6, True)):
+        evidence["liquidity"]["book"][side] = limit + direction * offset
+        plan = worker.entry_pullback(evidence, position, STAMP)
+        assert plan["stretched"] is stretched
+
+
 @pytest.mark.asyncio
 async def test_entry_proposal_reserves_room_to_widen_to_the_confirmed_15m_stop(
     prepared,
+    monkeypatch,
 ):
     api, _, evidence = prepared
+    size_entry = Mock(
+        side_effect=lambda api, parameters, *args, **kwargs: (parameters, 1.0)
+    )
+    monkeypatch.setattr(worker, "size_entry", size_entry)
     evidence["entry_structure"] = {"second_swing_price": 94}
     evidence["entry_pullback"] = {
         "initial_stop": 98,
@@ -987,12 +1040,14 @@ async def test_entry_proposal_reserves_room_to_widen_to_the_confirmed_15m_stop(
     assert proposal.invalidation_price == 98
     assert proposal.risk_stop == 93
     assert proposal.risk_budget == worker.ENTRY_RISK_USDT
-    api.size_entry.assert_called_once_with(
+    size_entry.assert_called_once_with(
+        api,
         proposal.parameters,
         100,
         93,
         trigger=99.5,
         max_chase=1,
+        stretch_limit=None,
     )
 
 
@@ -1684,7 +1739,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         "opposed" if counter_breadth else "aligned"
     )
     assert evidence["eligible_until"] == STAMP + 90
-    mock_entry_parameters(api)
+    mock_entry_parameters(api, monkeypatch)
     api.open_entry.return_value = SimpleNamespace(id=uuid4())
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)

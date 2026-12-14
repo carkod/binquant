@@ -7,7 +7,7 @@ from math import isfinite
 from time import time
 from uuid import UUID, uuid4
 
-from pybinbot import BotModel, Position
+from pybinbot import BotModel
 
 from agent.entry.worker import reconcile_uncertain_entries
 from agent.exit.worker import has_fixed_take_profit, reconcile_uncertain_exits
@@ -20,6 +20,7 @@ from agent.api.utils import (
     validate_manual_bot,
 )
 from agent.shared.store import ExitOperationKind, WorkflowStore
+from agent.shared.utils import position_direction
 
 STALE_POSITION_HOURS = 36
 STALE_POSITION_SECONDS = STALE_POSITION_HOURS * 60 * 60
@@ -215,7 +216,7 @@ async def take_profit(
     elif percent is not None:
         if not isfinite(percent) or not 0 < percent <= 100:
             raise ValueError("Profit percentage must be above 0 and at most 100")
-        direction = -1 if bot.position == Position.short else 1
+        direction = position_direction(bot.position)
         # Decimal, not float: 100 * (1 + 10 / 100) is 110.00000000000001, which
         # would make a quote exactly on the requested 10% wait for another tick.
         target_price = float(
@@ -223,7 +224,7 @@ async def take_profit(
             * (1 + direction * Decimal(str(percent)) / 100)
         )
     assert target_price is not None
-    direction = -1 if bot.position == Position.short else 1
+    direction = position_direction(bot.position)
     if stale_only:
         price = await asyncio.to_thread(api.current_price, bot.pair)
         if not isfinite(price) or price <= 0 or bot.deal.opening_price <= 0:
@@ -310,7 +311,7 @@ async def assessed_take_profit(
             else "failed",
             "error": safe_error_detail(error),
         }
-    direction = -1 if saved.position == Position.short else 1
+    direction = position_direction(saved.position)
     effective = float(
         Decimal(str(saved.deal.opening_price))
         * (1 + direction * Decimal(str(saved.take_profit)) / 100)

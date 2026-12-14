@@ -31,6 +31,7 @@ class EntryProposal(BaseModel):
     estimated_risk: float | None = Field(default=None, gt=0)
     trigger: float | None = Field(default=None, gt=0)
     max_chase: float | None = Field(default=None, gt=0)
+    stretch_limit: float | None = Field(default=None, gt=0)
     created_at: float = Field(default_factory=time)
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from functools import partial
 from math import isfinite
 from time import time
 
@@ -38,6 +39,7 @@ from agent.entry.rules import (
     validate_ranking,
     weekly_report_evidence,
 )
+from agent.entry.sizing import recheck_entry_price, size_entry
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.market_wide import (
@@ -55,6 +57,7 @@ from agent.api.constants import (
 from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
+from agent.shared.utils import position_direction
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +104,8 @@ async def auto_approve_entry(
         store.pin_created_entry(proposal.id, bot_id)
         created_ids.append(str(bot_id))
 
-    risk_terms = (
-        {
-            "risk_stop": proposal.risk_stop,
-            "trigger": proposal.trigger,
-            "max_chase": proposal.max_chase,
-        }
+    risk_check = (
+        {"validate_risk": partial(recheck_entry_price, api, proposal)}
         if proposal.risk_stop is not None
         else {}
     )
@@ -116,7 +115,7 @@ async def auto_approve_entry(
             proposal.parameters,
             proposal.expires_at,
             remember_created,
-            **risk_terms,
+            **risk_check,
         )
     )
     try:
@@ -602,7 +601,7 @@ async def build_entry_proposal(
     pullback = evidence.get("entry_pullback")
     if pullback is None:
         raise EntryRiskHold("Prepare fresh evidence with the 5m pullback check")
-    direction = -1 if position == Position.short else 1
+    direction = position_direction(position)
     initial_stop = pullback.get("initial_stop", decision.invalidation_price)
     parameters = await asyncio.to_thread(
         api.entry_parameters,
@@ -628,12 +627,14 @@ async def build_entry_proposal(
         if 0 < outer_stop and (risk_stop - outer_stop) * direction > 0:
             risk_stop = outer_stop
     parameters, estimated_risk = await asyncio.to_thread(
-        api.size_entry,
+        size_entry,
+        api,
         parameters,
         available_funds,
         risk_stop,
         trigger=pullback.get("trigger"),
         max_chase=pullback.get("max_chase"),
+        stretch_limit=pullback.get("stretch_limit"),
     )
     return EntryProposal(
         symbol=symbol,
@@ -647,6 +648,7 @@ async def build_entry_proposal(
         risk_budget=ENTRY_RISK_USDT,
         trigger=pullback.get("trigger"),
         max_chase=pullback.get("max_chase"),
+        stretch_limit=pullback.get("stretch_limit"),
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
         score_breakdown=evidence.get("score_breakdown", {}),
@@ -719,7 +721,7 @@ async def submit_entry(
             and decision.trailing_profit is not None
             and decision.trailing_deviation is not None
         )
-        direction = -1 if Position(candidate["position"]) == Position.short else 1
+        direction = position_direction(Position(candidate["position"]))
         if (decision.entry_price - decision.invalidation_price) * direction <= 0:
             raise ValueError(
                 "Invalidation must be below a long entry or above a short entry"

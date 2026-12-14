@@ -99,12 +99,13 @@ Stale or unavailable rankings do not hide a funds hold. A funded account still
 requires valid rankings before candidate preparation; invalid snapshots are never saved.
 Before delivery, cap margin at available USDT and the account base order size.
 The per-trade risk budget is 1.50 USDT (`ENTRY_RISK_USDT` in
-`agent/api/constants.py`). The estimate uses contract lots, the executable quote, 0.5% per
-fill for slippage, taker fees and the stop tick. Size against a confirmed wider
-15m anchor when one exists. Hold when the minimum lot cannot fit. Telegram
-shows margin, estimated loss at the sizing stop and the budget. The worker
-rechecks sizing before creation and activation. Binbot derives and submits the
-actual order, so realized losses can exceed the estimate.
+`agent/api/constants.py`). Margin is the budget divided by leverage and the stop
+distance from the entry. Size against a confirmed wider 15m anchor when one
+exists. Hold when the minimum lot cannot fit. Telegram shows margin, the price
+move loss at the sizing stop and the budget. The worker rechecks the live quote
+against the entry plan before creation and activation. Binbot treats `stop_loss`
+as the budgeted stop and buys fewer contracts when its limit is worse than the
+planned entry. Fees and stop-limit slippage can still exceed the budget.
 Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
 listed symbol earns 2 points for a stronger long candidate or 1 for another
