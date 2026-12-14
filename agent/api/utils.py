@@ -15,7 +15,11 @@ from agent.api.constants import (
     READ_RETRIES,
     SLOW_READ_SECONDS,
 )
-from agent.api.exceptions import ProductionApiError, UnconfirmedWriteError
+from agent.api.exceptions import (
+    EntryRiskHold,
+    ProductionApiError,
+    UnconfirmedWriteError,
+)
 from agent.api.request_stats import REQUEST_STATS
 
 logger = logging.getLogger(__name__)
@@ -54,7 +58,8 @@ def safe_error_detail(error: Exception) -> str:
     """Keep trusted backend/validation detail without raw client URLs or tokens."""
     return (
         str(error)
-        if isinstance(error, ProductionApiError) or type(error) is ValueError
+        if isinstance(error, (ProductionApiError, EntryRiskHold))
+        or type(error) is ValueError
         else type(error).__name__
     )
 

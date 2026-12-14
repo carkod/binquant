@@ -10,11 +10,96 @@ from telegram.error import NetworkError
 from agent.entry.worker import auto_approve_entry
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
 from agent.api.exceptions import (
+    EntryRiskHold,
     ProductionApiError,
     UnconfirmedWriteError,
 )
 from agent.api.production import ProductionApi
 from agent.tests.test_agent import bot as bot, config as config, store as store
+
+
+@pytest.fixture
+def risk_api(entry_api):
+    entry_api.entry_executable_quote = Mock(return_value=100.0)
+    entry_api.kucoin_futures = Mock()
+    entry_api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        symbol=None, multiplier=0.01, lot_size=1, tick_size=0.01, taker_fee_rate=0.0006
+    )
+    return entry_api
+
+
+@pytest.mark.parametrize(
+    ("position", "initial", "outer"), [("long", 95, 90), ("short", 105, 110)]
+)
+def test_entry_risk_sizes_against_the_wider_anchor(
+    risk_api, bot, position, initial, outer
+):
+    parameters = risk_api.entry_parameters(
+        bot.pair,
+        position,
+        100,
+        initial,
+        futures_leverage=5,
+        trailing_profit=3.6,
+        trailing_deviation=1.2,
+    )
+    sized, loss = risk_api.size_entry(parameters, 100, outer)
+    assert 0 < sized.fiat_order_size < parameters.fiat_order_size
+    assert sized.stop_loss == parameters.stop_loss == 5
+    assert 1.35 < loss <= 1.50
+    assert risk_api.size_entry(sized, 100, outer)[0] == sized
+    with pytest.raises(EntryRiskHold, match="minimum contract lot"):
+        risk_api.size_entry(parameters, 0.01, outer)
+
+
+def test_quote_leaving_pullback_range_prevents_creation(risk_api, entry_proposal):
+    risk_api.entry_executable_quote.return_value = 102
+    with pytest.raises(EntryRiskHold, match="left the 5m pullback"):
+        risk_api.open_entry(
+            entry_proposal.parameters,
+            entry_proposal.expires_at,
+            Mock(),
+            risk_stop=95,
+            trigger=100,
+            max_chase=1,
+        )
+    risk_api.client.create_bot.assert_not_called()
+
+
+def test_proposed_entry_stays_inside_the_5m_range(risk_api, entry_proposal):
+    parameters = entry_proposal.parameters.model_copy(update={"entry_price": 102})
+    with pytest.raises(EntryRiskHold, match="Proposed entry is outside"):
+        risk_api.size_entry(parameters, 100, 95, trigger=99, max_chase=2)
+
+
+def test_entry_budget_survives_proposal_cleanup(store, entry_proposal, bot):
+    payload = {
+        **entry_proposal.model_dump(mode="json"),
+        "bot_id": bot.pair,
+        "risk_budget": 1.25,
+    }
+    store.create(payload, 123)
+    assert store.begin_auto_approval(
+        entry_proposal.id, chat_id=123, user_id=123, now=time()
+    )
+    store.pin_created_entry(entry_proposal.id, bot.id)
+    store.finish(entry_proposal.id, applied=True)
+    assert store.prune_completed(time()) == 1
+    assert store.entry_risk_budget(bot.id) == 1.25
+
+
+def test_stop_widening_uses_original_budget_and_live_position(risk_api, bot):
+    bot.deal.current_position_qty = 10
+    bot.deal.stop_loss_price = 97
+    risk_api.client.get_futures_position.return_value = SimpleNamespace(
+        current_qty=10, avg_entry_price=100, mark_price=99
+    )
+    risk_api.check_stop_widening(bot, 5, 0.75)
+    with pytest.raises(EntryRiskHold, match="Wider stop risks"):
+        risk_api.check_stop_widening(bot, 10, 0.75)
+    risk_api.client.get_futures_position.return_value.mark_price = 96
+    with pytest.raises(EntryRiskHold, match="stop has been reached"):
+        risk_api.check_stop_widening(bot, 5, 0.75)
 
 
 @pytest.fixture

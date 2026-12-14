@@ -46,6 +46,12 @@ class WorkflowStore:
                 "CREATE INDEX IF NOT EXISTS ix_proposals_status_expiry ON proposals(status, expires_at)"
             )
             db.execute("""
+                CREATE TABLE IF NOT EXISTS entry_risk_budgets (
+                    bot_id TEXT PRIMARY KEY,
+                    budget_usdt REAL NOT NULL CHECK (budget_usdt > 0)
+                )
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS assessments (
                     id INTEGER PRIMARY KEY,
                     subject_id TEXT NOT NULL,
@@ -212,6 +218,22 @@ class WorkflowStore:
                 "WHERE id = ? AND status = 'applying'",
                 (str(bot_id), proposal_id),
             )
+            db.execute(
+                "INSERT INTO entry_risk_budgets (bot_id, budget_usdt) "
+                "SELECT ?, json_extract(payload, '$.risk_budget') FROM proposals "
+                "WHERE id = ? AND status = 'applying' "
+                "AND json_type(payload, '$.risk_budget') IN ('integer', 'real') "
+                "ON CONFLICT (bot_id) DO NOTHING",
+                (str(bot_id), proposal_id),
+            )
+
+    def entry_risk_budget(self, bot_id: UUID) -> float | None:
+        with closing(connect(self.path)) as db:
+            row = db.execute(
+                "SELECT budget_usdt FROM entry_risk_budgets WHERE bot_id = ?",
+                (str(bot_id),),
+            ).fetchone()
+        return float(row[0]) if row else None
 
     def claim_panic_command(
         self,

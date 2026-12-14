@@ -32,7 +32,11 @@ Explain the specific observations and timeframes supporting every increase, why
 the current setting is too tight, and what would invalidate the trend thesis.
 Quantify the proposed stop/activation/trailing prices and the added potential
 loss or profit giveback, using actual position size and the contract multiplier
-without leverage. The model recommends values; the local workflow applies
+without leverage. Widen the emergency stop only while the current invalidation
+remains intact and a newly supported swing justifies a different anchor. The
+worker checks the live position and original entry risk budget before saving a
+wider emergency stop, using the current budget for older bots.
+The model recommends values; the local workflow applies
 eligible decisions automatically after production and freshness checks. HOLD if
 evidence or consequences cannot be assessed.
 

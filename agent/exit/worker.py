@@ -408,6 +408,11 @@ async def submit_decision(
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if telegram_bot is None:
         return {"status": "recorded", "action": "UPDATE", "proposal": "not-notified"}
+    risk_terms = {}
+    if proposal.after.stop_loss > proposal.before.stop_loss:
+        risk_terms["risk_budget"] = WorkflowStore(
+            ENTRY_DATABASE_PATH
+        ).entry_risk_budget(bot_id)
     payload = proposal.model_dump(mode="json")
     store.create(payload, config.chat_id)
     if not store.begin_auto_approval(
@@ -439,6 +444,7 @@ async def submit_decision(
             before=proposal.before.model_dump(),
             after=proposal.after.model_dump(),
             expires_at=proposal.expires_at,
+            **risk_terms,
         )
     )
     try:

@@ -90,19 +90,21 @@ link. An expandable Telegram section shows points earned and possible for
 each scoring factor, with brief supporting observations. Full reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking, even with
 insufficient or unavailable funds, to preserve ranking continuity. Before candidate
-market preparation and each background model call, compare available KuCoin
-USDT funds with `autotrade_settings.base_order_size` through the existing Binbot
-client. Insufficient or unavailable funds hold the assessment locally without
+market preparation and each background model call, check for positive available
+KuCoin USDT and valid account sizing settings through the existing Binbot
+client. Zero or unavailable funds hold the assessment locally without
 candidate analysis, model calls or Telegram delivery; ranking snapshots continue
 and the next scheduled cycle checks funds again.
 Stale or unavailable rankings do not hide a funds hold. A funded account still
 requires valid rankings before candidate preparation; invalid snapshots are never saved.
-Before delivery, read available KuCoin USDT funds through `BinbotApi.get_available_fiat` and show `available funds: … USDT`
-above the Score line. Compare it with the proposal's required margin
-(`fiat_order_size`). If required margin exceeds available funds or the funds read
-is unavailable, do not create a bot; send an `AUTO-APPROVAL SKIPPED` notice.
-During auto-approval, check available funds again before creating an `agent` bot.
-Parameters reuse Binbot autotrade size through published pybinbot models.
+Before delivery, cap margin at available USDT and the account base order size.
+The per-trade risk budget is 1.50 USDT (`ENTRY_RISK_USDT` in
+`agent/api/constants.py`). The estimate uses contract lots, the executable quote, 0.5% per
+fill for slippage, taker fees and the stop tick. Size against a confirmed wider
+15m anchor when one exists. Hold when the minimum lot cannot fit. Telegram
+shows margin, estimated loss at the sizing stop and the budget. The worker
+rechecks sizing before creation and activation. Binbot derives and submits the
+actual order, so realized losses can exceed the estimate.
 Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
 listed symbol earns 2 points for a stronger long candidate or 1 for another
@@ -124,7 +126,8 @@ pybinbot's `round_numbers`. It then displays, persists and verifies those
 parameters through creation and activation; the decision rules for those values
 are in `prompt.md`.
 The worker builds the parameters and proposal before it records an ENTER. If
-that fails, it records `ENTRY_NOT_EXECUTED` with the reason, returns
+the risk budget or live pullback entry range fails, record HOLD. If building
+fails for other reasons, it records `ENTRY_NOT_EXECUTED` with the reason, returns
 `not-executed`, and creates no bot and sends no message. Report the reason.
 The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
@@ -136,3 +139,12 @@ fails the 15m crossing threshold is held with the six-hour counts in its reason 
 for it. Missing, stale or gappy history earns no crossing points for that
 interval. `prepare` remains read-only against production and returns the
 rejection reason.
+
+A stretched entry (5m or 15m RSI at its directional extreme, or a quote more
+than half a 5m volatility range past the last close) waits for a closed 5m
+pullback followed by a close past that candle's high for a long or low for a
+short. The executable quote must remain within half a 5m volatility range of
+that trigger. A continuation can proceed near the latest 5m close when the
+confirmed 5m swing sits inside intact 15m structure and both intervals agree
+on direction. Use the buffered 5m wick for the initial stop when these setups
+provide one.

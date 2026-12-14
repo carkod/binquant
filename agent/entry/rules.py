@@ -33,6 +33,7 @@ PRICE_CROSSING_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
 ENTRY_5M_INDICATOR_MIN_BARS = 20
 ENTRY_5M_INDICATOR_WINDOW_BARS = 25
+PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 # Report fields the decision model may cite; prices and market caps are omitted
 # because they are snapshots from the report date, not live data.
@@ -521,6 +522,105 @@ def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
         candles.get(str(minutes), {}).get("short_momentum") == expected
         for minutes in (1, 3, 5, 15, 30, 60)
     )
+
+
+def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
+    """Use a completed 5m pullback and resumption for stretched entries."""
+    candles = evidence["candles"]
+    five_minute = candles.get("5", {})
+    direction = -1 if position == Position.short else 1
+    book = evidence["liquidity"]["book"]
+    quote = book.get("bid" if direction < 0 else "ask")
+    atr_pct = (five_minute.get("atr_pct") or {}).get("14")
+    rows = five_minute.get("recent_candles", [])[-15:]
+    if len(rows) >= 4:
+        ranges = [
+            max(row[2] - row[3], abs(row[2] - prior[4]), abs(row[3] - prior[4]))
+            for prior, row in pairwise(rows)
+        ]
+        typical_range = median(ranges)
+    else:
+        typical_range = 0
+    rsi_values = (
+        (candles.get(interval, {}).get("indicators") or {}).get("rsi")
+        for interval in ("5", "15")
+    )
+    stretched = any(
+        isinstance(rsi, (int, float)) and (rsi >= 70 if direction > 0 else rsi <= 30)
+        for rsi in rsi_values
+    )
+    if not quote or typical_range <= 0 or len(rows) < 4:
+        return {"hold": stretched, "stretched": stretched}
+    if isinstance(atr_pct, (int, float)) and atr_pct > 0:
+        typical_range = max(typical_range, quote * atr_pct / 100)
+    stretched = stretched or (quote - rows[-1][4]) * direction > typical_range / 2
+    prior, pullback, resumed = rows[-3:]
+    trigger = pullback[2 if direction > 0 else 3]
+    has_resumed = (
+        0 <= now - (resumed[0] / 1000 + 300) < PULLBACK_CONFIRMATION_SECONDS
+        and resumed[0] - pullback[0] == pullback[0] - prior[0] == 300_000
+        and (pullback[4] - prior[4]) * direction < 0
+        and (resumed[4] - trigger) * direction > 0
+        and 0 <= (quote - trigger) * direction <= typical_range / 2
+    )
+    result: dict = {
+        "hold": stretched and not has_resumed,
+        "stretched": stretched,
+        "buffer": typical_range / 4,
+    }
+    swing = (evidence.get("entry_structure") or {}).get("second_swing_price")
+    if has_resumed:
+        wick = (
+            min(pullback[3], resumed[3])
+            if direction > 0
+            else max(pullback[2], resumed[2])
+        )
+        result.update(
+            {
+                "trigger": trigger,
+                "max_chase": typical_range / 2,
+                "initial_stop": wick - direction * typical_range / 4,
+                "confirmed_at": resumed[0] / 1000 + 300,
+            }
+        )
+        if swing:
+            result["hold"] = (wick - swing) * direction <= 0
+        return result
+    # A continuation can enter close to the latest closed bar when its 5m
+    # swing is confirmed inside intact 15m structure.
+    expected_momentum = "UP" if direction > 0 else "DOWN"
+    last_close_at = resumed[0] / 1000 + 300
+    if (
+        swing
+        and five_minute.get("short_momentum") == expected_momentum
+        and candles.get("15", {}).get("short_momentum") == expected_momentum
+        and 0 <= now - last_close_at < PULLBACK_CONFIRMATION_SECONDS
+        and abs(quote - resumed[4]) <= typical_range / 2
+    ):
+        values = [row[3 if direction > 0 else 2] for row in rows]
+        pivots = fractal_indices(values, highs=direction < 0)
+        if pivots:
+            last = pivots[-1]
+            wick = values[last]
+            if (
+                (wick - swing) * direction > 0
+                and (quote - wick) * direction > 0
+                and all((value - wick) * direction > 0 for value in values[last + 1 :])
+                and all(
+                    right[0] - left[0] == 300_000
+                    for left, right in pairwise(rows[last - FRACTAL_WING :])
+                )
+            ):
+                result.update(
+                    {
+                        "hold": False,
+                        "initial_stop": wick - direction * typical_range / 4,
+                        "trigger": resumed[4] - direction * typical_range / 2,
+                        "max_chase": typical_range,
+                        "confirmed_at": last_close_at,
+                    }
+                )
+    return result
 
 
 def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:

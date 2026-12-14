@@ -3,13 +3,18 @@
 import logging
 from collections.abc import Callable
 from datetime import date
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from math import isfinite
 from time import time
 from typing import Any
 from uuid import UUID
 
-
+from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req import (
+    GetPartOrderBookReqBuilder,
+)
+from kucoin_universal_sdk.generate.futures.market.model_get_symbol_resp import (
+    GetSymbolResp,
+)
 from pybinbot import (
     BotBase,
     BotModel,
@@ -32,11 +37,12 @@ from requests import HTTPError
 from agent.api.bounded_binbot_api import BoundedBinbotApi
 from agent.api.constants import (
     ENTRY_BOT_NAME,
+    ENTRY_RISK_USDT,
     MANAGED_MANUAL_BOT_NAMES,
     PERCENT_DECIMALS,
     WEEKLY_REPORT_REQUEST_TIMEOUT,
 )
-from agent.api.exceptions import ProductionApiError
+from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.utils import (
     checked_write,
     production_errors,
@@ -46,6 +52,7 @@ from agent.api.utils import (
 from agent.shared.config import Config
 
 logger = logging.getLogger(__name__)
+FILL_ALLOWANCE = Decimal("0.005")
 
 
 class ProductionApi:
@@ -259,6 +266,126 @@ class ProductionApi:
             raise ValueError("Entry margin must be positive and finite")
         return float(margin)
 
+    def entry_executable_quote(self, symbol: str, position: str) -> float | None:
+        request = GetPartOrderBookReqBuilder().set_size("20").set_symbol(symbol).build()
+        with production_errors("entry quote read"):
+            book = self.kucoin_futures.futures_market_api.get_part_order_book(request)
+        if (
+            book.symbol != symbol
+            or book.ts is None
+            or not -1 <= time() - book.ts / 1e9 <= 15
+        ):
+            return None
+        levels = book.bids if position == Position.short else book.asks
+        return levels[0][0] if levels and levels[0] else None
+
+    def size_entry(
+        self,
+        parameters: BotBase,
+        available: float,
+        stop: float,
+        *,
+        trigger: float | None = None,
+        max_chase: float | None = None,
+    ) -> tuple[BotBase, float]:
+        """Cap margin using an adverse fill estimate and whole exchange lots."""
+        with production_errors("entry contract risk read"):
+            contract = self.kucoin_futures.get_symbol_info(parameters.pair)
+        if contract.symbol is not None and contract.symbol != parameters.pair:
+            raise EntryRiskHold("Contract metadata does not match the entry symbol")
+        multiplier, lot, fee, tick = self.risk_contract_terms(contract)
+        quote = self.entry_executable_quote(parameters.pair, parameters.position)
+        entry = parameters.entry_price
+        if (
+            not quote
+            or not entry
+            or min(quote, entry, stop) <= 0
+            or not all(map(isfinite, (quote, entry, stop, available)))
+        ):
+            raise EntryRiskHold(
+                "A fresh executable quote and funds are required to size risk"
+            )
+        direction = -1 if parameters.position == Position.short else 1
+        if trigger is not None and (
+            max_chase is None or not 0 <= (quote - trigger) * direction <= max_chase
+        ):
+            raise EntryRiskHold("Live price left the 5m pullback entry range")
+        if trigger is not None and (
+            max_chase is None or not 0 <= (entry - trigger) * direction <= max_chase
+        ):
+            raise EntryRiskHold("Proposed entry is outside the 5m entry range")
+        reference = Decimal(str(quote))
+        planned = Decimal(str(entry))
+        stop_price = Decimal(str(stop))
+        initial_stop = planned * (
+            1 - direction * Decimal(str(parameters.stop_loss)) / 100
+        )
+        if (reference - initial_stop) * direction <= 0 or (
+            reference - stop_price
+        ) * direction <= 0:
+            raise EntryRiskHold("Live price crossed the stop used for risk sizing")
+        fill = max(reference, planned) if direction > 0 else min(reference, planned)
+        fill *= 1 + direction * FILL_ALLOWANCE
+        # Size against the lowest estimated price to bound contracts per USDT.
+        low_price = min(reference, planned) * (1 - FILL_ALLOWANCE)
+        leverage = Decimal(parameters.futures_leverage)
+        per_lot = lot * self.loss_per_contract(
+            fill, stop_price, direction, multiplier, fee, tick
+        )
+        budget = Decimal(str(ENTRY_RISK_USDT))
+        lots = (budget / per_lot).to_integral_value(rounding=ROUND_FLOOR)
+        max_margin = lots * lot * multiplier * low_price / leverage
+        margin = min(
+            max_margin,
+            Decimal(str(available)),
+            Decimal(str(parameters.fiat_order_size)),
+        )
+        margin = margin.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        if lots < 1 or margin * leverage < lot * multiplier * reference:
+            raise EntryRiskHold(
+                "The minimum contract lot cannot fit the available margin and USDT risk budget"
+            )
+        estimated_lots = (
+            margin * leverage / (lot * multiplier * low_price)
+        ).to_integral_value(rounding=ROUND_CEILING)
+        return parameters.model_copy(update={"fiat_order_size": float(margin)}), float(
+            estimated_lots * per_lot
+        )
+
+    @staticmethod
+    def risk_contract_terms(
+        contract: GetSymbolResp,
+    ) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+        values = (
+            contract.multiplier,
+            contract.lot_size,
+            contract.taker_fee_rate,
+            contract.tick_size,
+        )
+        if any(value is None or not isfinite(value) for value in values):
+            raise EntryRiskHold(
+                "Contract multiplier, lot, fees and tick are required for risk sizing"
+            )
+        multiplier, lot, fee, tick = (Decimal(str(value)) for value in values)
+        if min(multiplier, lot, tick) <= 0 or not 0 <= fee < 1:
+            raise EntryRiskHold("Invalid contract terms for risk sizing")
+        return multiplier, lot, fee, tick
+
+    @staticmethod
+    def loss_per_contract(
+        entry: Decimal,
+        stop: Decimal,
+        direction: int,
+        multiplier: Decimal,
+        fee: Decimal,
+        tick: Decimal,
+    ) -> Decimal:
+        exit_price = stop * (1 - direction * FILL_ALLOWANCE) - direction * tick
+        return multiplier * (
+            max(Decimal(0), (entry - exit_price) * direction)
+            + (entry + exit_price) * fee
+        )
+
     def available_funds(self) -> float:
         """Read available KuCoin USDT through Binbot's authenticated account API."""
         with production_errors("KuCoin USDT available funds read"):
@@ -276,7 +403,14 @@ class ProductionApi:
         return settings.telegram_signals is not False
 
     def open_entry(
-        self, parameters: BotBase, expires_at: float, on_created: Callable[[UUID], None]
+        self,
+        parameters: BotBase,
+        expires_at: float,
+        on_created: Callable[[UUID], None],
+        *,
+        risk_stop: float | None = None,
+        trigger: float | None = None,
+        max_chase: float | None = None,
     ) -> BotModel:
         """Create then activate the validated payload once through BinbotApi."""
         if (
@@ -306,6 +440,18 @@ class ProductionApi:
             raise ValueError("This symbol already has an active or pending bot")
         if position.current_qty is None or position.current_qty != 0:
             raise ValueError("A confirmed flat exchange position is required")
+        if risk_stop is not None:
+            sized, _ = self.size_entry(
+                parameters,
+                parameters.fiat_order_size,
+                risk_stop,
+                trigger=trigger,
+                max_chase=max_chase,
+            )
+            if sized.fiat_order_size != parameters.fiat_order_size:
+                raise EntryRiskHold(
+                    "Live entry risk increased beyond the reserved budget"
+                )
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
         # A lost response may hide a created bot; an explicit rejection created none.
@@ -327,8 +473,10 @@ class ProductionApi:
                 "position",
                 "name",
                 "market_type",
+                "entry_price",
                 "fiat_order_size",
                 "futures_leverage",
+                "dynamic_position_sizing",
                 "stop_loss",
                 "trailing",
                 "trailing_profit",
@@ -342,6 +490,20 @@ class ProductionApi:
                 raise ValueError(
                     "Entry expired after creation; inactive bot retained for inspection"
                 )
+            if risk_stop is not None:
+                sized, _ = self.size_entry(
+                    parameters,
+                    parameters.fiat_order_size,
+                    risk_stop,
+                    trigger=trigger,
+                    max_chase=max_chase,
+                )
+                if sized.fiat_order_size != parameters.fiat_order_size:
+                    raise EntryRiskHold("Live entry risk increased before activation")
+                if expires_at <= time():
+                    raise EntryRiskHold(
+                        "The entry proposal expired during the final risk check"
+                    )
             with production_errors("entry activation"):
                 response = self.client.activate_bot(str(bot_id))
             checked_write(response, "entry activation")
@@ -626,6 +788,7 @@ class ProductionApi:
         before: dict[str, float],
         after: dict[str, float],
         expires_at: float,
+        risk_budget: float | None = None,
     ) -> None:
         """Save validated exit parameters and run the terminal's Update deal flow.
 
@@ -644,6 +807,12 @@ class ProductionApi:
             getattr(bot, key) != value for key, value in before.items()
         ):
             raise ValueError("Bot parameters changed after this proposal was created")
+        if after["stop_loss"] > before["stop_loss"]:
+            self.check_stop_widening(bot, after["stop_loss"], risk_budget)
+            if expires_at <= time():
+                raise ValueError(
+                    "The proposal expired during the stop-widening risk check"
+                )
         # A lost response may hide a saved edit; an explicit rejection did not save.
         with unconfirmed_write("Bot edit"), production_errors("bot edit"):
             # Send only what the proposal changes. Re-sending an unchanged
@@ -676,3 +845,60 @@ class ProductionApi:
                 raise ProductionApiError(
                     "The updated bot parameters could not be confirmed"
                 )
+
+    def check_stop_widening(
+        self,
+        bot: BotModel,
+        stop_loss: float,
+        risk_budget: float | None,
+    ) -> None:
+        budget = (
+            ENTRY_RISK_USDT
+            if risk_budget is None
+            else min(risk_budget, ENTRY_RISK_USDT)
+        )
+        with production_errors("stop widening risk read"):
+            position = self.client.get_futures_position(bot.pair)
+            contract = self.kucoin_futures.get_symbol_info(bot.pair)
+        qty = position.current_qty
+        direction = -1 if bot.position == Position.short else 1
+        if (
+            qty is None
+            or not isfinite(qty)
+            or qty * direction <= 0
+            or abs(qty) != bot.deal.current_position_qty
+        ):
+            raise EntryRiskHold(
+                "Live position size does not match the bot for stop widening"
+            )
+        if (
+            bot.deal.opening_price <= 0
+            or position.avg_entry_price is None
+            or abs(position.avg_entry_price - bot.deal.opening_price) > 1e-10
+        ):
+            raise EntryRiskHold(
+                "Live average entry does not match the bot for stop widening"
+            )
+        mark = position.mark_price
+        current_stop = bot.deal.stop_loss_price
+        if (
+            mark is None
+            or not isfinite(mark)
+            or current_stop <= 0
+            or (mark - current_stop) * direction <= 0
+        ):
+            raise EntryRiskHold(
+                "Current emergency stop has been reached or cannot be verified"
+            )
+        multiplier, _, fee, tick = self.risk_contract_terms(contract)
+        entry = Decimal(str(bot.deal.opening_price))
+        stop = entry * (1 - direction * Decimal(str(stop_loss)) / 100)
+        if not 0 < stop:
+            raise EntryRiskHold("Proposed stop price is invalid")
+        loss = Decimal(str(abs(qty))) * self.loss_per_contract(
+            entry, stop, direction, multiplier, fee, tick
+        )
+        if loss > Decimal(str(budget)):
+            raise EntryRiskHold(
+                f"Wider stop risks {loss:.2f} USDT against a {budget:g} USDT budget"
+            )

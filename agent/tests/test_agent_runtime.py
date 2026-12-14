@@ -456,7 +456,25 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
 
 
 @pytest.mark.asyncio
-async def test_supported_widening_is_automatically_applied(config, bot, store):
+async def test_supported_widening_is_automatically_applied(
+    config, bot, store, monkeypatch
+):
+    monkeypatch.setattr(worker, "ENTRY_DATABASE_PATH", store.path)
+    now = time()
+    store.create(
+        {
+            "id": "entry",
+            "bot_id": bot.pair,
+            "expires_at": now + 120,
+            "risk_budget": 1.25,
+        },
+        config.chat_id,
+    )
+    assert store.begin_auto_approval(
+        "entry", chat_id=config.chat_id, user_id=config.approver_id, now=now
+    )
+    store.pin_created_entry("entry", bot.id)
+    store.finish("entry", applied=True)
     api = Mock()
     api.active_futures_bots.return_value = [bot]
     api.get_bot.return_value = bot
@@ -482,6 +500,7 @@ async def test_supported_widening_is_automatically_applied(config, bot, store):
     )
     transport.send_message.assert_awaited_once()
     api.update_deal.assert_called_once()
+    assert api.update_deal.call_args.kwargs["risk_budget"] == 1.25
 
 
 def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(bot):

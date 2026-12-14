@@ -26,6 +26,11 @@ class EntryProposal(BaseModel):
     available_funds: float | None = Field(default=None, ge=0)
     entry_price: float = Field(gt=0)
     invalidation_price: float = Field(gt=0)
+    risk_stop: float | None = Field(default=None, gt=0)
+    risk_budget: float | None = Field(default=None, gt=0)
+    estimated_risk: float | None = Field(default=None, gt=0)
+    trigger: float | None = Field(default=None, gt=0)
+    max_chase: float | None = Field(default=None, gt=0)
     created_at: float = Field(default_factory=time)
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -200,6 +205,16 @@ def entry_message_text(
         f"<b>Entry</b>: {proposal.entry_price:g}",
         f"<b>Invalidation</b>: {proposal.invalidation_price:g}",
         f"<b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
+        *(
+            [
+                f"<b>Estimated risk</b>: {proposal.estimated_risk:.2f} / {proposal.risk_budget:g} USDT"
+                f" · sized to stop {proposal.risk_stop:g}"
+            ]
+            if proposal.estimated_risk is not None
+            and proposal.risk_budget is not None
+            and proposal.risk_stop is not None
+            else []
+        ),
         "<b>Trailing</b>: on",
         f"<b>stop_loss</b>: {p.stop_loss:g}%",
         f"<b>trailing_profit</b>: {p.trailing_profit:g}%",

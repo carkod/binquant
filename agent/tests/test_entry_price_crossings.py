@@ -100,6 +100,7 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=()):
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
+    monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100

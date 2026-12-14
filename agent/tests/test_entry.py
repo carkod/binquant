@@ -57,6 +57,10 @@ def entry_proposal_clock(monkeypatch):
 def mock_entry_parameters(api):
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
+    api.size_entry.side_effect = lambda parameters, available, stop, **trigger: (
+        parameters,
+        1.0,
+    )
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
             pair=symbol,
@@ -76,7 +80,7 @@ def mock_entry_parameters(api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("available", [0, 9.99, None])
+@pytest.mark.parametrize("available", [0, None])
 async def test_unfunded_preparation_skips_market_analysis_and_removes_old_evidence(
     tmp_path, monkeypatch, available
 ):
@@ -884,6 +888,7 @@ def prepared(tmp_path, monkeypatch):
         "captured_at": STAMP,
         "score": 80,
         "price_crossings": {"blocked": False},
+        "entry_pullback": {"hold": False},
         "source_times": dict.fromkeys(("contract", "book", "trades"), STAMP),
         "symbol_cvd": {"updated_at": (NOW - timedelta(seconds=20)).isoformat()},
         "liquidity": {"book": {"exchange_at": STAMP}, "tape": {"newest_at": STAMP}},
@@ -921,6 +926,106 @@ def decision(action="ENTER", entry=100, invalidation=95):
         timeframes=["15m", "1h"],
         reason="Orderly higher low and sustained buying pressure.",
     )
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_stretched_entry_waits_for_closed_pullback_and_unchased_resume(short):
+    rows = [
+        [int((STAMP - (4 - index) * 300) * 1000), *prices, 100]
+        for index, prices in enumerate(
+            [
+                (98, 100, 97, 99),
+                (99, 102, 98, 102),
+                (102, 102, 99, 100),
+                (100, 103, 100, 102.5),
+            ]
+        )
+    ]
+    if short:
+        rows = [
+            [at, 200 - op, 200 - lo, 200 - hi, 200 - close, volume]
+            for at, op, hi, lo, close, volume in rows
+        ]
+    position = Position.short if short else Position.long
+    side = "bid" if short else "ask"
+    evidence: dict = {
+        "candles": {
+            "5": {
+                "indicators": {"rsi": 25 if short else 75},
+                "recent_candles": rows,
+            },
+        },
+        "liquidity": {"book": {side: 97.5 if short else 102.5}},
+    }
+    assert worker.entry_pullback(evidence, position, STAMP - 1)["hold"]
+    plan = worker.entry_pullback(evidence, position, STAMP)
+    assert not plan["hold"]
+    assert plan["initial_stop"] > 101 if short else plan["initial_stop"] < 99
+    evidence["liquidity"]["book"][side] = 94 if short else 106
+    assert worker.entry_pullback(evidence, position, STAMP)["hold"]
+
+
+@pytest.mark.asyncio
+async def test_entry_proposal_reserves_room_to_widen_to_the_confirmed_15m_stop(
+    prepared,
+):
+    api, _, evidence = prepared
+    evidence["entry_structure"] = {"second_swing_price": 94}
+    evidence["entry_pullback"] = {
+        "initial_stop": 98,
+        "trigger": 99.5,
+        "max_chase": 1,
+        "buffer": 1,
+    }
+    proposal = await worker.build_entry_proposal(
+        api,
+        SYMBOL,
+        "long",
+        decision(),
+        evidence,
+    )
+    assert proposal.invalidation_price == 98
+    assert proposal.risk_stop == 93
+    assert proposal.risk_budget == worker.ENTRY_RISK_USDT
+    api.size_entry.assert_called_once_with(
+        proposal.parameters,
+        100,
+        93,
+        trigger=99.5,
+        max_chase=1,
+    )
+
+
+def test_continuation_requires_intact_5m_swing_inside_confirmed_15m_structure():
+    lows = [98, 100, 101, 99, 100, 101, 102, 103]
+    rows = [
+        [
+            int((STAMP - (len(lows) - index) * 300) * 1000),
+            low + 1,
+            low + 2,
+            low,
+            low + 1,
+            100,
+        ]
+        for index, low in enumerate(lows)
+    ]
+    evidence: dict = {
+        "candles": {
+            "5": {
+                "indicators": {"rsi": 80},
+                "short_momentum": "UP",
+                "recent_candles": rows,
+            },
+            "15": {"short_momentum": "UP"},
+        },
+        "entry_structure": {"second_swing_price": 98},
+        "liquidity": {"book": {"ask": 104.2}},
+    }
+    plan = worker.entry_pullback(evidence, Position.long, STAMP)
+    assert plan["stretched"] and not plan["hold"]
+    assert 98 < plan["initial_stop"] < 99
+    evidence["entry_structure"]["second_swing_price"] = 100
+    assert worker.entry_pullback(evidence, Position.long, STAMP)["hold"]
 
 
 @pytest.mark.parametrize(
@@ -1270,6 +1375,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
+    monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
     monkeypatch.setattr(
         worker, "entry_structure", lambda *_args: {"second_swing_price": 109.5}
     )
@@ -1421,7 +1527,7 @@ def test_two_of_three_entry_confirmations_count_distinct_sources(
 @pytest.mark.parametrize("counter_breadth", [False, True])
 @pytest.mark.parametrize("opposing_flow_and_thin_book", [False, True])
 @pytest.mark.parametrize(
-    "failed_gate", [None, "trend", "votes", "position", "inactive"]
+    "failed_gate", [None, "trend", "votes", "position", "inactive", "pullback"]
 )
 async def test_prepare_entry_combines_production_context_with_directional_gates(
     tmp_path,
@@ -1437,6 +1543,9 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
     # Pattern calculation is covered above; here isolate pipeline eligibility.
     monkeypatch.setattr(worker, "entry_structure", lambda *_args: {"confirmed": True})
+    monkeypatch.setattr(
+        worker, "entry_pullback", lambda *_: {"hold": failed_gate == "pullback"}
+    )
     side = "rising" if position == Position.long else "falling"
     current = snapshot(**{side: (SYMBOL,)})
     counts = breadth(30, 20) if position == Position.long else breadth()
@@ -1538,6 +1647,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
             "votes": "At least two",
             "position": "Exchange position unavailable",
             "inactive": "Not an active Binbot symbol",
+            "pullback": "completed 5m pullback",
         }[failed_gate]
         assert any(expected in reason for reason in result[0]["reason"])
         if failed_gate == "inactive":

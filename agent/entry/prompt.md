@@ -37,20 +37,31 @@ in the latest 25 slots. A thinner sample earns no points from these indicators.
 When the mandatory gates pass, return ENTER with concrete prices if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors
 in the score and risk discussion. Do not recalculate the score, impose
-additional gates, or wait for a pullback. Previous HOLD decisions do not
-veto a fresh signal. Briefly cite material point awards, any meaningful
+additional gates. The worker holds stretched entries until a completed 5m
+pullback resumes near the live quote. An unbroken 5m swing within confirmed
+15m structure can support continuation when both intervals align and the
+quote remains close to the latest 5m close.
+Previous HOLD decisions do not veto a fresh signal. Briefly cite material point awards, any meaningful
 unsupported observations, the crossing counts and main risks.
 
 Choose a current actionable entry using fresh ask for longs or bid for shorts.
+If prepared `entry_pullback.initial_stop` is present, use it as invalidation.
+It is beyond the completed 5m pullback, with a range-based buffer. The worker
+uses that level and may size for the wider confirmed 15m anchor to leave room
+for future widening within the same USDT risk budget.
 Place invalidation beyond an observed completed-candle swing with a volatility
-buffer. A confirmed 15m pattern is optional: use recent completed-candle lows for
-long invalidation or highs for short invalidation when no confirmed swing exists.
+buffer. Prefer the nearest confirmed 5m swing that would invalidate the
+entry and is consistent with the broader 15m structure. Use the 15m anchor
+when the closer swing sits inside ordinary pullback range. A confirmed 15m
+pattern is optional: use recent completed-candle lows for long invalidation
+or highs for short invalidation when no confirmed swing exists.
 Long invalidation must be below entry; short invalidation above it. A distant
 invalidation lowers conviction; it is not an additional exclusion. Never fabricate
 structure or use forming candles. The model supplies a recommendation; the
 worker applies eligible entries automatically after its production and freshness
 checks.
-Do not invent sizing or submit orders from the model decision.
+The worker reduces margin to fit the USDT stop-risk budget. Do not invent
+sizing or submit orders from the model decision.
 
 Trailing is always enabled for automatically opened entries. For ENTER provide positive
 `trailing_profit` (activation percentage) and `trailing_deviation` (giveback
