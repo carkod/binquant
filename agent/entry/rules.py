@@ -20,6 +20,7 @@ from pybinbot import (
 from agent.shared.context import completed_candles
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from shared.fastest_mover_strategy import FastestMoverStrategy
+from agent.shared.utils import position_direction
 
 
 # Wicks above this share of total short-interval candle range over one hour mean the
@@ -33,6 +34,7 @@ PRICE_CROSSING_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
 ENTRY_5M_INDICATOR_MIN_BARS = 20
 ENTRY_5M_INDICATOR_WINDOW_BARS = 25
+PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 # Report fields the decision model may cite; prices and market caps are omitted
 # because they are snapshots from the report date, not live data.
@@ -166,7 +168,7 @@ def entry_leverage_for_score(score: int) -> int:
 
 def entry_confirmation(evidence: dict, position: str) -> dict:
     """Require two distinct flow observations to support completed-candle trend."""
-    direction = -1 if position == Position.short else 1
+    direction = position_direction(position)
     cvd = evidence.get("symbol_cvd") or {}
     cvd_value = None
     cvd_window = None
@@ -340,7 +342,7 @@ def ranked_candidates(
                 ranking.top_losers if short else ranking.top_gainers, 1
             )
         }
-        direction = -1 if short else 1
+        direction = position_direction(position)
         for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
             soft_gates = []
             mover_evidence = mover.model_dump(mode="json")
@@ -396,7 +398,7 @@ def entry_structure(raw: list, position: Position, now: float) -> dict | None:
     ):
         return None
     short = position == Position.short
-    direction = -1 if short else 1
+    direction = position_direction(position)
     values = [row[2 if short else 3] for row in rows]
     swings = fractal_indices(values, highs=short)
     if len(swings) < 2:
@@ -464,7 +466,7 @@ def trend_quality(candles: dict, position: str, now: float) -> dict:
         right[4] - left[4] for left, right in pairwise(rows)
     ]
     gross = sum(abs(move) for move in moves)
-    direction = -1 if position == Position.short else 1
+    direction = position_direction(position)
     efficiency = sum(moves) * direction / gross if gross else 0.0
     ranges = [row[2] - row[3] for row in rows]
     typical = median(ranges)
@@ -501,7 +503,7 @@ def price_action_quality(evidence: dict, position: str, now: float) -> dict:
     if selected is None or not isinstance(live, (int, float)) or not 0 < live < inf:
         return {}
     minutes, rows = selected
-    direction = -1 if position == Position.short else 1
+    direction = position_direction(position)
     last_close = rows[-1][4]
     drift_pct = (live - last_close) / last_close * 100 * direction
     extreme = (
@@ -523,11 +525,126 @@ def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
     )
 
 
+def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
+    """Use a completed 5m pullback and resumption for stretched entries."""
+    candles = evidence["candles"]
+    five_minute = candles.get("5", {})
+    direction = position_direction(position)
+    book = evidence["liquidity"]["book"]
+    quote = book.get("bid" if direction < 0 else "ask")
+    atr_pct = (five_minute.get("atr_pct") or {}).get("14")
+    rows = five_minute.get("recent_candles", [])[-15:]
+    if len(rows) >= 4:
+        ranges = [
+            max(row[2] - row[3], abs(row[2] - prior[4]), abs(row[3] - prior[4]))
+            for prior, row in pairwise(rows)
+        ]
+        typical_range = median(ranges)
+    else:
+        typical_range = 0
+    rsi_values = (
+        (candles.get(interval, {}).get("indicators") or {}).get("rsi")
+        for interval in ("5", "15")
+    )
+    stretched = any(
+        isinstance(rsi, (int, float)) and (rsi >= 70 if direction > 0 else rsi <= 30)
+        for rsi in rsi_values
+    )
+    if not quote or typical_range <= 0 or len(rows) < 4:
+        return {"hold": stretched, "stretched": stretched}
+    median_range = typical_range
+    if isinstance(atr_pct, (int, float)) and atr_pct > 0:
+        typical_range = max(typical_range, quote * atr_pct / 100)
+    stretched = stretched or (quote - rows[-1][4]) * direction > typical_range / 2
+    prior, pullback, resumed = rows[-3:]
+    trigger = pullback[2 if direction > 0 else 3]
+    has_resumed = (
+        0 <= now - (resumed[0] / 1000 + 300) < PULLBACK_CONFIRMATION_SECONDS
+        and resumed[0] - pullback[0] == pullback[0] - prior[0] == 300_000
+        and (pullback[4] - prior[4]) * direction < 0
+        and (resumed[4] - trigger) * direction > 0
+        and 0 <= (quote - trigger) * direction <= typical_range / 2
+    )
+    result: dict = {
+        "hold": stretched and not has_resumed,
+        "stretched": stretched,
+        "buffer": typical_range / 4,
+    }
+    swing = (evidence.get("entry_structure") or {}).get("second_swing_price")
+    if has_resumed:
+        wick = (
+            min(pullback[3], resumed[3])
+            if direction > 0
+            else max(pullback[2], resumed[2])
+        )
+        result.update(
+            {
+                "trigger": trigger,
+                "max_chase": typical_range / 2,
+                "initial_stop": wick - direction * typical_range / 4,
+                "confirmed_at": resumed[0] / 1000 + 300,
+            }
+        )
+        if swing:
+            result["hold"] = (wick - swing) * direction <= 0
+        return result
+    # A continuation can enter close to the latest closed bar when its 5m
+    # swing is confirmed inside intact 15m structure.
+    expected_momentum = "UP" if direction > 0 else "DOWN"
+    last_close_at = resumed[0] / 1000 + 300
+    if (
+        swing
+        and five_minute.get("short_momentum") == expected_momentum
+        and candles.get("15", {}).get("short_momentum") == expected_momentum
+        and 0 <= now - last_close_at < PULLBACK_CONFIRMATION_SECONDS
+        and abs(quote - resumed[4]) <= typical_range / 2
+    ):
+        values = [row[3 if direction > 0 else 2] for row in rows]
+        pivots = fractal_indices(values, highs=direction < 0)
+        if pivots:
+            last = pivots[-1]
+            wick = values[last]
+            if (
+                (wick - swing) * direction > 0
+                and (quote - wick) * direction > 0
+                and all((value - wick) * direction > 0 for value in values[last + 1 :])
+                and all(
+                    right[0] - left[0] == 300_000
+                    for left, right in pairwise(rows[last - FRACTAL_WING :])
+                )
+            ):
+                result.update(
+                    {
+                        "hold": False,
+                        "initial_stop": wick - direction * typical_range / 4,
+                        "trigger": resumed[4] - direction * typical_range / 2,
+                        "max_chase": typical_range,
+                        "confirmed_at": last_close_at,
+                    }
+                )
+    if "trigger" not in result:
+        # Unconfirmed setups pass only while unstretched. Persist the boundary
+        # as a price so sizing and the final recheck can enforce it on a fresh
+        # quote. The ATR range scales with the quote, so solve the stretch rule
+        # for the quote rather than fixing the preparation quote's range.
+        close = rows[-1][4]
+        stretch_limit = close + direction * median_range / 2
+        if isinstance(atr_pct, (int, float)) and 0 < atr_pct < 200:
+            atr_limit = close / (1 - direction * atr_pct / 200)
+            stretch_limit = (
+                max(stretch_limit, atr_limit)
+                if direction > 0
+                else min(stretch_limit, atr_limit)
+            )
+        result["stretch_limit"] = stretch_limit
+    return result
+
+
 def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     """Award up to 100 points from prepared, pre-decision evidence."""
     candidate = evidence["candidate"]
     position = Position(candidate["position"])
-    direction = -1 if position == Position.short else 1
+    direction = position_direction(position)
     direction_btc, btc_points = _btc_entry_direction(evidence.get("btc_risk") or {})
     breadth = evidence["entry_breadth"]
     confirmation = evidence["entry_confirmation"]

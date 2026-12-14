@@ -1,4 +1,4 @@
-"""Ephemeral SQLite state for entry observations, decisions and automatic writes.
+"""SQLite state for observations, decisions and automatic writes.
 
 Only database transitions live here. Workflow code validates decision payloads
 and owns Telegram delivery and production execution.
@@ -25,7 +25,7 @@ class WorkflowStore:
         self.path = path
         with closing(connect(self.path)) as db, db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise RuntimeError(
                     "Workflow database schema is newer than this agent; update the agent before opening it"
                 )
@@ -146,7 +146,26 @@ class WorkflowStore:
                     raise RuntimeError(
                         f"Incompatible workflow {table} schema; preserve the database and inspect it before resetting"
                     )
-            db.execute("PRAGMA user_version = 2")
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_risk_budgets'"
+            ).fetchone():
+                # Recover budgets whose original write records were already pruned.
+                db.execute("""
+                    INSERT INTO proposals (id, bot_id, payload, status, expires_at, chat_id)
+                    SELECT 'entry-risk:' || budget.bot_id, budget.bot_id,
+                           json_object('created_bot_id', budget.bot_id, 'risk_budget', budget.budget_usdt),
+                           'archived', 0, 0
+                    FROM entry_risk_budgets AS budget
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM proposals
+                        WHERE json_extract(payload, '$.created_bot_id') = budget.bot_id
+                          AND json_type(payload, '$.risk_budget') IN ('integer', 'real')
+                          AND json_extract(payload, '$.risk_budget') > 0
+                    )
+                """)
+                db.execute("DROP TABLE entry_risk_budgets")
+            # Older agents prune the proposals that now carry the original risk budget.
+            db.execute("PRAGMA user_version = 3")
         self.cleanup(time())
 
     def cleanup(self, now: float) -> None:
@@ -212,6 +231,18 @@ class WorkflowStore:
                 "WHERE id = ? AND status = 'applying'",
                 (str(bot_id), proposal_id),
             )
+
+    def entry_risk_budget(self, bot_id: UUID) -> float | None:
+        with closing(connect(self.path)) as db:
+            row = db.execute(
+                "SELECT json_extract(payload, '$.risk_budget') FROM proposals "
+                "WHERE json_extract(payload, '$.created_bot_id') = ? "
+                "AND json_type(payload, '$.risk_budget') IN ('integer', 'real') "
+                "AND json_extract(payload, '$.risk_budget') > 0 "
+                "ORDER BY rowid LIMIT 1",
+                (str(bot_id),),
+            ).fetchone()
+        return float(row[0]) if row else None
 
     def claim_panic_command(
         self,
@@ -380,18 +411,22 @@ class WorkflowStore:
             )
 
     def prune_completed(self, _now: float) -> int:
-        """Discard settled automatic writes while retaining in-flight operations."""
+        """Discard settled writes except entry proposals carrying a bot's original budget."""
         with closing(connect(self.path)) as db, db:
             result = db.execute(
                 "DELETE FROM proposals WHERE status IN "
-                "('applied', 'failed', 'expired', 'superseded')"
+                "('applied', 'failed', 'expired', 'superseded') "
+                "AND NOT (json_type(payload, '$.created_bot_id') IS 'text' "
+                "AND COALESCE(json_type(payload, '$.risk_budget'), '') IN ('integer', 'real') "
+                "AND json_extract(payload, '$.risk_budget') > 0)"
             )
         return result.rowcount
 
     def recent_status(self) -> list[dict]:
         with closing(connect(self.path)) as db:
             rows = db.execute(
-                "SELECT id, bot_id, status, expires_at FROM proposals ORDER BY rowid DESC LIMIT 10"
+                "SELECT id, bot_id, status, expires_at FROM proposals "
+                "WHERE status != 'archived' ORDER BY rowid DESC LIMIT 10"
             ).fetchall()
         return [
             dict(zip(("id", "bot_id", "status", "expires_at"), row, strict=True))

@@ -32,7 +32,11 @@ Explain the specific observations and timeframes supporting every increase, why
 the current setting is too tight, and what would invalidate the trend thesis.
 Quantify the proposed stop/activation/trailing prices and the added potential
 loss or profit giveback, using actual position size and the contract multiplier
-without leverage. The model recommends values; the local workflow applies
+without leverage. Widen the emergency stop only while the current invalidation
+remains intact and a newly supported swing justifies a different anchor. The
+worker checks the live position and original entry risk budget before saving a
+wider emergency stop, using the current budget for older bots.
+The model recommends values; the local workflow applies
 eligible decisions automatically after production and freshness checks. HOLD if
 evidence or consequences cannot be assessed.
 
@@ -63,9 +67,12 @@ Swing structure and room for pullbacks:
   peak just to justify extra risk, or assume a broken level still protects the
   trade. Flow and liquidity can support the interpretation but do not replace
   price structure or prove that a bounce will end.
-- Choose the candidate price first, then convert from the bot's opening price,
-  not the current market price: short stop_loss = 100 * (stop / opening - 1);
-  long stop_loss = 100 * (1 - stop / opening). The candidate must be beyond the
+- Choose the candidate price first, then convert from
+  position_metrics.stop_loss_base_price, not the current market price. It is
+  the planned entry_price for planned entries and otherwise the opening price;
+  stop_loss is the budgeted stop measured from it, and deal.stop_loss_price is
+  the actual stop. Short stop_loss = 100 * (stop / base - 1); long
+  stop_loss = 100 * (1 - stop / base). The candidate must be beyond the
   current market on the protective side and represent a positive stop_loss.
   A swing stop already on the profitable side of entry cannot be represented
   by a positive emergency stop_loss; do not take an absolute value to force it.

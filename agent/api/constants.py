@@ -3,6 +3,7 @@
 from aiohttp import ClientTimeout
 
 ENTRY_BOT_NAME = "agent"
+ENTRY_RISK_USDT = 1.50
 MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
 # Bot percentages are settings, not exchange values. Two decimals keep entry-created
 # bots on the same grid the exit workflow accepts and repeats.

@@ -9,7 +9,9 @@ from time import time
 from typing import Any
 from uuid import UUID
 
-
+from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req import (
+    GetPartOrderBookReqBuilder,
+)
 from pybinbot import (
     BotBase,
     BotModel,
@@ -36,7 +38,7 @@ from agent.api.constants import (
     PERCENT_DECIMALS,
     WEEKLY_REPORT_REQUEST_TIMEOUT,
 )
-from agent.api.exceptions import ProductionApiError
+from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.utils import (
     checked_write,
     production_errors,
@@ -44,6 +46,8 @@ from agent.api.utils import (
     validate_manual_bot,
 )
 from agent.shared.config import Config
+from agent.shared.risk import contract_price_terms, widens_stop
+from agent.shared.utils import position_direction
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +210,7 @@ class ProductionApi:
             raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0 or invalidation <= 0:
             raise ValueError("Entry margin and price must be positive")
-        direction = -1 if position == Position.short else 1
+        direction = position_direction(position)
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry invalidation is on the wrong side")
         tick_size = resolve_tick_size(None, metadata.price_precision)
@@ -259,6 +263,19 @@ class ProductionApi:
             raise ValueError("Entry margin must be positive and finite")
         return float(margin)
 
+    def entry_executable_quote(self, symbol: str, position: str) -> float | None:
+        request = GetPartOrderBookReqBuilder().set_size("20").set_symbol(symbol).build()
+        with production_errors("entry quote read"):
+            book = self.kucoin_futures.futures_market_api.get_part_order_book(request)
+        if (
+            book.symbol != symbol
+            or book.ts is None
+            or not -1 <= time() - book.ts / 1e9 <= 15
+        ):
+            return None
+        levels = book.bids if position == Position.short else book.asks
+        return levels[0][0] if levels and levels[0] else None
+
     def available_funds(self) -> float:
         """Read available KuCoin USDT through Binbot's authenticated account API."""
         with production_errors("KuCoin USDT available funds read"):
@@ -276,7 +293,12 @@ class ProductionApi:
         return settings.telegram_signals is not False
 
     def open_entry(
-        self, parameters: BotBase, expires_at: float, on_created: Callable[[UUID], None]
+        self,
+        parameters: BotBase,
+        expires_at: float,
+        on_created: Callable[[UUID], None],
+        *,
+        validate_risk: Callable[[], None] | None = None,
     ) -> BotModel:
         """Create then activate the validated payload once through BinbotApi."""
         if (
@@ -306,6 +328,8 @@ class ProductionApi:
             raise ValueError("This symbol already has an active or pending bot")
         if position.current_qty is None or position.current_qty != 0:
             raise ValueError("A confirmed flat exchange position is required")
+        if validate_risk is not None:
+            validate_risk()
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
         # A lost response may hide a created bot; an explicit rejection created none.
@@ -327,8 +351,10 @@ class ProductionApi:
                 "position",
                 "name",
                 "market_type",
+                "entry_price",
                 "fiat_order_size",
                 "futures_leverage",
+                "dynamic_position_sizing",
                 "stop_loss",
                 "trailing",
                 "trailing_profit",
@@ -342,6 +368,12 @@ class ProductionApi:
                 raise ValueError(
                     "Entry expired after creation; inactive bot retained for inspection"
                 )
+            if validate_risk is not None:
+                validate_risk()
+                if expires_at <= time():
+                    raise EntryRiskHold(
+                        "The entry proposal expired during the final risk check"
+                    )
             with production_errors("entry activation"):
                 response = self.client.activate_bot(str(bot_id))
             checked_write(response, "entry activation")
@@ -416,17 +448,10 @@ class ProductionApi:
             raise ValueError(
                 "Exchange position does not match the bot's opening price and direction"
             )
-        multiplier = float(contract.multiplier)
-        fee = float(contract.taker_fee_rate)
-        tick = float(contract.tick_size)
+        multiplier, fee, tick = map(float, contract_price_terms(contract))
         pnl = float(position.realised_pnl)
-        if (
-            not all(isfinite(value) for value in (multiplier, fee, tick, pnl))
-            or multiplier <= 0
-            or tick <= 0
-            or not 0 <= fee < 1
-        ):
-            raise ValueError("Valid multiplier, fees and tick size are required")
+        if not isfinite(pnl):
+            raise ValueError("A finite realized P&L is required for break-even")
         cost_per_unit = max(0, -pnl) / (abs(position.current_qty) * multiplier)
         if bot.position == Position.short:
             price = (bot.deal.opening_price - cost_per_unit) / (1 + fee)
@@ -440,7 +465,7 @@ class ProductionApi:
         with production_errors("take-profit tick read"):
             contract = self.kucoin_futures.get_symbol_info(bot.pair)
         tick = Decimal(str(contract.tick_size))
-        direction = -1 if bot.position == Position.short else 1
+        direction = position_direction(bot.position)
         price = float(Decimal(str(break_even)) + direction * tick)
         rounding = floor_price_to_tick if direction < 0 else ceil_price_to_tick
         return rounding(price, float(tick))
@@ -491,7 +516,7 @@ class ProductionApi:
                 "Fee-adjusted one-tick take-profit target changed; reassess"
             )
         price = self.current_price(current.pair)
-        direction = -1 if current.position == Position.short else 1
+        direction = position_direction(current.position)
         if (target_price - price) * direction <= 0:
             raise ValueError(
                 "The recovery target has already been reached; reassess trailing protection"
@@ -537,7 +562,7 @@ class ProductionApi:
             if key not in {"logs", "updated_at"}
         ):
             raise ValueError("Bot settings changed before take-profit configuration")
-        direction = -1 if bot.position == Position.short else 1
+        direction = position_direction(bot.position)
         if not isfinite(target_price) or target_price <= 0:
             raise ValueError("Take-profit target must be a finite positive price")
         # Decimal, not float: 110 / 100 - 1 is 0.10000000000000009 as a float,
@@ -626,6 +651,7 @@ class ProductionApi:
         before: dict[str, float],
         after: dict[str, float],
         expires_at: float,
+        validate_risk: Callable[[BotModel], None] | None = None,
     ) -> None:
         """Save validated exit parameters and run the terminal's Update deal flow.
 
@@ -644,6 +670,17 @@ class ProductionApi:
             getattr(bot, key) != value for key, value in before.items()
         ):
             raise ValueError("Bot parameters changed after this proposal was created")
+        if (
+            widens_stop(before["stop_loss"], after["stop_loss"])
+            and validate_risk is None
+        ):
+            raise ValueError("A wider stop requires a risk check")
+        if validate_risk is not None:
+            validate_risk(bot)
+            if expires_at <= time():
+                raise ValueError(
+                    "The proposal expired during the stop-widening risk check"
+                )
         # A lost response may hide a saved edit; an explicit rejection did not save.
         with unconfirmed_write("Bot edit"), production_errors("bot edit"):
             # Send only what the proposal changes. Re-sending an unchanged

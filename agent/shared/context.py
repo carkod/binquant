@@ -38,6 +38,7 @@ from agent.shared.market_wide import (
     MarketWideCache,
 )
 from agent.api.production import ProductionApi
+from agent.shared.utils import position_direction, stop_loss_base_price
 
 
 def finite_number(value: Any) -> float:
@@ -536,7 +537,7 @@ async def build_market_context(
         try:
             multiplier = finite_number(evidence["contract"]["multiplier"])
             price = finite_number(evidence["contract"]["lastTradePrice"])
-            direction = -1 if bot.position == Position.short else 1
+            direction = position_direction(bot.position)
             exchange_position = GetPositionDetailsResp.model_validate(
                 evidence["exchange_position"]
             )
@@ -549,6 +550,13 @@ async def build_market_context(
             if (exchange_position.current_qty < 0) != (bot.position == Position.short):
                 raise ValueError("Exchange position direction disagrees with the bot")
             quantity = abs(exchange_position.current_qty)
+            # The actual stop, or the one the budgeted stop_loss implies before
+            # Binbot has written it.
+            stop_price = bot.deal.stop_loss_price or (
+                stop_loss_base_price(bot) * (1 - direction * bot.stop_loss / 100)
+                if bot.stop_loss > 0
+                else 0.0
+            )
             notional = quantity * multiplier * price
             evidence["position_metrics"] = {
                 "contracts": quantity,
@@ -561,11 +569,12 @@ async def build_market_context(
                 * direction
                 if bot.deal.opening_price > 0
                 else None,
+                "stop_loss_base_price": stop_loss_base_price(bot),
                 "loss_at_stop_usdt": quantity
                 * multiplier
-                * bot.deal.opening_price
-                * bot.stop_loss
-                / 100,
+                * max(0.0, (bot.deal.opening_price - stop_price) * direction)
+                if stop_price > 0
+                else 0.0,
             }
             book = evidence["liquidity"]["book"]
             exit_depth = book["depth"]["25"][

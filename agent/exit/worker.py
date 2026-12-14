@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from functools import partial
 from time import time
 from typing import Literal
 from uuid import UUID
@@ -24,6 +25,7 @@ from agent.exit.proposals import (
     ExitProposal,
     exit_parameters,
 )
+from agent.exit.risk import check_stop_widening
 from agent.shared.config import (
     APPROVAL_TIMEOUT_SECONDS,
     Config,
@@ -43,6 +45,7 @@ from agent.api.utils import (
     safe_error_detail,
     validate_manual_bot,
 )
+from agent.shared.risk import widens_stop
 from agent.shared.store import WorkflowStore
 
 logger = logging.getLogger(__name__)
@@ -408,6 +411,15 @@ async def submit_decision(
         return {"status": "recorded", "action": "UPDATE", "proposal": None}
     if telegram_bot is None:
         return {"status": "recorded", "action": "UPDATE", "proposal": "not-notified"}
+    risk_check = {}
+    if widens_stop(proposal.before.stop_loss, proposal.after.stop_loss):
+        risk_budget = WorkflowStore(ENTRY_DATABASE_PATH).entry_risk_budget(bot_id)
+        risk_check["validate_risk"] = partial(
+            check_stop_widening,
+            api,
+            stop_loss=proposal.after.stop_loss,
+            risk_budget=risk_budget,
+        )
     payload = proposal.model_dump(mode="json")
     store.create(payload, config.chat_id)
     if not store.begin_auto_approval(
@@ -439,6 +451,7 @@ async def submit_decision(
             before=proposal.before.model_dump(),
             after=proposal.after.model_dump(),
             expires_at=proposal.expires_at,
+            **risk_check,
         )
     )
     try:

@@ -250,6 +250,46 @@ def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
 
 
 @pytest.mark.parametrize(
+    "validate_risk", [None, Mock(side_effect=ValueError("risk exceeded"))]
+)
+def test_wider_stop_requires_passing_risk_check_before_bot_edit(
+    config, bot, validate_risk
+):
+    api = production(config, [bot])
+    before = exit_parameters(bot).model_dump()
+
+    with pytest.raises(ValueError, match="requires a risk check|risk exceeded"):
+        api.update_deal(
+            bot_id=bot.id,
+            symbol=bot.pair,
+            before=before,
+            after={**before, "stop_loss": before["stop_loss"] + 1},
+            expires_at=time() + 900,
+            validate_risk=validate_risk,
+        )
+
+    api.client.edit_bot.assert_not_called()
+
+
+def test_first_emergency_stop_is_not_a_widening_and_needs_no_risk_check(config, bot):
+    """A stop of 0 is disabled: setting one adds protection to an unprotected bot."""
+    unprotected = bot.model_copy(update={"stop_loss": 0})
+    saved = unprotected.model_copy(update={"stop_loss": 2, "name": "agent"})
+    api = production(config, [unprotected, saved, saved])
+    before = exit_parameters(unprotected).model_dump()
+
+    api.update_deal(
+        bot_id=bot.id,
+        symbol=bot.pair,
+        before=before,
+        after={**before, "stop_loss": 2},
+        expires_at=time() + 900,
+    )
+
+    assert api.client.edit_bot.call_args.kwargs["stop_loss"] == 2
+
+
+@pytest.mark.parametrize(
     "after,expected",
     [
         (

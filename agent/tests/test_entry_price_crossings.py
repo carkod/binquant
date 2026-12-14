@@ -100,11 +100,12 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=()):
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
+    monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
-    mock_entry_parameters(api)
+    mock_entry_parameters(api, monkeypatch)
     api.open_entry.return_value = SimpleNamespace(id="bot")
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
     market.sources["contract"].data["symbol"] = SYMBOL

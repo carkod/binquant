@@ -163,4 +163,4 @@ def test_legacy_command_migration_does_not_guess_local_operation_kind(tmp_path):
     assert kinds == {0: "legacy_unknown", 123: "panic_close"}
     assert store.awaiting_response("bot", time())
     with closing(connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3

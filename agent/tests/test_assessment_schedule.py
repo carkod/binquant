@@ -601,6 +601,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
         lambda symbol, position, entry, invalidation, **protection: BotBase(
             pair=symbol,
             position=position,
+            entry_price=entry,
             market_type="FUTURES",
             fiat="USDT",
             quote_asset="USDT",
@@ -611,6 +612,11 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
             trailing_profit=protection["trailing_profit"],
             trailing_deviation=protection["trailing_deviation"],
         )
+    )
+    monkeypatch.setattr(
+        entry_worker,
+        "size_entry",
+        lambda api, parameters, *args, **kwargs: (parameters, 1.0),
     )
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
@@ -637,6 +643,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
                         "symbol": symbol,
                         "captured_at": clock[0],
                         "price_crossings": {"blocked": False},
+                        "entry_pullback": {"hold": False},
                         "eligible_until": clock[0]
                         # Decided at +2s, submitted at +4s: expires in between.
                         + (3 if symbol == "EXPIREDUSDTM" else 90),

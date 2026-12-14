@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from functools import partial
 from math import isfinite
 from time import time
 
@@ -23,10 +24,12 @@ from agent.entry.proposals import (
 )
 from agent.entry.rules import (
     MIN_ENTRY_SCORE,
+    PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
+    entry_pullback,
     entry_structure,
     entry_score_breakdown,
     price_action_quality,
@@ -36,6 +39,7 @@ from agent.entry.rules import (
     validate_ranking,
     weekly_report_evidence,
 )
+from agent.entry.sizing import recheck_entry_price, size_entry
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.market_wide import (
@@ -46,12 +50,14 @@ from agent.shared.market_wide import (
 )
 from agent.api.constants import (
     ENTRY_BOT_NAME,
+    ENTRY_RISK_USDT,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
-from agent.api.exceptions import ProductionApiError
+from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
+from agent.shared.utils import position_direction
 
 logger = logging.getLogger(__name__)
 
@@ -98,12 +104,18 @@ async def auto_approve_entry(
         store.pin_created_entry(proposal.id, bot_id)
         created_ids.append(str(bot_id))
 
+    risk_check = (
+        {"validate_risk": partial(recheck_entry_price, api, proposal)}
+        if proposal.risk_stop is not None
+        else {}
+    )
     write_task = asyncio.create_task(
         asyncio.to_thread(
             api.open_entry,
             proposal.parameters,
             proposal.expires_at,
             remember_created,
+            **risk_check,
         )
     )
     try:
@@ -249,7 +261,7 @@ async def entry_funds_hold(api: ProductionApi) -> dict | None:
             "status": "held",
             "reason": f"Entry funds unavailable ({type(error).__name__})",
         }
-    if available < required:
+    if available <= 0:
         return {
             "status": "held",
             "reason": "Available USDT funds are below the required entry margin",
@@ -466,6 +478,12 @@ async def prepare_entries(
                         market.sources["candles_15"].data, candidate["position"], time()
                     )
                     evidence["entry_structure"] = pattern
+                    pullback = entry_pullback(evidence, candidate["position"], time())
+                    evidence["entry_pullback"] = pullback
+                    if pullback["hold"]:
+                        blockers.append(
+                            "Wait for a completed 5m pullback and resumption near the live quote"
+                        )
                     evidence["trend_quality"] = trend_quality(
                         evidence["candles"], candidate["position"], time()
                     )
@@ -496,6 +514,12 @@ async def prepare_entries(
                         evidence["eligible_until"] = entry_eligibility_deadline(
                             evidence
                         )
+                        if "confirmed_at" in pullback:
+                            evidence["eligible_until"] = min(
+                                evidence["eligible_until"],
+                                pullback["confirmed_at"]
+                                + PULLBACK_CONFIRMATION_SECONDS,
+                            )
                         if time() >= evidence["eligible_until"]:
                             blockers.append(
                                 "Mandatory entry source data expired during preparation"
@@ -574,12 +598,17 @@ async def build_entry_proposal(
         and decision.trailing_profit is not None
         and decision.trailing_deviation is not None
     )
+    pullback = evidence.get("entry_pullback")
+    if pullback is None:
+        raise EntryRiskHold("Prepare fresh evidence with the 5m pullback check")
+    direction = position_direction(position)
+    initial_stop = pullback.get("initial_stop", decision.invalidation_price)
     parameters = await asyncio.to_thread(
         api.entry_parameters,
         symbol,
         position,
         decision.entry_price,
-        decision.invalidation_price,
+        initial_stop,
         trailing_profit=decision.trailing_profit,
         trailing_deviation=decision.trailing_deviation,
         futures_leverage=entry_leverage_for_score(decision.score),
@@ -588,13 +617,38 @@ async def build_entry_proposal(
         available_funds = await asyncio.to_thread(api.available_funds)
     except ProductionApiError:
         available_funds = None
+    if available_funds is None:
+        raise EntryRiskHold("Available USDT margin is unknown")
+    assert parameters.entry_price is not None
+    actual_stop = parameters.entry_price * (1 - direction * parameters.stop_loss / 100)
+    risk_stop = actual_stop
+    if swing := (evidence.get("entry_structure") or {}).get("second_swing_price"):
+        outer_stop = swing - direction * pullback.get("buffer", 0)
+        if 0 < outer_stop and (risk_stop - outer_stop) * direction > 0:
+            risk_stop = outer_stop
+    parameters, estimated_risk = await asyncio.to_thread(
+        size_entry,
+        api,
+        parameters,
+        available_funds,
+        risk_stop,
+        trigger=pullback.get("trigger"),
+        max_chase=pullback.get("max_chase"),
+        stretch_limit=pullback.get("stretch_limit"),
+    )
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,
         score=decision.score,
         available_funds=available_funds,
-        entry_price=decision.entry_price,
-        invalidation_price=decision.invalidation_price,
+        entry_price=parameters.entry_price,
+        invalidation_price=actual_stop,
+        risk_stop=risk_stop,
+        estimated_risk=estimated_risk,
+        risk_budget=ENTRY_RISK_USDT,
+        trigger=pullback.get("trigger"),
+        max_chase=pullback.get("max_chase"),
+        stretch_limit=pullback.get("stretch_limit"),
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
         score_breakdown=evidence.get("score_breakdown", {}),
@@ -667,7 +721,7 @@ async def submit_entry(
             and decision.trailing_profit is not None
             and decision.trailing_deviation is not None
         )
-        direction = -1 if Position(candidate["position"]) == Position.short else 1
+        direction = position_direction(Position(candidate["position"]))
         if (decision.entry_price - decision.invalidation_price) * direction <= 0:
             raise ValueError(
                 "Invalidation must be below a long entry or above a short entry"
@@ -687,8 +741,25 @@ async def submit_entry(
         # decision that cannot be executed is never recorded as an entry.
         try:
             proposal = await build_entry_proposal(
-                api, symbol, candidate["position"], decision, evidence
+                api,
+                symbol,
+                candidate["position"],
+                decision,
+                evidence,
             )
+        except EntryRiskHold as error:
+            store.record_assessment(
+                symbol, evidence, {"action": "HOLD", "reason": str(error)}
+            )
+            path.unlink()
+            return {
+                "status": "held",
+                "action": "HOLD",
+                "symbol": symbol,
+                "position": candidate["position"],
+                "reason": str(error),
+                "notified": False,
+            }
         except Exception as error:
             reason = failure_reason(error)
             store.record_assessment(

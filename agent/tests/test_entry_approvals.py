@@ -1,3 +1,5 @@
+from contextlib import closing
+from sqlite3 import connect
 from time import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -9,12 +11,191 @@ from telegram.error import NetworkError
 
 from agent.entry.worker import auto_approve_entry
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
+from agent.entry.sizing import recheck_entry_price, size_entry
 from agent.api.exceptions import (
+    EntryRiskHold,
     ProductionApiError,
     UnconfirmedWriteError,
 )
 from agent.api.production import ProductionApi
+from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import bot as bot, config as config, store as store
+
+
+@pytest.fixture
+def risk_api(entry_api):
+    entry_api.entry_executable_quote = Mock(return_value=100.0)
+    entry_api.kucoin_futures = Mock()
+    entry_api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        symbol=None, multiplier=0.01, lot_size=1, tick_size=0.01, taker_fee_rate=0.0006
+    )
+    return entry_api
+
+
+@pytest.mark.parametrize(
+    ("position", "initial", "outer"), [("long", 95, 90), ("short", 105, 110)]
+)
+def test_entry_risk_sizes_against_the_wider_anchor(
+    risk_api, bot, position, initial, outer
+):
+    parameters = risk_api.entry_parameters(
+        bot.pair,
+        position,
+        100,
+        initial,
+        futures_leverage=5,
+        trailing_profit=3.6,
+        trailing_deviation=1.2,
+    )
+    sized, loss = size_entry(risk_api, parameters, 100, outer)
+    assert 0 < sized.fiat_order_size < parameters.fiat_order_size
+    assert sized.stop_loss == parameters.stop_loss == 5
+    assert 1.35 < loss <= 1.50
+    assert size_entry(risk_api, sized, 100, outer)[0] == sized
+    with pytest.raises(EntryRiskHold, match="minimum contract lot"):
+        size_entry(risk_api, parameters, 0.01, outer)
+
+
+def test_entry_that_fits_exactly_one_lot_is_sized_not_rejected(risk_api, bot):
+    """A 2000 long with a 5% stop risks 1.00 USDT per lot: one lot fits 1.50."""
+    risk_api.entry_executable_quote.return_value = 2000.0
+    parameters = risk_api.entry_parameters(
+        bot.pair,
+        "long",
+        2000,
+        1900,
+        futures_leverage=1,
+        trailing_profit=3.6,
+        trailing_deviation=1.2,
+    ).model_copy(update={"fiat_order_size": 50})
+
+    sized, risk = size_entry(risk_api, parameters, 100, 1900)
+
+    # Binbot's budget is fiat_order_size * leverage * stop_loss / 100.
+    assert sized.fiat_order_size * sized.stop_loss / 100 == pytest.approx(1.50)
+    assert risk == pytest.approx(1.50)
+    assert sized.fiat_order_size >= 2000 * 0.01
+
+
+def test_quote_leaving_pullback_range_prevents_creation(risk_api, entry_proposal):
+    risk_api.entry_executable_quote.return_value = 102
+    proposal = entry_proposal.model_copy(
+        update={"risk_stop": 95, "trigger": 100, "max_chase": 1}
+    )
+    with pytest.raises(EntryRiskHold, match="left the 5m pullback"):
+        risk_api.open_entry(
+            entry_proposal.parameters,
+            entry_proposal.expires_at,
+            Mock(),
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
+    risk_api.client.create_bot.assert_not_called()
+
+
+def test_quote_leaving_pullback_range_after_creation_prevents_activation(
+    risk_api, entry_proposal
+):
+    risk_api.entry_executable_quote.side_effect = [100, 102]
+    proposal = entry_proposal.model_copy(
+        update={"risk_stop": 95, "trigger": 100, "max_chase": 1}
+    )
+    pinned = Mock()
+    with pytest.raises(UnconfirmedWriteError, match="Entry is unconfirmed"):
+        risk_api.open_entry(
+            proposal.parameters,
+            proposal.expires_at,
+            pinned,
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
+    pinned.assert_called_once()
+    risk_api.client.create_bot.assert_called_once()
+    risk_api.client.activate_bot.assert_not_called()
+
+
+def test_proposed_entry_stays_inside_the_5m_range(risk_api, entry_proposal):
+    parameters = entry_proposal.parameters.model_copy(update={"entry_price": 102})
+    with pytest.raises(EntryRiskHold, match="Proposed entry is outside"):
+        size_entry(risk_api, parameters, 100, 95, trigger=99, max_chase=2)
+
+
+@pytest.mark.parametrize(
+    ("position", "quote", "limit"), [("long", 101, 100.5), ("short", 99, 99.5)]
+)
+def test_unconfirmed_entry_rejects_a_quote_past_the_stretch_limit(
+    risk_api, entry_proposal, position, quote, limit
+):
+    risk_api.entry_executable_quote.return_value = quote
+    parameters = entry_proposal.parameters.model_copy(
+        update={"position": position, "entry_price": 100}
+    )
+    with pytest.raises(EntryRiskHold, match="past the 5m stretch limit"):
+        size_entry(risk_api, parameters, 100, 95, stretch_limit=limit)
+
+
+def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
+    risk_api, entry_proposal
+):
+    parameters = entry_proposal.parameters.model_copy(update={"entry_price": 101})
+    with pytest.raises(EntryRiskHold, match="Proposed entry is past"):
+        size_entry(risk_api, parameters, 100, 95, stretch_limit=100.5)
+
+
+def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
+    risk_api, entry_proposal
+):
+    risk_api.entry_executable_quote.side_effect = [100, 101]
+    proposal = entry_proposal.model_copy(
+        update={"risk_stop": 95, "stretch_limit": 100.5}
+    )
+    pinned = Mock()
+    with pytest.raises(UnconfirmedWriteError, match="Entry is unconfirmed"):
+        risk_api.open_entry(
+            proposal.parameters,
+            proposal.expires_at,
+            pinned,
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
+    risk_api.client.create_bot.assert_called_once()
+    risk_api.client.activate_bot.assert_not_called()
+
+
+def test_entry_budget_survives_proposal_cleanup(store, entry_proposal, bot):
+    payload = {
+        **entry_proposal.model_dump(mode="json"),
+        "bot_id": bot.pair,
+        "risk_budget": 1.25,
+    }
+    store.create(payload, 123)
+    assert store.begin_auto_approval(
+        entry_proposal.id, chat_id=123, user_id=123, now=time()
+    )
+    store.pin_created_entry(entry_proposal.id, bot.id)
+    store.finish(entry_proposal.id, applied=True)
+    store.create({**payload, "id": "failed-before-creation"}, 123)
+    store.finish("failed-before-creation", applied=False)
+    store.cleanup(time() + 8 * 86400)
+    reopened = WorkflowStore(store.path)
+    assert reopened.entry_risk_budget(bot.id) == 1.25
+    assert [row["id"] for row in reopened.recent_status()] == [entry_proposal.id]
+
+
+def test_legacy_budget_is_migrated_when_its_original_proposal_was_pruned(store, bot):
+    with closing(connect(store.path)) as db, db:
+        db.execute(
+            "CREATE TABLE entry_risk_budgets (bot_id TEXT PRIMARY KEY, budget_usdt REAL NOT NULL)"
+        )
+        db.execute("INSERT INTO entry_risk_budgets VALUES (?, ?)", (str(bot.id), 0.75))
+
+    migrated = WorkflowStore(store.path)
+    assert migrated.entry_risk_budget(bot.id) == 0.75
+    assert migrated.recent_status() == []
+    with closing(connect(store.path)) as db:
+        assert (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'entry_risk_budgets'"
+            ).fetchone()
+            is None
+        )
 
 
 @pytest.fixture

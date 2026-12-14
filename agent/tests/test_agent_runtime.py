@@ -12,6 +12,7 @@ from requests import HTTPError, Response, Timeout
 
 from agent.exit import worker
 from agent.exit.proposals import ExitDecision, ExitParameters
+from agent.exit.risk import check_stop_widening
 from agent.exit.worker import decision_proposal, prepare_assessments, submit_decision
 from agent.shared import context as market_context
 from agent.shared.config import AGENT_DIR, Config
@@ -23,7 +24,7 @@ from agent.shared.context import (
     liquidity_context,
     regime_measures,
 )
-from agent.api.exceptions import ProductionApiError
+from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.production import ProductionApi
 from agent.tests.test_agent import (
     bot as bot,
@@ -456,8 +457,30 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
 
 
 @pytest.mark.asyncio
-async def test_supported_widening_is_automatically_applied(config, bot, store):
+@pytest.mark.parametrize("current_stop", [3, 0])
+async def test_supported_widening_is_automatically_applied(
+    config, bot, store, monkeypatch, current_stop
+):
+    bot = bot.model_copy(update={"stop_loss": current_stop})
+    monkeypatch.setattr(worker, "ENTRY_DATABASE_PATH", store.path)
+    now = time()
+    store.create(
+        {
+            "id": "entry",
+            "bot_id": bot.pair,
+            "expires_at": now + 120,
+            "risk_budget": 1.25,
+        },
+        config.chat_id,
+    )
+    assert store.begin_auto_approval(
+        "entry", chat_id=config.chat_id, user_id=config.approver_id, now=now
+    )
+    store.pin_created_entry("entry", bot.id)
+    store.finish("entry", applied=True)
     api = Mock()
+    risk_check = Mock()
+    monkeypatch.setattr(worker, "check_stop_widening", risk_check)
     api.active_futures_bots.return_value = [bot]
     api.get_bot.return_value = bot
     now = time()
@@ -482,6 +505,54 @@ async def test_supported_widening_is_automatically_applied(config, bot, store):
     )
     transport.send_message.assert_awaited_once()
     api.update_deal.assert_called_once()
+    if current_stop == 0:
+        # Setting the first stop adds protection; there is nothing to widen.
+        assert "validate_risk" not in api.update_deal.call_args.kwargs
+        risk_check.assert_not_called()
+        return
+    api.update_deal.call_args.kwargs["validate_risk"](bot)
+    risk_check.assert_called_once_with(api, bot, stop_loss=4, risk_budget=1.25)
+
+
+def test_stop_widening_uses_original_budget_and_live_position(bot):
+    api = Mock()
+    bot.deal.current_position_qty = 10
+    bot.deal.stop_loss_price = 97
+    api.client.get_futures_position.return_value = SimpleNamespace(
+        current_qty=10, avg_entry_price=100, mark_price=99
+    )
+    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
+    )
+    check_stop_widening(api, bot, 5, 0.75)
+    with pytest.raises(EntryRiskHold, match="Wider stop risks"):
+        check_stop_widening(api, bot, 10, 0.75)
+    api.client.get_futures_position.return_value.mark_price = 96
+    with pytest.raises(EntryRiskHold, match="stop has been reached"):
+        check_stop_widening(api, bot, 5, 0.75)
+
+
+@pytest.mark.parametrize("planned", [False, True])
+def test_stop_widening_measures_a_planned_bot_from_its_entry_price(bot, planned):
+    """Filled at 101.5: a 5% stop is 96.43 from the fill but 95 from a 100 plan."""
+    bot = bot.model_copy(
+        update={"entry_price": 100 if planned else None, "stop_loss": 3}
+    )
+    bot.deal.opening_price = 101.5
+    bot.deal.current_position_qty = 10
+    bot.deal.stop_loss_price = 97
+    api = Mock()
+    api.client.get_futures_position.return_value = SimpleNamespace(
+        current_qty=10, avg_entry_price=101.5, mark_price=99
+    )
+    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
+    )
+    if planned:
+        with pytest.raises(EntryRiskHold, match="Wider stop risks 0.71"):
+            check_stop_widening(api, bot, 5, 0.65)
+    else:
+        check_stop_widening(api, bot, 5, 0.65)
 
 
 def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(bot):
