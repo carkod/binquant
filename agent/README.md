@@ -188,9 +188,10 @@ stop stays within it. Fees and stop-limit slippage are not included. Later stop
 widening must fit the recorded entry budget and the current budget using the
 live position.
 
-Exit assessments compare completed 3m, 5m and 15m snapshots for pullbacks,
-momentum and volatility before choosing whether to change parameters, with 1h
-and daily context for the broader trend. Entry assessments use 5m, 15m, 1h and
+Exit assessments review emergency stops against confirmed, intact swings in
+3m, 5m, then 15m order. They require 15m trend context and all three intervals
+for trailing or fading take-profit changes. The 1h and daily snapshots give
+broader context. Entry assessments use 5m, 15m, 1h and
 daily candles. Binbot snapshots are primary; when required candles are missing,
 stale or incomplete, the workers query KuCoin's public UTA futures Kline
 endpoint for native intervals. Candles are never aggregated or reconstructed.

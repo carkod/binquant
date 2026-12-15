@@ -174,5 +174,6 @@ error details in Telegram and inspect uncertain operations before release.
 Configuration comes from binquant's `.env` and optional `.env.local` through
 `agent/shared/config.py`. Never expose credentials. Binbot supplies private
 account data. Missing native candles use the existing public KuCoin fallback;
-never aggregate or reconstruct bars. Freshness, coverage and mandatory candle
-checks remain in force. See the [human usage guide](../README.md).
+never aggregate or reconstruct bars. Emergency stop reviews use completed swing
+evidence in 3m, 5m, 15m order and require 15m trend context. Trailing and fading
+take-profit changes require all three intervals. See the [human usage guide](../README.md).

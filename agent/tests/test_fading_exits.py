@@ -390,6 +390,13 @@ async def test_prepare_supplies_only_young_positions_with_fee_adjusted_target(
         "blockers": [],
         "bot": bot.model_dump(mode="json", exclude={"logs", "orders"}),
         "exchange_position": position,
+        "candles": {
+            str(minutes): {
+                "recent_candles": [],
+                "structure": {"confirmed_highs": [], "confirmed_lows": []},
+            }
+            for minutes in (3, 5, 15)
+        },
     }
     monkeypatch.setattr(
         worker,

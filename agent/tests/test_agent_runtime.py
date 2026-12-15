@@ -124,6 +124,7 @@ def market_snapshot(now):
         sources[f"candles_{minutes}"] = MarketObservation(
             observed_at=now, data=candle_rows(now, minutes)
         )
+    sources["candles_3"].data[-5][3] = 98
     return FuturesMarketSnapshot(symbol="XBTUSDTM", captured_at=now, sources=sources)
 
 
@@ -298,7 +299,7 @@ async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
 @pytest.mark.parametrize(
     "invalid", ["missing", "failed", "future", "stale", "short_history", "gapped"]
 )
-async def test_exit_assessment_holds_when_a_required_short_timeframe_is_unavailable(
+async def test_exit_assessment_falls_back_when_short_candles_are_unavailable(
     bot, store, minutes, invalid
 ):
     now = time()
@@ -322,6 +323,14 @@ async def test_exit_assessment_holds_when_a_required_short_timeframe_is_unavaila
     api.active_futures_bots.return_value = [bot]
     api.market_snapshot.return_value = snapshot
     result = await prepare_assessments(api, store)
+    if minutes != 15:
+        assert result[0]["status"] == "ready"
+        evidence = json.loads(worker.evidence_path(bot.id).read_text())["evidence"]
+        assert str(minutes) not in evidence["candles"]
+        assert list(evidence["stop_anchors"]) == [
+            str(interval) for interval in (3, 5, 15) if interval != minutes
+        ]
+        return
     assert result[0]["status"] == "held"
     assert (
         f"Recent, sufficiently complete {minutes}m candles are required"
@@ -329,6 +338,46 @@ async def test_exit_assessment_holds_when_a_required_short_timeframe_is_unavaila
     )
     assert store.previous_decision(bot.id)["action"] == "HOLD"
     assert not worker.evidence_path(bot.id).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "intact_swing,trailing_deviation,expected",
+    [(True, 2, "auto-approved"), (True, 1.5, "held"), (False, 2, "held")],
+)
+async def test_exit_with_only_15m_data_can_update_only_the_emergency_stop(
+    config, bot, store, intact_swing, trailing_deviation, expected
+):
+    now = time()
+    api = Mock()
+    mock_production(api, now, bot)
+    snapshot = market_snapshot(now)
+    del snapshot.sources["candles_3"], snapshot.sources["candles_5"]
+    if intact_swing:
+        snapshot.sources["candles_15"].data[-5][3] = 98
+    api.active_futures_bots.return_value = [bot]
+    api.get_bot.return_value = bot
+    api.market_snapshot.return_value = snapshot
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(
+            stop_loss=2.5,
+            trailing_profit=bot.trailing_profit,
+            trailing_deviation=trailing_deviation,
+        ),
+        methods=["confirmed swing"],
+        timeframes=["15m"],
+        reason="Review the emergency stop using available 15m data.",
+    )
+    telegram = Mock(send_message=AsyncMock())
+
+    _, submitted = await cycle(config, api, store, telegram, decision)
+
+    assert submitted[0]["status"] == expected
+    if expected == "auto-approved":
+        api.update_deal.assert_called_once()
+    else:
+        api.update_deal.assert_not_called()
 
 
 @pytest.mark.asyncio
