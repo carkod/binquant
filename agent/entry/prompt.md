@@ -47,7 +47,8 @@ Previous HOLD decisions do not veto a fresh signal. Briefly cite material point 
 unsupported observations, the crossing counts and main risks.
 
 Choose a current actionable entry using fresh ask for longs or bid for shorts.
-If prepared `entry_pullback.initial_stop` is present, use it as invalidation.
+If prepared `entry_pullback.initial_stop` is present, use it as invalidation
+and set `stop_anchor` to null. The worker checks the prepared anchor.
 It is beyond the completed 5m pullback, with a range-based buffer. The worker
 uses that level and may size for the wider confirmed 15m anchor to leave room
 for future widening within the same USDT risk budget.
@@ -59,6 +60,16 @@ entry and is consistent with the broader 15m structure. Use the 15m anchor
 when the closer swing sits inside ordinary pullback range. A confirmed 15m
 pattern is optional: use recent completed-candle lows for long invalidation
 or highs for short invalidation when no confirmed swing exists.
+For a model-selected invalidation, return `stop_anchor` with the candle's
+`interval_minutes` and `open_time_ms` copied from the supplied candle data.
+The anchor is the wick itself, before the volatility buffer. It remains
+eligible regardless of age while the supplied completed candles keep it intact.
+A later completed candle that trades below a long anchor or above a short
+anchor breaks it, even if the candle closes back through the level or the
+move never reaches the buffered stop. An exact touch is allowed.
+Choose another intact anchor if one supports the entry. If there is no
+defensible intact anchor, return HOLD.
+
 Long invalidation must be below entry; short invalidation above it. A distant
 invalidation lowers conviction; it is not an additional exclusion. Never fabricate
 structure or use forming candles. The model supplies a recommendation; the
@@ -79,8 +90,9 @@ derived from your entry/invalidation distance. Account settings supply size;
 the worker derives leverage from the final score.
 
 HOLD only for a failed mandatory gate, a score below 20, stale evidence, or
-inability to derive valid prices from the supplied data. HOLD must use null entry/invalidation and
-null trailing parameters, and name that precise failure. Write the reason as
+inability to derive valid prices from the supplied data. HOLD must use null
+entry/invalidation, stop anchor and trailing parameters, and name that
+precise failure. Write the reason as
 brief bullet points, never a long prose paragraph. Use at most 8 methods, 4 timeframe labels and 2000
 characters for the reason. Native KuCoin candles may fill gaps; never reconstruct
 candles or substitute public data for Binbot private-account data.

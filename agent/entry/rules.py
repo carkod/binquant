@@ -19,6 +19,7 @@ from pybinbot import (
 
 from agent.shared.context import completed_candles
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
+from agent.entry.decisions import EntryDecision
 from shared.fastest_mover_strategy import FastestMoverStrategy
 from agent.shared.utils import position_direction
 
@@ -562,16 +563,17 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
     }
     swing = (evidence.get("entry_structure") or {}).get("second_swing_price")
     if has_resumed:
-        wick = (
-            min(pullback[3], resumed[3])
-            if direction > 0
-            else max(pullback[2], resumed[2])
+        wick_index = 3 if direction > 0 else 2
+        wick_candle = min(
+            (pullback, resumed), key=lambda row: row[wick_index] * direction
         )
+        wick = wick_candle[wick_index]
         result.update(
             {
                 "trigger": trigger,
                 "max_chase": typical_range / 2,
                 "initial_stop": wick - direction * typical_range / 4,
+                "anchor_open_time_ms": wick_candle[0],
                 "confirmed_at": resumed[0] / 1000 + 300,
             }
         )
@@ -607,6 +609,7 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
                     {
                         "hold": False,
                         "initial_stop": wick - direction * typical_range / 4,
+                        "anchor_open_time_ms": rows[last][0],
                         "trigger": resumed[4] - direction * typical_range / 2,
                         "max_chase": typical_range,
                         "confirmed_at": last_close_at,
@@ -628,6 +631,48 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
             )
         result["stretch_limit"] = stretch_limit
     return result
+
+
+def stop_anchor_issue(
+    evidence: dict, position: Position, decision: EntryDecision
+) -> str | None:
+    """Verify that the chosen wick is still intact in completed candle evidence."""
+    pullback = evidence.get("entry_pullback") or {}
+    if "initial_stop" in pullback:
+        interval = 5
+        opened_at = pullback.get("anchor_open_time_ms")
+        stop = pullback["initial_stop"]
+    elif (anchor := decision.stop_anchor) is not None:
+        interval = anchor.interval_minutes
+        opened_at = anchor.open_time_ms
+        stop = decision.invalidation_price
+    else:
+        return "The entry requires a verifiable stop anchor"
+    if opened_at is None or stop is None:
+        return "The entry requires a verifiable stop anchor"
+
+    candles = evidence["candles"]
+    anchor_closed_at = opened_at + interval * 60_000
+    cutoff = evidence.get("assembled_at", evidence["captured_at"]) * 1000
+    rows = candles.get(str(interval), {}).get("recent_candles", ())
+    anchor_row = next((row for row in rows if row[0] == opened_at), None)
+    if anchor_row is None or anchor_closed_at > cutoff:
+        return "The stop anchor must identify a supplied completed candle"
+    direction = position_direction(position)
+    wick_index = 3 if direction > 0 else 2
+    anchor_price = anchor_row[wick_index]
+    if (anchor_price - stop) * direction <= 0:
+        return "The stop must be buffered beyond the anchor wick"
+    for timeframe, context in candles.items():
+        duration = int(timeframe) * 60_000
+        if any(
+            row[0] >= anchor_closed_at
+            and row[0] + duration <= cutoff
+            and (row[wick_index] - anchor_price) * direction < 0
+            for row in context.get("recent_candles", ())
+        ):
+            return f"A later completed {timeframe}m candle broke the stop anchor at {anchor_price:g}"
+    return None
 
 
 def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:

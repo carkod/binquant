@@ -1,4 +1,27 @@
 {
+  "$defs": {
+    "StopAnchor": {
+      "additionalProperties": false,
+      "properties": {
+        "interval_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Interval Minutes",
+          "type": "integer"
+        },
+        "open_time_ms": {
+          "exclusiveMinimum": 0,
+          "title": "Open Time Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "interval_minutes",
+        "open_time_ms"
+      ],
+      "title": "StopAnchor",
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "properties": {
     "methods": {
@@ -63,6 +86,16 @@
       ],
       "title": "Invalidation Price"
     },
+    "stop_anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StopAnchor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "trailing_profit": {
       "anyOf": [
         {
@@ -98,6 +131,7 @@
     "score",
     "entry_price",
     "invalidation_price",
+    "stop_anchor",
     "trailing_profit",
     "trailing_deviation"
   ],

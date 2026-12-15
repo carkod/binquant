@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 from pybinbot import BotBase
 
-from agent.entry.decisions import EntryDecision
+from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry import main as entry_cli
 from agent.entry import worker as entry_worker
 from agent.exit import main as exit_cli
@@ -324,6 +324,7 @@ def hold(workflow):
             score=80,
             entry_price=None,
             invalidation_price=None,
+            stop_anchor=None,
             trailing_profit=None,
             trailing_deviation=None,
             **rationale,
@@ -634,6 +635,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     ]
     rows = []
     decisions = {}
+    anchor_at = int(clock[0] * 1000) - 300_001
     for symbol, score, action in choices:
         path = entry_worker.evidence_path(symbol)
         path.write_text(
@@ -644,6 +646,11 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
                         "captured_at": clock[0],
                         "price_crossings": {"blocked": False},
                         "entry_pullback": {"hold": False},
+                        "candles": {
+                            "5": {
+                                "recent_candles": [[anchor_at, 100, 102, 96, 101, 100]]
+                            }
+                        },
                         "eligible_until": clock[0]
                         # Decided at +2s, submitted at +4s: expires in between.
                         + (3 if symbol == "EXPIREDUSDTM" else 90),
@@ -668,6 +675,9 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
             score=score,
             entry_price=100 if action == "ENTER" else None,
             invalidation_price=95 if action == "ENTER" else None,
+            stop_anchor=StopAnchor(interval_minutes=5, open_time_ms=anchor_at)
+            if action == "ENTER"
+            else None,
             trailing_profit=3.6 if action == "ENTER" else None,
             trailing_deviation=1.2 if action == "ENTER" else None,
             methods=["Structure"],
@@ -758,6 +768,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
             score=decision_score,
             entry_price=None,
             invalidation_price=None,
+            stop_anchor=None,
             trailing_profit=None,
             trailing_deviation=None,
             methods=["trend"],
