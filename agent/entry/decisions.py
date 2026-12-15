@@ -2,9 +2,16 @@
 
 from typing import Literal, Self
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent.shared.models import DecisionRationale
+
+
+class StopAnchor(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    interval_minutes: int = Field(gt=0)
+    open_time_ms: int = Field(gt=0)
 
 
 class EntryDecision(DecisionRationale):
@@ -14,6 +21,7 @@ class EntryDecision(DecisionRationale):
     score: int = Field(ge=0, le=100)
     entry_price: float | None = Field(gt=0)
     invalidation_price: float | None = Field(gt=0)
+    stop_anchor: StopAnchor | None
     trailing_profit: float | None = Field(gt=0, le=100)
     trailing_deviation: float | None = Field(gt=0, le=100)
 
@@ -32,9 +40,11 @@ class EntryDecision(DecisionRationale):
                 "An entry needs positive trailing deviation below trailing profit"
             )
         if self.action == "HOLD" and (
-            self.entry_price is not None or self.invalidation_price is not None
+            self.entry_price is not None
+            or self.invalidation_price is not None
+            or self.stop_anchor is not None
         ):
-            raise ValueError("A HOLD must use null prices")
+            raise ValueError("A HOLD must use null prices and stop anchor")
         if self.action == "HOLD" and (
             self.trailing_profit is not None or self.trailing_deviation is not None
         ):

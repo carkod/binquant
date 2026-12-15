@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from telegram.error import TimedOut
 
 from agent.entry import worker
-from agent.entry.decisions import EntryDecision
+from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.sizing import size_entry
 from agent.entry.rules import (
@@ -49,6 +49,7 @@ from tests.test_lower_high_pattern import make_lower_high_df
 NOW = datetime(2026, 12, 2, 12, tzinfo=UTC)
 STAMP = NOW.timestamp()
 SYMBOL = "SOLUSDTM"
+ANCHOR_OPEN_MS = int((STAMP - 900) * 1000)
 
 
 @pytest.fixture(autouse=True)
@@ -895,7 +896,17 @@ def prepared(tmp_path, monkeypatch):
         "source_times": dict.fromkeys(("contract", "book", "trades"), STAMP),
         "symbol_cvd": {"updated_at": (NOW - timedelta(seconds=20)).isoformat()},
         "liquidity": {"book": {"exchange_at": STAMP}, "tape": {"newest_at": STAMP}},
-        "candles": {"15": {"last_closed_at": STAMP}, "60": {"last_closed_at": STAMP}},
+        "candles": {
+            "5": {
+                "recent_candles": [
+                    [ANCHOR_OPEN_MS, 100, 102, 96, 101, 100],
+                    [ANCHOR_OPEN_MS + 300_000, 101, 103, 96, 102, 100],
+                    [ANCHOR_OPEN_MS + 600_000, 102, 104, 98, 103, 100],
+                ]
+            },
+            "15": {"last_closed_at": STAMP},
+            "60": {"last_closed_at": STAMP},
+        },
         "blockers": [],
         "entry_breadth": {"observed_at": STAMP},
         "candidate": {
@@ -923,12 +934,75 @@ def decision(action="ENTER", entry=100, invalidation=95):
         score=80,
         entry_price=entry,
         invalidation_price=invalidation,
+        stop_anchor=StopAnchor(interval_minutes=5, open_time_ms=ANCHOR_OPEN_MS)
+        if action == "ENTER"
+        else None,
         trailing_profit=3.6 if action == "ENTER" else None,
         trailing_deviation=1.2 if action == "ENTER" else None,
         methods=["structure", "CVD"],
         timeframes=["15m", "1h"],
         reason="Orderly higher low and sustained buying pressure.",
     )
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+def test_old_stop_anchor_is_eligible_until_a_completed_close_breaks_it(position):
+    stamp = int(STAMP * 1000)
+    opened_at = stamp - 7_200_000
+    anchor = StopAnchor(interval_minutes=5, open_time_ms=opened_at)
+    buy = position == Position.long
+    proposal = decision(invalidation=95 if buy else 105).model_copy(
+        update={"stop_anchor": anchor}
+    )
+    anchor_row = [opened_at, 100, 104, 96, 100, 1]
+    retest = [stamp - 300_000, 100, 104, 96, 100, 1]
+    later = [
+        stamp - 180_000,
+        100,
+        104.5 if not buy else 104,
+        95.5 if buy else 96,
+        100,
+        1,
+    ]
+    evidence = {
+        "captured_at": STAMP,
+        "candles": {
+            "5": {"recent_candles": [anchor_row, retest]},
+            "3": {"recent_candles": [later]},
+        },
+    }
+    assert worker.stop_anchor_issue(evidence, position, proposal) is None
+    # A candle can open beyond the anchor and recover by its close.
+    later[1] = 95.5 if buy else 104.5
+    later[4] = 96 if buy else 104
+    assert worker.stop_anchor_issue(evidence, position, proposal) is None
+    later[1] = 100
+    later[4] = 95.5 if buy else 104.5
+    assert "closed beyond the stop anchor" in (
+        worker.stop_anchor_issue(evidence, position, proposal) or ""
+    )
+    # The same price on a forming candle cannot break the anchor.
+    later[0] += 60_000
+    assert worker.stop_anchor_issue(evidence, position, proposal) is None
+
+
+@pytest.mark.asyncio
+async def test_broken_stop_anchor_holds_before_entry_creation(config, prepared):
+    api, store, evidence = prepared
+    evidence["candles"]["5"]["recent_candles"][-1][3:5] = [95.5, 95.75]
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+
+    outcome = await worker.submit_entry(
+        config, api, store, telegram, SYMBOL, decision()
+    )
+
+    assert outcome["action"] == "HOLD"
+    assert "closed beyond the stop anchor" in outcome["reason"]
+    assert store.previous_decision(SYMBOL)["action"] == "HOLD"
+    api.entry_parameters.assert_not_called()
+    api.open_entry.assert_not_called()
+    telegram.send_message.assert_not_called()
 
 
 @pytest.mark.parametrize("short", [False, True])
@@ -1671,6 +1745,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     monkeypatch.setattr(
         worker, "entry_pullback", lambda *_: {"hold": failed_gate == "pullback"}
     )
+    monkeypatch.setattr(worker, "stop_anchor_issue", lambda *_: None)
     side = "rising" if position == Position.long else "falling"
     current = snapshot(**{side: (SYMBOL,)})
     counts = breadth(30, 20) if position == Position.long else breadth()

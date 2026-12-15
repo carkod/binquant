@@ -37,6 +37,7 @@ from agent.entry.rules import (
     price_action_quality,
     price_crossing_quality,
     ranked_candidates,
+    stop_anchor_issue,
     trend_quality,
     validate_ranking,
     weekly_report_evidence,
@@ -697,6 +698,7 @@ async def submit_entry(
                 "action": "HOLD",
                 "entry_price": None,
                 "invalidation_price": None,
+                "stop_anchor": None,
                 "trailing_profit": None,
                 "trailing_deviation": None,
                 "reason": (
@@ -751,17 +753,22 @@ async def submit_entry(
         if time() >= eligible_until:
             raise ValueError("Entry evidence is blocked or stale; prepare again")
     proposal: EntryProposal | None = None
-    if telegram_bot is not None and decision.action == "ENTER":
+    if decision.action == "ENTER":
         # Build everything that can fail before ENTER is persisted, so a
         # decision that cannot be executed is never recorded as an entry.
         try:
-            proposal = await build_entry_proposal(
-                api,
-                symbol,
-                candidate["position"],
-                decision,
-                evidence,
-            )
+            if issue := stop_anchor_issue(
+                evidence, Position(candidate["position"]), decision
+            ):
+                raise EntryRiskHold(issue)
+            if telegram_bot is not None:
+                proposal = await build_entry_proposal(
+                    api,
+                    symbol,
+                    candidate["position"],
+                    decision,
+                    evidence,
+                )
         except EntryRiskHold as error:
             store.record_assessment(
                 symbol, evidence, {"action": "HOLD", "reason": str(error)}
