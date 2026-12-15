@@ -446,18 +446,6 @@ def test_agent_created_bot_is_eligible_for_approved_exit_updates(bot):
 
 
 @pytest.mark.parametrize(
-    "changes",
-    [
-        {"dynamic_position_sizing": True, "take_profit": 5},
-    ],
-)
-def test_approved_updates_apply_whatever_the_terminal_bot_trailing_or_sizing(
-    bot, changes
-):
-    validate_manual_bot(bot.model_copy(update=changes))
-
-
-@pytest.mark.parametrize(
     "values",
     [
         {"stop_loss": float("nan"), "trailing_profit": 4, "trailing_deviation": 1},

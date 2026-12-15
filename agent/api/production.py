@@ -249,7 +249,6 @@ class ProductionApi:
             trailing_deviation=trailing_deviation,
             close_condition=settings.close_condition,
             dynamic_trailing=True,
-            dynamic_position_sizing=False,
         )
 
     def entry_required_margin(self) -> float:
@@ -355,7 +354,6 @@ class ProductionApi:
                 "entry_price",
                 "fiat_order_size",
                 "futures_leverage",
-                "dynamic_position_sizing",
                 "stop_loss",
                 "trailing",
                 "trailing_profit",
@@ -498,13 +496,8 @@ class ProductionApi:
             or current.deal.current_position_qty != bot.deal.current_position_qty
         ):
             raise ValueError("Position changed since assessment")
-        if (
-            current.deal.current_position_qty <= 0
-            or current.deal.position_size_order is not None
-        ):
-            raise ValueError(
-                "An open position without a pending sizing order is required"
-            )
+        if current.deal.current_position_qty <= 0:
+            raise ValueError("An open position is required")
         if current.deal.trailing_stop_loss_price > 0:
             raise ValueError(
                 "An armed trail must not be replaced by fading take profit"
@@ -600,7 +593,6 @@ class ProductionApi:
                     )
                 )
                 or candidate.deal.trailing_stop_loss_price > 0
-                or candidate.deal.position_size_order is not None
             ):
                 raise ValueError(
                     "Position or armed protection changed before fading take profit"

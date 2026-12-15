@@ -462,7 +462,6 @@ async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> 
     )
     assert {"entry_mode", "entry_price"} <= value.bot_params.model_fields_set
     assert value.bot_params.stop_loss == 2.5
-    assert value.bot_params.dynamic_position_sizing is False
     assert value.bot_params.take_profit == 4.5
     assert value.bot_params.trailing is True
     assert value.bot_params.trailing_profit == 4.5
@@ -505,7 +504,6 @@ async def test_top_gainer_short_uses_full_autotrade_margin_without_risk_clamp():
     params = value.bot_params
     assert params.fiat_order_size == 10.0
     assert params.stop_loss == 2.5
-    assert params.dynamic_position_sizing is False
     assert params.take_profit == 4.5
     assert (
         "stop_risk_sizing"

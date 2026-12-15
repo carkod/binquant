@@ -278,7 +278,6 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     assert p.trailing is True
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
     assert p.name == "agent" and p.market_type == "FUTURES"
-    assert p.dynamic_position_sizing is False
     assert entry_api.available_funds() == 100
     entry_api.client.get_available_fiat.assert_called_once_with("kucoin", fiat="USDT")
     scored = entry_api.entry_parameters(
