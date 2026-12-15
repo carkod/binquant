@@ -154,7 +154,7 @@ def active_bot(**overrides) -> dict:
         "stop_loss": 3.5,
         "trailing_profit": 4.5,
         "trailing_deviation": 2.5,
-        "deal": {"position_size_order": None, "trailing_stop_loss_price": 0},
+        "deal": {"trailing_stop_loss_price": 0},
     }
     bot.update(overrides)
     return bot
@@ -226,7 +226,7 @@ def test_armed_trailing_stop_is_never_widened_when_the_market_gets_wider():
         stop_loss=2.0,
         trailing_profit=3.0,
         trailing_deviation=1.5,
-        deal={"position_size_order": None, "trailing_stop_loss_price": 0.79},
+        deal={"trailing_stop_loss_price": 0.79},
     )
 
     result = analyze.decide(rec, bot, "neutral", "neutral")
@@ -237,16 +237,6 @@ def test_armed_trailing_stop_is_never_widened_when_the_market_gets_wider():
         "trailing_profit": 3.0,
         "trailing_deviation": 1.5,
     }
-
-
-def test_pending_dynamic_sizing_order_freezes_parameters():
-    rec = {"stop_loss": 1.5, "trailing_profit": 2.0, "trailing_deviation": 1.0}
-    bot = active_bot(deal={"position_size_order": {"client_oid": "x"}})
-
-    result = analyze.decide(rec, bot, "adverse", "adverse")
-
-    assert result["verdict"] == "FREEZE"
-    assert result["values"]["stop_loss"] == bot["stop_loss"]
 
 
 def test_bot_without_a_position_gets_the_rule_values():

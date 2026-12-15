@@ -74,7 +74,6 @@ def open_entry(
             "entry_price",
             "fiat_order_size",
             "futures_leverage",
-            "dynamic_position_sizing",
             "stop_loss",
             "trailing",
             "trailing_profit",

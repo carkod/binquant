@@ -286,14 +286,6 @@ def decide(
         }
     existing = {k: float(bot[k]) for k in rec}
     deal = bot.get("deal") or {}
-    if deal.get("position_size_order") is not None:
-        return {
-            "verdict": "FREEZE",
-            "values": existing,
-            "reasons": [
-                "A dynamic-sizing order is pending. Do not change parameters until it settles."
-            ],
-        }
     if bot.get("status") != "active":
         return {
             "verdict": "PRE-ENTRY",
@@ -451,7 +443,6 @@ def main() -> int:
                 "trailing_deviation",
                 "entry_price",
                 "entry_mode",
-                "dynamic_position_sizing",
                 "fiat_order_size",
                 "futures_leverage",
             )
