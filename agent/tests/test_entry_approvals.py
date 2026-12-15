@@ -311,11 +311,11 @@ def test_long_levels_snap_to_the_stored_tick_without_shortening_the_stop(entry_a
         trailing_deviation=1.2051,
     )
     # Long: entry rounds up to 100.124 and invalidation down to 96.987, so the
-    # distance grows to 3.137. 3.137 / 100.124 = 3.1331% -> 3.13 (rounded down).
-    assert p.stop_loss == 3.13
+    # distance grows to 3.137. 3.137 / 100.124 = 3.1331% -> 3.14 (rounded up).
+    assert p.stop_loss == 3.14
     # Binbot anchors the entry band and the planned invalidation on this price.
     assert p.entry_price == 100.124
-    # Percentages round down to two decimals with pybinbot's round_numbers.
+    # Trailing percentages round down to two decimals with pybinbot's round_numbers.
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
 
 
@@ -330,8 +330,8 @@ def test_short_levels_round_the_opposite_way(entry_api):
         trailing_deviation=1,
     )
     # Short: entry rounds down to 100.123 and invalidation up to 103.201.
-    # 3.078 / 100.123 = 3.0742% -> 3.07.
-    assert p.stop_loss == 3.07
+    # 3.078 / 100.123 = 3.0742% -> 3.08, so the stop is never tighter.
+    assert p.stop_loss == 3.08
 
 
 def test_levels_already_on_the_tick_are_unchanged(entry_api):
@@ -348,7 +348,7 @@ def test_levels_already_on_the_tick_are_unchanged(entry_api):
     "position,entry,invalidation,expected",
     [
         # Exactly 2%, 3% and 5% away. As floats, (1.2346 - 1.209908) / 1.2346 * 100
-        # is 1.9999999999999998 and would floor to 1.99.
+        # is 1.9999999999999998; the decimal maths keeps it at exactly 2.0.
         ("long", 1.2346, 1.209908, 2.0),
         ("long", 1.2346, 1.197562, 3.0),
         ("short", 1.2346, 1.296330, 5.0),
@@ -380,17 +380,28 @@ def test_invalidation_below_one_tick_is_rejected(entry_api):
         )
 
 
-def test_levels_closer_than_the_percentage_grid_are_rejected(entry_api):
-    entry_api.client.get_single_symbol.return_value = symbol_with_precision(1)
-    with pytest.raises(ValueError, match="too close"):
-        entry_api.entry_parameters(
-            "SOLUSDTM",
-            "long",
-            1000.04,
-            1000.01,
-            trailing_profit=3,
-            trailing_deviation=1,
-        )
+@pytest.mark.parametrize(
+    "position,entry,invalidation",
+    [("long", 100.0, 99.482), ("short", 100.0, 100.518)],
+)
+def test_stop_percentage_rounds_outward_so_the_stop_stays_beyond_the_anchor_wick(
+    entry_api, position, entry, invalidation
+):
+    entry_api.client.get_single_symbol.return_value = symbol_with_precision(3)
+
+    p = entry_api.entry_parameters(
+        "SOLUSDTM",
+        position,
+        entry,
+        invalidation,
+        trailing_profit=3,
+        trailing_deviation=1,
+    )
+
+    direction = 1 if position == "long" else -1
+    effective_stop = p.entry_price * (1 - direction * p.stop_loss / 100)
+    assert p.stop_loss == 0.52
+    assert (invalidation - effective_stop) * direction >= 0
 
 
 @pytest.mark.asyncio

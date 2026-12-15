@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 from datetime import date
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, Decimal
 from math import isfinite
 from time import time
 from typing import Any
@@ -192,8 +192,10 @@ class ProductionApi:
 
         Entry and invalidation are snapped to the tick stored in Binbot's symbol
         table, which is re-ingested from KuCoin. They round away from each other,
-        so the stop distance is never shorter than decided. Percentages are
-        rounded down to two decimals with pybinbot's ``round_numbers``.
+        so the stop distance is never shorter than decided. Trailing percentages are
+        rounded down to two decimals with pybinbot's ``round_numbers``. The stop
+        percentage rounds up, so the effective stop never lands inside the
+        invalidation the caller validated against the anchor wick.
         """
         trailing_profit = round_numbers(trailing_profit, PERCENT_DECIMALS)
         trailing_deviation = round_numbers(trailing_deviation, PERCENT_DECIMALS)
@@ -221,16 +223,14 @@ class ProductionApi:
             entry = floor_price_to_tick(entry, tick_size)
             invalidation = ceil_price_to_tick(invalidation, tick_size)
         # Exact decimal arithmetic: as floats, a stop that is exactly 2% away can
-        # come out as 1.9999999999999998 and floor to 1.99.
+        # come out as 2.0000000000000004 and ceil to 2.01.
         stop_loss = float(
             (
                 abs(Decimal(str(entry)) - Decimal(str(invalidation)))
                 / Decimal(str(entry))
                 * 100
-            ).quantize(Decimal(1).scaleb(-PERCENT_DECIMALS), rounding=ROUND_FLOOR)
+            ).quantize(Decimal(1).scaleb(-PERCENT_DECIMALS), rounding=ROUND_CEILING)
         )
-        if stop_loss <= 0:
-            raise ValueError("Entry and invalidation are too close for the exchange")
         return BotBase(
             pair=symbol,
             name=ENTRY_BOT_NAME,
