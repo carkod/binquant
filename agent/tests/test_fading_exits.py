@@ -51,8 +51,16 @@ def test_fee_adjusted_target_is_exactly_one_outward_tick(api, bot, position):
     api.client.get_futures_position.return_value.current_qty = (
         -1 if position == Position.short else 1
     )
-    be = Decimal(str(api.break_even_price(bot)))
-    target = Decimal(str(api.fading_take_profit_price(bot)))
+    be = Decimal(
+        str(api.break_even_price(bot, api.client.get_futures_position.return_value))
+    )
+    target = Decimal(
+        str(
+            api.fading_take_profit_price(
+                bot, api.client.get_futures_position.return_value
+            )
+        )
+    )
     assert target - be == (
         Decimal("-0.01") if position == Position.short else Decimal("0.01")
     )
@@ -72,7 +80,9 @@ def test_fading_target_preserves_parameters_and_uses_edit_activate(api, bot, pos
         -1 if position == Position.short else 1
     )
     api.current_price.return_value = 101 if position == Position.short else 99
-    target = api.fading_take_profit_price(bot)
+    target = api.fading_take_profit_price(
+        bot, api.client.get_futures_position.return_value
+    )
     before = exit_parameters(bot)
     api.configure_fixed_take_profit = Mock(return_value=bot)
     assert api.configure_fading_take_profit(bot, target, NOW) == bot
@@ -101,7 +111,9 @@ def test_fading_target_preserves_parameters_and_uses_edit_activate(api, bot, pos
     ],
 )
 def test_direct_model_writer_cannot_bypass_live_constraints(api, bot, failure):
-    target = api.fading_take_profit_price(bot)
+    target = api.fading_take_profit_price(
+        bot, api.client.get_futures_position.return_value
+    )
     expected = bot.model_copy(deep=True)
     captured = NOW
     if failure == "old":
@@ -142,7 +154,9 @@ def test_direct_model_writer_cannot_bypass_live_constraints(api, bot, failure):
 def test_deadline_crossing_suppresses_write_and_marks_saved_edit_uncertain(
     api, bot, monkeypatch, stage
 ):
-    target = api.fading_take_profit_price(bot)
+    target = api.fading_take_profit_price(
+        bot, api.client.get_futures_position.return_value
+    )
     saved = bot.model_copy(update={"trailing": False, "take_profit": 0.23})
     clock = [NOW]
     monkeypatch.setattr("agent.api.production.time", lambda: clock[0])
@@ -331,7 +345,9 @@ async def test_model_take_profit_success_confirms_save_activation_and_notifies(
         -1 if position == Position.short else 1
     )
     api.current_price.return_value = 101 if position == Position.short else 99
-    target = api.fading_take_profit_price(bot)
+    target = api.fading_take_profit_price(
+        bot, api.client.get_futures_position.return_value
+    )
     prepare(tmp_path, bot, monkeypatch, target)
     monkeypatch.setattr(worker, "WorkflowStore", lambda _path: entry_store)
     from pybinbot import round_numbers_ceiling
@@ -368,10 +384,12 @@ async def test_prepare_supplies_only_young_positions_with_fee_adjusted_target(
     api.active_futures_bots = Mock(return_value=[bot])
     api.market_snapshot = Mock(return_value=SimpleNamespace(captured_at=NOW))
     monkeypatch.setattr(worker, "has_recent_candles", lambda *_: True)
+    position = {"current_qty": 1, "avg_entry_price": 100, "realised_pnl": -0.1}
     context = {
         "captured_at": NOW,
         "blockers": [],
         "bot": bot.model_dump(mode="json", exclude={"logs", "orders"}),
+        "exchange_position": position,
     }
     monkeypatch.setattr(
         worker,
@@ -383,7 +401,9 @@ async def test_prepare_supplies_only_young_positions_with_fee_adjusted_target(
     evidence = json.loads(worker.evidence_path(bot.id).read_text())["evidence"]
     assert evidence["fading_take_profit"][
         "target_price"
-    ] == api.fading_take_profit_price(bot)
+    ] == api.fading_take_profit_price(bot, api.client.get_futures_position.return_value)
+    # The target reuses the position the assessment already read.
+    api.client.get_futures_position.assert_not_called()
     bot.deal.opening_timestamp = int((NOW - 1801) * 1000)
     await worker.prepare_assessments(api, store)
     assert (
@@ -416,7 +436,9 @@ async def test_model_fixed_target_is_blocked_by_entry_operation(
     "changed", ["opening_price", "current_position_qty", "trailing_stop_loss_price"]
 )
 def test_final_live_read_detects_position_or_protection_race(api, bot, stage, changed):
-    target = api.fading_take_profit_price(bot)
+    target = api.fading_take_profit_price(
+        bot, api.client.get_futures_position.return_value
+    )
     fresh = bot.model_copy(deep=True)
     setattr(fresh.deal, changed, getattr(fresh.deal, changed) + 1)
     if stage == "before-activate":

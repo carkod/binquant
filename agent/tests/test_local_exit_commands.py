@@ -268,7 +268,9 @@ def test_break_even_covers_incurred_cost_and_taker_close(bot, position):
     api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
         multiplier=10, taker_fee_rate=0.0006, tick_size=0.01
     )
-    assert api.break_even_price(bot) == (100.07 if position == Position.long else 99.93)
+    assert api.break_even_price(bot, api.client.get_futures_position.return_value) == (
+        100.07 if position == Position.long else 99.93
+    )
 
 
 @pytest.mark.parametrize("command", ["listen", "start"])

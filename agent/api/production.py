@@ -9,6 +9,9 @@ from time import time
 from typing import Any
 from uuid import UUID
 
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
+    GetPositionDetailsResp,
+)
 from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req import (
     GetPartOrderBookReqBuilder,
 )
@@ -431,10 +434,15 @@ class ProductionApi:
             raise ProductionApiError("Invalid current price")
         return price
 
-    def break_even_price(self, bot: BotModel) -> float:
-        """Estimate a tick-aligned exit including incurred costs and a taker close."""
+    def break_even_price(
+        self, bot: BotModel, position: GetPositionDetailsResp
+    ) -> float:
+        """Estimate a tick-aligned exit including incurred costs and a taker close.
+
+        The caller supplies the live position: an assessment reuses the one it
+        has just read, and a write reads a fresh one immediately before saving.
+        """
         with production_errors("break-even inputs"):
-            position = self.client.get_futures_position(bot.pair)
             contract = self.kucoin_futures.get_symbol_info(bot.pair)
         if (
             position.current_qty is None
@@ -458,9 +466,11 @@ class ProductionApi:
         price = (bot.deal.opening_price + cost_per_unit) / (1 - fee)
         return ceil_price_to_tick(price, tick)
 
-    def fading_take_profit_price(self, bot: BotModel) -> float:
+    def fading_take_profit_price(
+        self, bot: BotModel, position: GetPositionDetailsResp
+    ) -> float:
         """One native tick farther into profit than fee-adjusted break-even."""
-        break_even = self.break_even_price(bot)
+        break_even = self.break_even_price(bot, position)
         with production_errors("take-profit tick read"):
             contract = self.kucoin_futures.get_symbol_info(bot.pair)
         tick = Decimal(str(contract.tick_size))
@@ -504,7 +514,9 @@ class ProductionApi:
             )
         if not current.trailing and current.take_profit > 0:
             raise ValueError("A fixed take profit is already configured")
-        expected = self.fading_take_profit_price(current)
+        with production_errors("break-even inputs"):
+            position = self.client.get_futures_position(current.pair)
+        expected = self.fading_take_profit_price(current, position)
         if target_price != expected:
             raise ValueError(
                 "Fee-adjusted one-tick take-profit target changed; reassess"

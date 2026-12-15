@@ -16,6 +16,7 @@ from agent.api.constants import MANAGED_MANUAL_BOT_NAMES
 from agent.api.exceptions import UnconfirmedWriteError
 from agent.api.production import ProductionApi
 from agent.api.utils import (
+    production_errors,
     safe_error_detail,
     validate_manual_bot,
 )
@@ -212,7 +213,11 @@ async def take_profit(
     ):
         return {"bot_id": str(bot.id), "symbol": bot.pair, "status": "not-eligible"}
     if break_even:
-        target_price = await asyncio.to_thread(api.break_even_price, bot)
+        with production_errors("break-even inputs"):
+            position = await asyncio.to_thread(
+                api.client.get_futures_position, bot.pair
+            )
+        target_price = await asyncio.to_thread(api.break_even_price, bot, position)
     elif percent is not None:
         if not isfinite(percent) or not 0 < percent <= 100:
             raise ValueError("Profit percentage must be above 0 and at most 100")

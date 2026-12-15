@@ -8,6 +8,9 @@ from time import time
 from typing import Literal
 from uuid import UUID
 
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
+    GetPositionDetailsResp,
+)
 from pybinbot import (
     BotBase,
     BotModel,
@@ -268,8 +271,13 @@ async def prepare_assessments(
             if opened > 0 and 0 <= time() * 1000 - opened <= 30 * 60 * 1000:
                 try:
                     evidence["fading_take_profit"] = {
+                        # Reuse the position this assessment has just read.
                         "target_price": await asyncio.to_thread(
-                            api.fading_take_profit_price, bot
+                            api.fading_take_profit_price,
+                            bot,
+                            GetPositionDetailsResp.model_validate(
+                                evidence["exchange_position"]
+                            ),
                         ),
                         "policy": "one tick beyond fee-adjusted break-even; requires supported recovery",
                     }
