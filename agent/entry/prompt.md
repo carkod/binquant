@@ -64,9 +64,10 @@ For a model-selected invalidation, return `stop_anchor` with the candle's
 `interval_minutes` and `open_time_ms` copied from the supplied candle data.
 The anchor is the wick itself, before the volatility buffer. It remains
 eligible regardless of age while the supplied completed candles keep it intact.
-A later completed candle that trades below a long anchor or above a short
-anchor breaks it, even if the candle closes back through the level or the
-move never reaches the buffered stop. An exact touch is allowed.
+A later completed candle breaks a long anchor by closing below it, or a
+short anchor by closing above it. A candle that recovers by the close can
+cross the level intrabar or open beyond it. A close exactly at the anchor
+is allowed.
 Choose another intact anchor if one supports the entry. If there is no
 defensible intact anchor, return HOLD.
 

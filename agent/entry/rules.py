@@ -636,7 +636,7 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
 def stop_anchor_issue(
     evidence: dict, position: Position, decision: EntryDecision
 ) -> str | None:
-    """Verify that the chosen wick is still intact in completed candle evidence."""
+    """Check whether a later completed candle closed beyond the anchor wick."""
     pullback = evidence.get("entry_pullback") or {}
     if "initial_stop" in pullback:
         interval = 5
@@ -668,10 +668,10 @@ def stop_anchor_issue(
         if any(
             row[0] >= anchor_closed_at
             and row[0] + duration <= cutoff
-            and (row[wick_index] - anchor_price) * direction < 0
+            and (row[4] - anchor_price) * direction < 0
             for row in context.get("recent_candles", ())
         ):
-            return f"A later completed {timeframe}m candle broke the stop anchor at {anchor_price:g}"
+            return f"A later completed {timeframe}m candle closed beyond the stop anchor at {anchor_price:g}"
     return None
 
 

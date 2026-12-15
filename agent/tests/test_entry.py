@@ -946,7 +946,7 @@ def decision(action="ENTER", entry=100, invalidation=95):
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
-def test_old_stop_anchor_is_eligible_until_a_completed_wick_breaks_it(position):
+def test_old_stop_anchor_is_eligible_until_a_completed_close_breaks_it(position):
     stamp = int(STAMP * 1000)
     opened_at = stamp - 7_200_000
     anchor = StopAnchor(interval_minutes=5, open_time_ms=opened_at)
@@ -971,10 +971,17 @@ def test_old_stop_anchor_is_eligible_until_a_completed_wick_breaks_it(position):
             "3": {"recent_candles": [later]},
         },
     }
-    assert "broke the stop anchor" in (
+    assert worker.stop_anchor_issue(evidence, position, proposal) is None
+    # A candle can open beyond the anchor and recover by its close.
+    later[1] = 95.5 if buy else 104.5
+    later[4] = 96 if buy else 104
+    assert worker.stop_anchor_issue(evidence, position, proposal) is None
+    later[1] = 100
+    later[4] = 95.5 if buy else 104.5
+    assert "closed beyond the stop anchor" in (
         worker.stop_anchor_issue(evidence, position, proposal) or ""
     )
-    # A forming candle cannot falsify an otherwise intact anchor. The exact retest is allowed.
+    # The same price on a forming candle cannot break the anchor.
     later[0] += 60_000
     assert worker.stop_anchor_issue(evidence, position, proposal) is None
 
@@ -982,7 +989,7 @@ def test_old_stop_anchor_is_eligible_until_a_completed_wick_breaks_it(position):
 @pytest.mark.asyncio
 async def test_broken_stop_anchor_holds_before_entry_creation(config, prepared):
     api, store, evidence = prepared
-    evidence["candles"]["5"]["recent_candles"][-1][3] = 95.5
+    evidence["candles"]["5"]["recent_candles"][-1][3:5] = [95.5, 95.75]
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
     telegram = Mock(send_message=AsyncMock())
 
@@ -991,7 +998,7 @@ async def test_broken_stop_anchor_holds_before_entry_creation(config, prepared):
     )
 
     assert outcome["action"] == "HOLD"
-    assert "broke the stop anchor" in outcome["reason"]
+    assert "closed beyond the stop anchor" in outcome["reason"]
     assert store.previous_decision(SYMBOL)["action"] == "HOLD"
     api.entry_parameters.assert_not_called()
     api.open_entry.assert_not_called()
