@@ -183,6 +183,7 @@ def entry_eligibility_deadline(evidence: dict) -> float:
     cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
     if cvd_at is None:
         raise ValueError("Entry CVD observation time unavailable")
+    context_minutes = evidence.get("entry_context_interval", 15)
     deadlines = [
         evidence["captured_at"] + 180,
         evidence["candidate"]["snapshot_recorded_at"] + 900,
@@ -194,7 +195,9 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         ),
         evidence["liquidity"]["book"]["exchange_at"] + 180,
         evidence["liquidity"]["tape"]["newest_at"] + 180,
-        evidence["candles"]["15"]["last_closed_at"] + 1020,
+        evidence["candles"][str(context_minutes)]["last_closed_at"]
+        + context_minutes * 60
+        + 60,
     ]
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)
@@ -633,30 +636,15 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
     return result
 
 
-def stop_anchor_issue(
-    evidence: dict, position: Position, decision: EntryDecision
+def _buffered_anchor_issue(
+    evidence: dict,
+    position: Position,
+    interval: int,
+    opened_at: int | float | None,
+    stop: float | None,
 ) -> str | None:
-    """Check whether a later completed candle closed beyond the anchor wick."""
-    pullback = evidence.get("entry_pullback") or {}
-    using_pullback_stop = decision.stop_anchor is None and "initial_stop" in pullback
-    if using_pullback_stop:
-        interval = 5
-        opened_at = pullback.get("anchor_open_time_ms")
-        stop = pullback["initial_stop"]
-    elif (anchor := decision.stop_anchor) is not None:
-        interval = anchor.interval_minutes
-        opened_at = anchor.open_time_ms
-        stop = decision.invalidation_price
-    else:
-        return "The entry requires a verifiable stop anchor"
     if opened_at is None or stop is None:
         return "The entry requires a verifiable stop anchor"
-    if using_pullback_stop and (
-        decision.invalidation_price is None
-        or not isclose(decision.invalidation_price, stop, rel_tol=1e-10)
-    ):
-        return "The invalidation price must match the prepared 5m stop"
-
     candles = evidence["candles"]
     anchor_closed_at = opened_at + interval * 60_000
     cutoff = evidence.get("assembled_at", evidence["captured_at"]) * 1000
@@ -677,16 +665,47 @@ def stop_anchor_issue(
             for row in context.get("recent_candles", ())
         ):
             return f"A later completed {timeframe}m candle closed beyond the stop anchor at {anchor_price:g}"
-    anchors = evidence.get("stop_anchors")
-    if (
-        anchors is not None
-        and not using_pullback_stop
-        and not any(
-            anchor["open_time"] == opened_at
-            for anchor in anchors.get(str(interval), ())
-        )
+    return None
+
+
+def stop_anchor_issue(
+    evidence: dict, position: Position, decision: EntryDecision
+) -> str | None:
+    """Validate the prepared 5m setup and the selected initial stop independently."""
+    pullback = evidence.get("entry_pullback") or {}
+    prepared_stop = pullback.get("initial_stop")
+    if "initial_stop" in pullback:
+        if issue := _buffered_anchor_issue(
+            evidence, position, 5, pullback.get("anchor_open_time_ms"), prepared_stop
+        ):
+            return f"The prepared 5m entry setup is invalid. {issue}"
+
+    anchor = decision.stop_anchor
+    if anchor is None:
+        if prepared_stop is None:
+            return "The entry requires a verifiable stop anchor"
+        if decision.invalidation_price is None or not isclose(
+            decision.invalidation_price, prepared_stop, rel_tol=1e-10
+        ):
+            return "The invalidation price must match the prepared 5m stop"
+        return None
+
+    if issue := _buffered_anchor_issue(
+        evidence,
+        position,
+        anchor.interval_minutes,
+        anchor.open_time_ms,
+        decision.invalidation_price,
     ):
-        return "The initial stop must use a confirmed, intact 3m, 5m or 15m swing"
+        return issue
+    anchors = evidence.get("stop_anchors")
+    if anchors is not None and not any(
+        swing["open_time"] == anchor.open_time_ms
+        for swing in anchors.get(str(anchor.interval_minutes), ())
+    ):
+        return (
+            "The initial stop must use an intact swing or range from completed candles"
+        )
     return None
 
 

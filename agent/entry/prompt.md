@@ -49,23 +49,30 @@ unsupported observations, the crossing counts and main risks.
 Choose a current actionable entry using fresh ask for longs or bid for shorts.
 After you propose the entry, the worker can add one point for proximity to
 a refreshed KuCoin quote. Return the prepared score without this point.
-Choose the initial stop using `stop_anchors` in 3m, 5m, then 15m order. A
+Choose the initial stop using `stop_anchors` in 3m, 5m, 15m, then 30m order. A
 missing timeframe has insufficient completed candle data, and an empty list
 means no confirmed intact swing. Within the first timeframe with a usable
 swing, prefer a nearby low for a long or high for a short whose break would
 invalidate the setup. Check that the swing fits the 5m pullback or continuation
 when one is required, and the broader 15m context. Fall back only when the
 shorter interval is unavailable or its candidates sit inside ordinary
-pullback noise or otherwise fail to support the setup.
+pullback noise or otherwise fail to support the setup. Use 30m for broader
+context when the 15m snapshot is unavailable.
 At the 5m step, also consider `entry_pullback.initial_stop` when supplied.
 It is already buffered beyond the confirmed 5m entry setup. To select it,
 return that price as invalidation and set `stop_anchor` to null.
+HOLD if a later completed candle closes through the prepared 5m setup wick,
+including when a different swing would support an initial stop.
 For a swing from `stop_anchors`, return its `interval_minutes` and copy
 `open_time` as `open_time_ms`. The listed price is the wick. Place the stop
 beyond it with a buffer supported by recent ranges, ATR and spread. A later
 completed close through the wick breaks the anchor. Intrabar crosses and
-closes exactly at the anchor are allowed. Explain any fallback and report the
-chosen wick, buffer and stop. HOLD when no timeframe supports an intact stop.
+closes exactly at the anchor are allowed. If no confirmed swing or prepared
+stop supports the entry, consider candles marked `range_fallback` in the same
+timeframe order. They mark the protective extreme of five consecutive
+completed candles and still need a volatility buffer. Explain any fallback
+and report the chosen wick, buffer and stop. HOLD when no timeframe supports
+an intact stop.
 
 Long invalidation must be below entry; short invalidation above it. A distant
 invalidation lowers conviction; it is not an additional exclusion. Never fabricate

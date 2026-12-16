@@ -9,7 +9,9 @@ from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.shared.utils import position_direction
 
 STOP_TIMEFRAMES = (3, 5, 15)
+ENTRY_STOP_TIMEFRAMES = (*STOP_TIMEFRAMES, 30)
 MAX_STOP_ANCHORS = 8
+ENTRY_STOP_RANGE_BARS = 5
 
 
 def stop_anchors(
@@ -17,6 +19,7 @@ def stop_anchors(
     position: Position,
     *,
     intervals: Iterable[int] = STOP_TIMEFRAMES,
+    include_range_fallback: bool = False,
 ) -> dict:
     """List intact wicks newest first, leaving volatility buffers to the model."""
     candles = evidence["candles"]
@@ -54,5 +57,22 @@ def stop_anchors(
             intact.append({"open_time": opened_at, "price": price})
             if len(intact) == MAX_STOP_ANCHORS:
                 break
+        if include_range_fallback and len(rows) >= ENTRY_STOP_RANGE_BARS:
+            recent = rows[-ENTRY_STOP_RANGE_BARS:]
+            if all(
+                right[0] - left[0] == interval_ms for left, right in pairwise(recent)
+            ):
+                extreme = min(
+                    reversed(recent), key=lambda row: row[wick_index] * direction
+                )
+                opened_at, price = extreme[0], extreme[wick_index]
+                if not any(
+                    closed_at > opened_at + interval_ms
+                    and (close - price) * direction < 0
+                    for closed_at, close in closes
+                ) and all(anchor["open_time"] != opened_at for anchor in intact):
+                    intact.append(
+                        {"open_time": opened_at, "price": price, "range_fallback": True}
+                    )
         anchors[str(minutes)] = intact
     return anchors

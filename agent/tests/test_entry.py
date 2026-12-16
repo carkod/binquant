@@ -1134,7 +1134,7 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "interval,wick,stop",
-    [(3, 98, 97.5), (5, 96, 95), (15, 93, 92)],
+    [(3, 98, 97.5), (5, 96, 95), (15, 93, 92), (30, 91, 90)],
 )
 async def test_entry_sends_buffered_swing_stop_for_the_selected_timeframe(
     config, prepared, interval, wick, stop
@@ -1165,6 +1165,47 @@ async def test_entry_sends_buffered_swing_stop_for_the_selected_timeframe(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("later_close", [95.5, 96.5])
+async def test_alternate_stop_cannot_bypass_a_broken_5m_setup(
+    config, prepared, later_close
+):
+    api, store, evidence = prepared
+    opened_at = int((STAMP - 1800) * 1000)
+    evidence["entry_pullback"] = {
+        "hold": False,
+        "stretched": True,
+        "anchor_open_time_ms": ANCHOR_OPEN_MS,
+        "initial_stop": 95,
+        "trigger": 99.5,
+        "max_chase": 1,
+    }
+    evidence["candles"]["15"]["recent_candles"] = [[opened_at, 99, 100, 94, 99, 100]]
+    evidence["candles"]["1"] = {
+        "recent_candles": [[int((STAMP - 120) * 1000), 97, 98, 95, later_close, 100]]
+    }
+    evidence["stop_anchors"] = {"15": [{"open_time": opened_at, "price": 94}]}
+    api.entry_executable_quote.return_value = 100
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    choice = decision(invalidation=93).model_copy(
+        update={"stop_anchor": StopAnchor(interval_minutes=15, open_time_ms=opened_at)}
+    )
+
+    result = await worker.submit_entry(
+        config, api, store, Mock(send_message=AsyncMock()), SYMBOL, choice
+    )
+
+    if later_close < 96:
+        assert result["action"] == "HOLD"
+        assert "1m candle closed beyond the stop anchor at 96" in result["reason"]
+        api.entry_parameters.assert_not_called()
+        api.open_entry.assert_not_called()
+    else:
+        assert result["action"] == "ENTER"
+        assert api.entry_parameters.call_args.args[3] == 93
+        api.open_entry.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_entry_holds_when_the_selected_candle_is_not_a_confirmed_anchor(
     config, prepared
 ):
@@ -1175,7 +1216,7 @@ async def test_entry_holds_when_the_selected_candle_is_not_a_confirmed_anchor(
     result = await worker.submit_entry(config, api, store, Mock(), SYMBOL, decision())
 
     assert result["action"] == "HOLD"
-    assert "confirmed, intact" in result["reason"]
+    assert "intact swing or range" in result["reason"]
     api.open_entry.assert_not_called()
 
 

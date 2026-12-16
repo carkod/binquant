@@ -176,8 +176,9 @@ available for locally observed snapshots. These rules apply to the local agent.
 Stretched entries wait for a completed 5m pullback and a resumption close
 while the executable quote stays near the trigger. An intact 5m swing inside
 confirmed 15m structure can support continuation near the latest 5m close.
-Initial stops use confirmed, intact swings in 3m, 5m, then 15m order,
-including the buffered 5m pullback or continuation stop when available.
+Initial stops use confirmed, intact swings in 3m, 5m, 15m, then 30m order,
+including the buffered 5m pullback or continuation stop when available. A recent
+range of five completed candles can supply an anchor when no swing fits.
 The local worker uses the configured base order size as margin,
 estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin

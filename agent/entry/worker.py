@@ -60,7 +60,7 @@ from agent.api.constants import (
 from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
-from agent.shared.stop_anchors import STOP_TIMEFRAMES, stop_anchors
+from agent.shared.stop_anchors import ENTRY_STOP_TIMEFRAMES, stop_anchors
 from agent.shared.utils import position_direction
 
 logger = logging.getLogger(__name__)
@@ -417,10 +417,20 @@ async def prepare_entries(
                                 "error": candle_data.get("error", "Unavailable"),
                             }
                             continue
-                        market.sources[f"candles_{minutes}"] = MarketObservation(
+                        source = f"candles_{minutes}"
+                        observation = MarketObservation(
                             observed_at=candle_data["observed_at"],
                             data=candle_data["data"],
                         )
+                        fallback_market = market.model_copy(
+                            update={"sources": {**market.sources, source: observation}}
+                        )
+                        now = time()
+                        if has_recent_candles(
+                            market, minutes, now
+                        ) and not has_recent_candles(fallback_market, minutes, now):
+                            continue
+                        market.sources[source] = observation
                         candle_fallbacks[str(minutes)] = {
                             "source": "kucoin_futures_uta",
                             "interval": candle_data["source_interval"],
@@ -467,8 +477,14 @@ async def prepare_entries(
                     )
                     evidence["price_crossings"] = crossings
                     blockers.extend(crossings["blockers"])
-                    pattern = entry_structure(
-                        market.sources["candles_15"].data, candidate["position"], time()
+                    pattern = (
+                        entry_structure(
+                            market.sources["candles_15"].data,
+                            candidate["position"],
+                            time(),
+                        )
+                        if evidence.get("entry_context_interval", 15) == 15
+                        else None
                     )
                     evidence["entry_structure"] = pattern
                     pullback = entry_pullback(evidence, candidate["position"], time())
@@ -479,9 +495,10 @@ async def prepare_entries(
                         candidate["position"],
                         intervals=(
                             minutes
-                            for minutes in STOP_TIMEFRAMES
+                            for minutes in ENTRY_STOP_TIMEFRAMES
                             if has_recent_candles(market, minutes, now)
                         ),
+                        include_range_fallback=True,
                     )
                     if pullback["hold"]:
                         blockers.append(

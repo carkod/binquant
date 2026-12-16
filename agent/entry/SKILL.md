@@ -137,9 +137,12 @@ created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
 
-Initial stop reviews check confirmed, intact swings in 3m, 5m and 15m order.
+Initial stop reviews check confirmed, intact swings in 3m, 5m, 15m and 30m order.
 The completed 5m pullback or continuation stop remains a 5m candidate when prepared.
-The worker checks the selected wick against later completed closes before submission.
+If no swing supports the setup, consider the intact extreme of the latest five
+consecutive completed candles in the same timeframe order. The worker checks
+the selected wick against later completed closes before submission. It uses
+30m for broader entry context when the 15m history is unavailable.
 
 Crossing rejections follow the decision policy in `prompt.md`. A candidate that
 fails the 15m crossing threshold is held with the six-hour counts in its reason and no Telegram message is sent
