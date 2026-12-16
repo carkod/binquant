@@ -155,8 +155,8 @@ Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
-| Clean six-hour price crossings (15m and 3m) | 17 |
-| Clean six-hour 5m crossings and aligned live price | 6 |
+| Clean six-hour price crossings on 15m candles | 17 |
+| Aligned live price versus the last completed candle | 6 |
 | Market breadth | 14 |
 | Book pressure, recent tape and symbol CVD | 12 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
@@ -176,8 +176,10 @@ available for locally observed snapshots. These rules apply to the local agent.
 Stretched entries wait for a completed 5m pullback and a resumption close
 while the executable quote stays near the trigger. An intact 5m swing inside
 confirmed 15m structure can support continuation near the latest 5m close.
-The buffered 5m wick sets the initial stop when it agrees with the 15m
-structure. The local worker uses the configured base order size as margin,
+Initial stops use confirmed, intact swings in 3m, 5m, 15m, then 30m order,
+including the buffered 5m pullback or continuation stop when available. A recent
+range of five completed candles can supply an anchor when no swing fits.
+The local worker uses the configured base order size as margin,
 estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin
 and enough notional for one contract lot.
@@ -191,16 +193,16 @@ widening must fit the recorded budget and the current 1.50 USDT budget
 Exit assessments review emergency stops against confirmed, intact swings in
 3m, 5m, then 15m order. They require 15m trend context and all three intervals
 for trailing or fading take-profit changes. The 1h and daily snapshots give
-broader context. Entry assessments use 5m, 15m, 1h and
-daily candles. Binbot snapshots are primary; when required candles are missing,
+broader context. Binbot snapshots are primary. When required candles are missing,
 stale or incomplete, the workers query KuCoin's public UTA futures Kline
 endpoint for native intervals. Candles are never aggregated or reconstructed.
 Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
 candle history remain visible as blockers or unknown evidence.
 
-At least three known 15m crossings reject the candidate. The 5m award requires
-fewer than three crossings and live price holding the intended direction.
+At least three known 15m crossings reject the candidate. The crossing check
+uses the latest six hours of completed 15m candles. Live price alignment
+earns points when price holds the intended direction.
 Unknown counts or unavailable drift earn zero for that combined rule. After the
 model proposes a price, the worker awards one point when the snapped entry
 is within the larger of 25 bps or one tick of a fresh KuCoin ask for a long or

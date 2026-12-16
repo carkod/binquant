@@ -108,9 +108,9 @@ Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
 listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
-earns no points. Scores start at zero. Clean 15m and 3m crossings can earn
-17 points, breadth 14, and flow 12. Clean 5m crossings and aligned live price
-can earn six points together when both observations are available. Other points
+earns no points. Scores start at zero. The six-hour 15m crossing count can earn
+17 points, breadth 14, and flow 12. Aligned live price can earn six points.
+Other points
 come from trend, liquidity,
 ranking and entry quality. See the [decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is
@@ -136,6 +136,13 @@ The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
+
+Initial stop reviews check confirmed, intact swings in 3m, 5m, 15m and 30m order.
+The completed 5m pullback or continuation stop remains a 5m candidate when prepared.
+If no swing supports the setup, consider the intact extreme of the latest five
+consecutive completed candles in the same timeframe order. The worker checks
+the selected wick against later completed closes before submission. It uses
+30m for broader entry context when the 15m history is unavailable.
 
 Crossing rejections follow the decision policy in `prompt.md`. A candidate that
 fails the 15m crossing threshold is held with the six-hour counts in its reason and no Telegram message is sent

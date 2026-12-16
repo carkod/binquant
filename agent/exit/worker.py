@@ -29,7 +29,7 @@ from agent.exit.proposals import (
     exit_parameters,
 )
 from agent.exit.risk import check_stop_widening
-from agent.exit.structure import STOP_TIMEFRAMES, stop_anchors
+from agent.shared.stop_anchors import STOP_TIMEFRAMES, stop_anchors
 from agent.shared.config import (
     APPROVAL_TIMEOUT_SECONDS,
     Config,

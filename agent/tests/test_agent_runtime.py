@@ -334,6 +334,33 @@ async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fresh_30m", [True, False])
+async def test_entry_context_can_fall_back_to_30m_when_15m_is_missing(fresh_30m):
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    set_exchange_position(api, "XBTUSDTM", 0)
+    snapshot = market_snapshot(now)
+    del snapshot.sources["candles_15"]
+    snapshot.sources["candles_30"] = MarketObservation(
+        observed_at=now,
+        data=candle_rows(now if fresh_30m else now - 3600, 30),
+    )
+
+    evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
+
+    if fresh_30m:
+        assert evidence["entry_context_interval"] == 30
+        assert evidence["blockers"] == []
+    else:
+        assert "entry_context_interval" not in evidence
+        assert (
+            "Recent, sufficiently complete 15m or 30m candles are required"
+            in (evidence["blockers"])
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("minutes", [3, 5, 15])
 @pytest.mark.parametrize(
     "invalid", ["missing", "failed", "future", "stale", "short_history", "gapped"]

@@ -53,33 +53,29 @@ WEEKLY_REPORT_ASSET_FIELDS = (
 )
 
 
-def price_crossing_quality(
-    raw_candles: dict[int, list], price: float, now: float
-) -> dict:
-    """Count crossings on native completed bars and enforce the known 15m limit."""
-    counts: dict[str, int | None] = {}
+def price_crossing_quality(raw_candles: list, price: float, now: float) -> dict:
+    """Count six-hour crossings using completed native 15m candles."""
+    minutes = 15
     blockers = []
-    for minutes in (15, 5, 3):
-        try:
-            rows = completed_candles(raw_candles.get(minutes, []), minutes, now)
-            frame = DataFrame(
-                rows, columns=["open_time", "open", "high", "low", "close", "volume"]
-            )
-            frame["close_time"] = frame["open_time"] + minutes * 60_000 - 1
-            count = price_crossings_six_hours(
-                frame, price, now_ms=now * 1000, interval_ms=minutes * 60_000
-            )
-        except TypeError, ValueError, OverflowError:
-            count = None
-        counts[str(minutes)] = count
-        if minutes == 15 and count is not None and count >= PRICE_CROSSING_LIMIT:
-            blockers.append(
-                f"15m six-hour price crossings: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
-            )
+    try:
+        rows = completed_candles(raw_candles, minutes, now)
+        frame = DataFrame(
+            rows, columns=["open_time", "open", "high", "low", "close", "volume"]
+        )
+        frame["close_time"] = frame["open_time"] + minutes * 60_000 - 1
+        count = price_crossings_six_hours(
+            frame, price, now_ms=now * 1000, interval_ms=minutes * 60_000
+        )
+    except TypeError, ValueError, OverflowError:
+        count = None
+    if count is not None and count >= PRICE_CROSSING_LIMIT:
+        blockers.append(
+            f"15m six-hour price crossings: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
+        )
     return {
         "price": price,
         "lookback_hours": 6,
-        "counts": counts,
+        "counts": {"15": count},
         "blocked": bool(blockers),
         "blockers": blockers,
     }
@@ -183,6 +179,7 @@ def entry_eligibility_deadline(evidence: dict) -> float:
     cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
     if cvd_at is None:
         raise ValueError("Entry CVD observation time unavailable")
+    context_minutes = evidence.get("entry_context_interval", 15)
     deadlines = [
         evidence["captured_at"] + 180,
         evidence["candidate"]["snapshot_recorded_at"] + 900,
@@ -194,7 +191,9 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         ),
         evidence["liquidity"]["book"]["exchange_at"] + 180,
         evidence["liquidity"]["tape"]["newest_at"] + 180,
-        evidence["candles"]["15"]["last_closed_at"] + 1020,
+        evidence["candles"][str(context_minutes)]["last_closed_at"]
+        + context_minutes * 60
+        + 60,
     ]
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)
@@ -633,24 +632,15 @@ def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
     return result
 
 
-def stop_anchor_issue(
-    evidence: dict, position: Position, decision: EntryDecision
+def _buffered_anchor_issue(
+    evidence: dict,
+    position: Position,
+    interval: int,
+    opened_at: int | float | None,
+    stop: float | None,
 ) -> str | None:
-    """Check whether a later completed candle closed beyond the anchor wick."""
-    pullback = evidence.get("entry_pullback") or {}
-    if "initial_stop" in pullback:
-        interval = 5
-        opened_at = pullback.get("anchor_open_time_ms")
-        stop = pullback["initial_stop"]
-    elif (anchor := decision.stop_anchor) is not None:
-        interval = anchor.interval_minutes
-        opened_at = anchor.open_time_ms
-        stop = decision.invalidation_price
-    else:
-        return "The entry requires a verifiable stop anchor"
     if opened_at is None or stop is None:
         return "The entry requires a verifiable stop anchor"
-
     candles = evidence["candles"]
     anchor_closed_at = opened_at + interval * 60_000
     cutoff = evidence.get("assembled_at", evidence["captured_at"]) * 1000
@@ -666,12 +656,52 @@ def stop_anchor_issue(
     for timeframe, context in candles.items():
         duration = int(timeframe) * 60_000
         if any(
-            row[0] >= anchor_closed_at
-            and row[0] + duration <= cutoff
+            anchor_closed_at < row[0] + duration <= cutoff
             and (row[4] - anchor_price) * direction < 0
             for row in context.get("recent_candles", ())
         ):
             return f"A later completed {timeframe}m candle closed beyond the stop anchor at {anchor_price:g}"
+    return None
+
+
+def stop_anchor_issue(
+    evidence: dict, position: Position, decision: EntryDecision
+) -> str | None:
+    """Validate the prepared 5m setup and the selected initial stop independently."""
+    pullback = evidence.get("entry_pullback") or {}
+    prepared_stop = pullback.get("initial_stop")
+    if "initial_stop" in pullback:
+        if issue := _buffered_anchor_issue(
+            evidence, position, 5, pullback.get("anchor_open_time_ms"), prepared_stop
+        ):
+            return f"The prepared 5m entry setup is invalid. {issue}"
+
+    anchor = decision.stop_anchor
+    if anchor is None:
+        if prepared_stop is None:
+            return "The entry requires a verifiable stop anchor"
+        if decision.invalidation_price is None or not isclose(
+            decision.invalidation_price, prepared_stop, rel_tol=1e-10
+        ):
+            return "The invalidation price must match the prepared 5m stop"
+        return None
+
+    if issue := _buffered_anchor_issue(
+        evidence,
+        position,
+        anchor.interval_minutes,
+        anchor.open_time_ms,
+        decision.invalidation_price,
+    ):
+        return issue
+    anchors = evidence.get("stop_anchors")
+    if anchors is not None and not any(
+        swing["open_time"] == anchor.open_time_ms
+        for swing in anchors.get(str(anchor.interval_minutes), ())
+    ):
+        return (
+            "The initial stop must use an intact swing or range from completed candles"
+        )
     return None
 
 
@@ -746,20 +776,16 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
 
     awards = {
         "15m crossings": (
-            award(12, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
-            12,
+            award(17, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
+            17,
         ),
-        "5m continuation and live price": (
+        "Live price alignment": (
             award(
                 6,
-                counts.get("5") in range(PRICE_CROSSING_LIMIT)
-                and isinstance(drift, (int, float))
-                and isfinite(drift)
-                and drift >= 0,
+                isinstance(drift, (int, float)) and isfinite(drift) and drift >= 0,
             ),
             6,
         ),
-        "3m crossings": (award(5, counts.get("3") in range(PRICE_CROSSING_LIMIT)), 5),
         "Market breadth": (award(14, breadth.get("position") == position), 14),
         "Book pressure": (award(4, votes["book_pressure"]), 4),
         "Recent tape": (

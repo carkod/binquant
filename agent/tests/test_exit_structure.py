@@ -1,7 +1,7 @@
 import pytest
 from pybinbot import Position
 
-from agent.exit.structure import stop_anchors
+from agent.shared.stop_anchors import stop_anchors
 from agent.shared.analysis import structure
 
 
@@ -69,3 +69,21 @@ def test_broken_newer_swings_do_not_crowd_out_an_older_intact_swing():
     assert stop_anchors({"candles": candles}, Position.short)["3"] == [
         {"open_time": 360_000, "price": 101}
     ]
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_entry_range_fallback_uses_only_consecutive_30m_candles(gap):
+    rows = candle_series(30, [100, 101, 102, 103, 104], [98, 99, 100, 101, 102])
+    if gap:
+        rows[-1][0] += 1_800_000
+
+    anchors = stop_anchors(
+        {"candles": {"30": snapshot(rows)}},
+        Position.short,
+        intervals=(30,),
+        range_intervals=(30,),
+    )
+
+    assert anchors["30"] == (
+        [] if gap else [{"open_time": 7_200_000, "price": 104, "range_fallback": True}]
+    )

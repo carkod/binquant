@@ -1113,7 +1113,7 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
         api,
         SYMBOL,
         "long",
-        decision(),
+        decision(invalidation=98).model_copy(update={"stop_anchor": None}),
         evidence,
     )
     assert proposal.invalidation_price == 98
@@ -1129,6 +1129,95 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
         max_chase=1,
         stretch_limit=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "interval,wick,stop",
+    [(3, 98, 97.5), (5, 96, 95), (15, 93, 92), (30, 91, 90)],
+)
+async def test_entry_sends_buffered_swing_stop_for_the_selected_timeframe(
+    config, prepared, interval, wick, stop
+):
+    api, store, evidence = prepared
+    opened_at = int((STAMP - 1800) * 1000)
+    evidence["candles"].setdefault(str(interval), {}).setdefault(
+        "recent_candles", []
+    ).insert(0, [opened_at, 99, 100, wick, 99, 100])
+    evidence["stop_anchors"] = {
+        str(interval): [{"open_time": opened_at, "price": wick}]
+    }
+    if interval == 3:
+        evidence["entry_pullback"]["initial_stop"] = 95
+        evidence["entry_pullback"]["anchor_open_time_ms"] = ANCHOR_OPEN_MS
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+    choice = decision(invalidation=stop).model_copy(
+        update={
+            "stop_anchor": StopAnchor(interval_minutes=interval, open_time_ms=opened_at)
+        }
+    )
+
+    await worker.submit_entry(config, api, store, telegram, SYMBOL, choice)
+
+    assert api.entry_parameters.call_args.args[3] == stop
+    api.open_entry.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_close", [95.5, 96.5])
+async def test_alternate_stop_cannot_bypass_a_broken_5m_setup(
+    config, prepared, later_close
+):
+    api, store, evidence = prepared
+    opened_at = int((STAMP - 1800) * 1000)
+    evidence["entry_pullback"] = {
+        "hold": False,
+        "stretched": True,
+        "anchor_open_time_ms": ANCHOR_OPEN_MS,
+        "initial_stop": 95,
+        "trigger": 99.5,
+        "max_chase": 1,
+    }
+    evidence["candles"]["15"]["recent_candles"] = [[opened_at, 99, 100, 94, 99, 100]]
+    evidence["candles"]["1"] = {
+        "recent_candles": [[int((STAMP - 120) * 1000), 97, 98, 95, later_close, 100]]
+    }
+    evidence["stop_anchors"] = {"15": [{"open_time": opened_at, "price": 94}]}
+    api.entry_executable_quote.return_value = 100
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    choice = decision(invalidation=93).model_copy(
+        update={"stop_anchor": StopAnchor(interval_minutes=15, open_time_ms=opened_at)}
+    )
+
+    result = await worker.submit_entry(
+        config, api, store, Mock(send_message=AsyncMock()), SYMBOL, choice
+    )
+
+    if later_close < 96:
+        assert result["action"] == "HOLD"
+        assert "1m candle closed beyond the stop anchor at 96" in result["reason"]
+        api.entry_parameters.assert_not_called()
+        api.open_entry.assert_not_called()
+    else:
+        assert result["action"] == "ENTER"
+        assert api.entry_parameters.call_args.args[3] == 93
+        api.open_entry.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_entry_holds_when_the_selected_candle_is_not_a_confirmed_anchor(
+    config, prepared
+):
+    api, store, evidence = prepared
+    evidence["stop_anchors"] = {"5": [], "15": []}
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    result = await worker.submit_entry(config, api, store, Mock(), SYMBOL, decision())
+
+    assert result["action"] == "HOLD"
+    assert "intact swing or range" in result["reason"]
+    api.open_entry.assert_not_called()
 
 
 def test_continuation_requires_intact_5m_swing_inside_confirmed_15m_structure():
@@ -2167,12 +2256,13 @@ def test_supported_setup_factors_earn_89_before_the_entry_quote_bonus(
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
     )
-    crossings = score["15m crossings"]["earned"] + score["3m crossings"]["earned"]
+    crossings = score["15m crossings"]["earned"]
     assert crossings > flow and score["Market breadth"]["earned"] > flow
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):
-    reward_evidence["price_crossings"]["counts"] = {"15": None, "5": 6, "3": None}
+    reward_evidence["price_crossings"]["counts"] = {"15": None}
+    reward_evidence["price_action_quality"]["drift_vs_last_close_pct"] = -0.1
     reward_evidence["entry_breadth"]["position"] = "short"
     reward_evidence["entry_confirmation"]["votes"]["book_pressure"] = False
     reward_evidence["liquidity"]["tape"]["count"] = 19
@@ -2184,8 +2274,7 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
     assert score["Recent tape"]["earned"] == 2
     for factor in (
         "15m crossings",
-        "5m continuation and live price",
-        "3m crossings",
+        "Live price alignment",
         "Market breadth",
         "Book pressure",
         "Directional leaderboard",
@@ -2197,13 +2286,11 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
 
 
 @pytest.mark.parametrize(
-    "crossings,drift,points",
-    [(2, 0.0, 6), (2, -0.1, 0), (3, 0.1, 0), (None, 0.1, 0), (2, None, 0)],
+    "drift,points",
+    [(0.0, 6), (-0.1, 0), (0.1, 6), (None, 0)],
 )
-def test_5m_continuation_requires_both_crossings_and_live_drift(
-    reward_evidence, crossings, drift, points
-):
-    reward_evidence["price_crossings"]["counts"]["5"] = crossings
+def test_live_price_alignment_requires_supportive_drift(reward_evidence, drift, points):
+    reward_evidence["price_crossings"]["counts"] = {"15": None}
     reward_evidence["price_action_quality"]["drift_vs_last_close_pct"] = drift
     score = entry_score_breakdown(reward_evidence)
-    assert score["5m continuation and live price"]["earned"] == points
+    assert score["Live price alignment"]["earned"] == points

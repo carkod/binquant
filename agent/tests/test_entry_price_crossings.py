@@ -35,20 +35,9 @@ def candles(minutes, count):
     "count,blocked", [(0, False), (2, False), (3, True), (4, True)]
 )
 def test_fifteen_minute_threshold(count, blocked):
-    result = price_crossing_quality({15: candles(15, count)}, 110, STAMP)
+    result = price_crossing_quality(candles(15, count), 110, STAMP)
     assert result["counts"]["15"] == count
     assert result["blocked"] is blocked
-
-
-@pytest.mark.parametrize("count", [2, 3, 6, 120])
-def test_short_interval_crossing_counts_never_hard_block(count):
-    result = price_crossing_quality(
-        {15: candles(15, 2), 5: candles(5, min(count, 72)), 3: candles(3, count)},
-        110,
-        STAMP,
-    )
-    assert not result["blocked"]
-    assert result["counts"] == {"15": 2, "5": min(count, 72), "3": count}
 
 
 @pytest.mark.parametrize("missing", ["gap", "stale", "empty"])
@@ -60,15 +49,9 @@ def test_unknown_fifteen_minute_crossings_are_recorded_as_unknown(missing):
         rows = [[row[0] - 900_000, *row[1:]] for row in rows]
     else:
         rows = []
-    result = price_crossing_quality({15: rows}, 110, STAMP)
+    result = price_crossing_quality(rows, 110, STAMP)
     assert result["counts"]["15"] is None
     assert not result["blocked"] and result["blockers"] == []
-
-
-def test_unknown_short_intervals_cost_nothing():
-    result = price_crossing_quality({15: candles(15, 2)}, 110, STAMP)
-    assert result["counts"] == {"15": 2, "5": None, "3": None}
-    assert not result["blocked"]
 
 
 def test_a_gap_that_closes_on_the_price_is_undercounted_never_overcounted():
@@ -84,7 +67,7 @@ def test_a_gap_that_closes_on_the_price_is_undercounted_never_overcounted():
         row[1:5] = [98, 98.5, 97.5, 98]
     rows[-1][1:5] = [101, 102, 100, 100]
 
-    result = price_crossing_quality({15: rows}, 100, STAMP)
+    result = price_crossing_quality(rows, 100, STAMP)
 
     assert result["counts"]["15"] == 0
     assert not result["blocked"]
@@ -94,20 +77,21 @@ def test_forming_candles_are_excluded_and_input_is_preserved():
     rows = candles(15, 2)
     rows.append([STAMP * 1000, 110, 111, 109, 110, 20])
     original = deepcopy(rows)
-    result = price_crossing_quality({15: rows}, 110, STAMP)
+    result = price_crossing_quality(rows, 110, STAMP)
     assert result["counts"]["15"] == 2
     assert not result["blocked"]
     assert rows == original
 
 
-def preparation(tmp_path, monkeypatch, counts, *, remove=()):
+def preparation(tmp_path, monkeypatch, counts, *, remove=(), public_fallback=False):
     """An API whose final six hours hold `counts` crossings per interval."""
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
     monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
     monkeypatch.setattr(worker, "stop_anchor_issue", lambda *_: None)
-    api = Mock()
+    api = Mock(spec=worker.ProductionApi) if public_fallback else Mock()
+    api.client = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
@@ -153,7 +137,7 @@ async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitte
     crossings = saved_evidence()["price_crossings"]
     assert crossings["counts"]["15"] == 2
     assert crossings["blocked"] is False
-    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == 12
+    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == 17
     chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
     outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
     assert outcome["status"] == "recorded" and outcome["action"] == "ENTER"
@@ -176,41 +160,18 @@ async def test_the_fifteen_minute_threshold_holds_the_candidate_without_a_notice
 
 
 @pytest.mark.asyncio
-async def test_short_interval_crossings_lower_the_score_and_are_saved(
-    tmp_path, monkeypatch
-):
+async def test_short_interval_crossings_do_not_change_scoring(tmp_path, monkeypatch):
     api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 0, 3: 0})
     await worker.prepare_entries(api, store)
     baseline = saved_evidence()["score"]
 
-    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 6, 3: 0})
+    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 6, 3: 6})
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "ready"
     evidence = saved_evidence()
-    crossings = evidence["price_crossings"]
-    assert crossings["counts"]["5"] == 6
-    assert evidence["score"] == baseline - 6
-    assert evidence["score_breakdown"]["5m continuation and live price"] == {
-        "earned": 0,
-        "possible": 6,
-    }
-
-
-@pytest.mark.asyncio
-async def test_both_short_crossing_windows_can_earn_zero_without_a_hard_block(
-    tmp_path, monkeypatch
-):
-    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 6, 3: 6})
-
-    result = await worker.prepare_entries(api, store)
-
-    assert result[0]["status"] == "ready"
-    breakdown = saved_evidence()["score_breakdown"]
-    assert breakdown["15m crossings"]["earned"] == 12
-    assert breakdown["5m continuation and live price"]["earned"] == 0
-    assert breakdown["3m crossings"]["earned"] == 0
-    api.open_entry.assert_not_called()
+    assert evidence["price_crossings"]["counts"] == {"15": 2}
+    assert evidence["score"] == baseline
 
 
 @pytest.mark.asyncio
@@ -234,13 +195,52 @@ async def test_a_gap_in_the_fifteen_minute_history_is_not_enforced(
     assert outcome["status"] == "recorded"
 
 
-def test_crossings_are_one_line_in_the_proposal_text():
-    quality = price_crossing_quality(
-        {15: candles(15, 2), 5: candles(5, 6), 3: candles(3, 7)}, 110, STAMP
+@pytest.mark.asyncio
+async def test_15m_fallback_can_block_entry_without_replacing_context(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(
+        tmp_path, monkeypatch, {15: 0}, remove=[(15, -10)], public_fallback=True
     )
+    api.market_candle_fallbacks.return_value = {
+        15: {
+            "observed_at": STAMP,
+            "data": candles(15, 3),
+            "source_interval": "15min",
+        }
+    }
+
+    result = await worker.prepare_entries(api, store)
+
+    assert 15 in api.market_candle_fallbacks.call_args.args[1]
+    assert len(api.market_snapshot.return_value.sources["candles_15"].data) == 119
+    assert result[0]["status"] == "held"
+    assert any("3 >= 3" in reason for reason in result[0]["reason"])
+    api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_fresh_range_can_anchor_stop_despite_older_candle_gaps(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(tmp_path, monkeypatch, {15: 2}, remove=[(3, -30)] * 16)
+
+    result = await worker.prepare_entries(api, store)
+
+    assert result[0]["status"] == "ready"
+    evidence = saved_evidence()
+    assert evidence["candles"]["3"]["recent_coverage"] < 0.9
+    anchors = evidence["stop_anchors"]["3"]
+    assert len(anchors) == 1
+    assert anchors[0]["range_fallback"] is True
+    assert anchors[0]["price"] == 98
+
+
+def test_crossings_are_one_line_in_the_proposal_text():
+    quality = price_crossing_quality(candles(15, 2), 110, STAMP)
     lines = gate_description({"price_crossings": quality})
     assert [line for line in lines if "crossings" in line] == [
-        "Six-hour crossings: 15m 2 / 5m 6 / 3m 7"
+        "Six-hour 15m crossings: 2"
     ]
 
 

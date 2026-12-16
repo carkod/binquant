@@ -373,7 +373,7 @@ async def build_market_context(
         except KeyError, TypeError, ValueError:
             warnings.append(f"{minutes}m candles unavailable")
     evidence["candles"] = candles
-    for minutes in (3, 5, 15) if bot is not None else (15,):
+    for minutes in (3, 5, 15) if bot is not None else (15, 30):
         context = candles.get(str(minutes))
         if (
             not context
@@ -381,6 +381,8 @@ async def build_market_context(
             or context["recent_coverage"] < 0.9
             or now - context["last_closed_at"] > minutes * 60 + 60
         ):
+            if bot is None:
+                continue
             if minutes == 15:
                 blockers.append(
                     "Recent, sufficiently complete 15m candles are required"
@@ -388,8 +390,13 @@ async def build_market_context(
             else:
                 warnings.append(f"Insufficient {minutes}m candle coverage or freshness")
                 candles.pop(str(minutes), None)
-        elif minutes == 15:
+        elif minutes == 15 or bot is None:
             evidence["baseline_parameters"] = recommend(context["range_median_6h_pct"])
+            if bot is None:
+                evidence["entry_context_interval"] = minutes
+                break
+    if bot is None and "entry_context_interval" not in evidence:
+        blockers.append("Recent, sufficiently complete 15m or 30m candles are required")
     # Each read runs as its own task, so preparation takes as long as the
     # slowest source. attempt() returns an ordinary failure as a value, which
     # only adds a warning for that source. Cancellation is not an Exception, so
