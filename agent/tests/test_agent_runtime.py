@@ -13,8 +13,8 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
 )
-from pybinbot import FuturesMarketSnapshot, MarketObservation
-from requests import HTTPError, Response, Timeout
+from agent.shared.models import FuturesMarketSnapshot, MarketObservation
+from requests import HTTPError, Timeout
 
 from agent.exit import worker
 from agent.exit.proposals import ExitDecision, ExitParameters
@@ -30,7 +30,7 @@ from agent.shared.context import (
     liquidity_context,
     regime_measures,
 )
-from agent.api.exceptions import EntryRiskHold, ProductionApiError
+from agent.api.exceptions import EntryRiskHold
 from agent.api.production import ProductionApi
 from agent.tests.test_agent import (
     bot as bot,
@@ -692,18 +692,83 @@ def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(
         decision_proposal(bot, invalid, now, now)
 
 
-def test_market_snapshot_uses_the_pybinbot_client(config, monkeypatch):
+def test_market_snapshot_reads_kucoin_public_data_through_pybinbot(config, monkeypatch):
     api = ProductionApi(config)
-    snapshot = market_snapshot(time())
-    request = Mock(return_value=snapshot.model_dump(mode="json"))
-    monkeypatch.setattr(api.client, "request", request)
+    gets = []
 
-    assert api.market_snapshot(snapshot.symbol) == snapshot
-    request.assert_called_once_with(
-        url=f"{config.api_base_url}/charts/futures-market",
-        params={"symbol": snapshot.symbol},
-        timeout=(5, 90),
+    def public_get(url, params, endpoint):
+        gets.append((url, params, endpoint))
+        data = {"symbol": "XBTUSDTM"} if endpoint == "contract" else [endpoint]
+        return {"code": "200000", "data": data}
+
+    candles = Mock(side_effect=lambda symbol, minutes, count, now_ms: [[minutes]])
+    monkeypatch.setattr(api.kucoin_futures, "public_get", public_get)
+    monkeypatch.setattr(api.kucoin_futures, "get_completed_klines", candles)
+    before = time()
+
+    snapshot = api.market_snapshot("XBTUSDTM")
+
+    assert snapshot.symbol == "XBTUSDTM"
+    assert snapshot.sources["contract"].data == {"symbol": "XBTUSDTM"}
+    assert snapshot.sources["book"].data == ["book"]
+    assert snapshot.sources["trades"].data == ["trades"]
+    assert sorted(gets) == [
+        (
+            "https://api-futures.kucoin.com/api/v1/contracts/XBTUSDTM",
+            {},
+            "contract",
+        ),
+        (
+            "https://api-futures.kucoin.com/api/v1/level2/depth100",
+            {"symbol": "XBTUSDTM"},
+            "book",
+        ),
+        (
+            "https://api-futures.kucoin.com/api/v1/trade/history",
+            {"symbol": "XBTUSDTM"},
+            "trades",
+        ),
+    ]
+    windows = {(c.args[1], c.args[2]) for c in candles.call_args_list}
+    assert windows == {(3, 120), (5, 120), (15, 672), (60, 168), (1440, 100)}
+    # Every window is read as of the same moment.
+    assert len({c.args[3] for c in candles.call_args_list}) == 1
+    for minutes in (3, 5, 15, 60, 1440):
+        source = snapshot.sources[f"candles_{minutes}"]
+        assert source.data == [[minutes]]
+        assert source.observed_at >= before
+
+
+@pytest.mark.parametrize(
+    "failure,error_type",
+    [
+        (HTTPError("private request details"), "HTTPError"),
+        (Timeout("private request details"), "Timeout"),
+        ({"code": "400100", "msg": "private"}, "ValueError"),
+    ],
+)
+def test_failed_market_source_keeps_its_error_type_and_the_other_sources(
+    config, monkeypatch, failure, error_type
+):
+    api = ProductionApi(config)
+
+    def public_get(_url, _params, endpoint):
+        if endpoint != "book":
+            return {"code": "200000", "data": {"symbol": "XBTUSDTM"}}
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(api.kucoin_futures, "public_get", public_get)
+    monkeypatch.setattr(
+        api.kucoin_futures, "get_completed_klines", Mock(return_value=[])
     )
+
+    snapshot = api.market_snapshot("XBTUSDTM")
+
+    assert snapshot.sources["book"].error == error_type
+    assert snapshot.sources["book"].data is None
+    assert snapshot.sources["contract"].data == {"symbol": "XBTUSDTM"}
 
 
 def test_kucoin_candle_fallback_uses_native_uta_futures_intervals(config, monkeypatch):
@@ -738,60 +803,6 @@ def test_kucoin_candle_fallback_uses_native_uta_futures_intervals(config, monkey
         and call.kwargs["symbol"] == "ZECUSDTM"
         for call in request.call_args_list
     )
-
-
-@pytest.mark.asyncio
-async def test_missing_market_endpoint_reports_deployment_guidance_during_preparation(
-    config, bot, store, monkeypatch
-):
-    api = ProductionApi(config)
-    response = Response()
-    response.status_code = 404
-    monkeypatch.setattr(api, "active_futures_bots", Mock(return_value=[bot]))
-    request = Mock(side_effect=HTTPError("private request details", response=response))
-    monkeypatch.setattr(api.client, "request", request)
-
-    results = await prepare_assessments(api, store)
-
-    assert results[0]["status"] == "error"
-    assert "HTTP 404" in results[0]["reason"]
-    assert "/charts/futures-market is deployed" in results[0]["reason"]
-    assert "symbol is supported" in results[0]["reason"]
-    assert not worker.evidence_path(bot.id).exists()
-    request.assert_called_once_with(
-        url=f"{config.api_base_url}/charts/futures-market",
-        params={"symbol": bot.pair},
-        timeout=(5, 90),
-    )
-
-
-@pytest.mark.parametrize("status_code", [401, 403, 500, 503])
-def test_market_http_failures_keep_their_sanitized_error_type(
-    config, monkeypatch, status_code
-):
-    api = ProductionApi(config)
-    response = Response()
-    response.status_code = status_code
-    monkeypatch.setattr(
-        api.client,
-        "request",
-        Mock(side_effect=HTTPError("private request details", response=response)),
-    )
-
-    with pytest.raises(ProductionApiError) as caught:
-        api.market_snapshot("XBTUSDTM")
-    assert str(caught.value) == "Production market read failed (HTTPError)"
-
-
-def test_market_timeouts_keep_their_sanitized_error_type(config, monkeypatch):
-    api = ProductionApi(config)
-    monkeypatch.setattr(
-        api.client, "request", Mock(side_effect=Timeout("private request details"))
-    )
-
-    with pytest.raises(ProductionApiError) as caught:
-        api.market_snapshot("XBTUSDTM")
-    assert str(caught.value) == "Production market read failed (Timeout)"
 
 
 def test_uncovered_cvd_minutes_are_not_treated_as_usable_flow():

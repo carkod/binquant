@@ -8,6 +8,7 @@ flowchart TD
     Entry --> Shared["shared/production.py and shared/context.py"]
     Exit --> Shared
     Shared --> API["Binbot production API"]
+    Shared --> KuCoin["KuCoin public market data, through pybinbot"]
     Entry --> Store["shared/store.py — WorkflowStore"]
     Store --> EntryDB["entry.sqlite3 — ranking observations and decisions"]
     Entry -->|recommendations| Delivery["shared/telegram_notifications.py"]
@@ -26,8 +27,9 @@ flowchart TD
 Read [entry/SKILL.md](entry/SKILL.md) for `/entry-strategies` and
 [exit/SKILL.md](exit/SKILL.md) for `/exit-params`. Each skill is independently
 triggered; running one never runs the other. Repository-wide routing remains
-in the top-level `AGENTS.md`. Both skills use production API evidence and the
-same `.env` configuration. Shared agent helpers stay in `agent/shared/`, without
+in the top-level `AGENTS.md`. Both skills use production API evidence, KuCoin
+public market data read through pybinbot's `KucoinFutures`, and the same `.env`
+configuration. Shared agent helpers stay in `agent/shared/`, without
 coupling the local tool to binquant's service configuration.
 
 Ask your coding agent to run either skill:

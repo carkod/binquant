@@ -16,7 +16,6 @@ from pandas import DataFrame
 from pandera.typing import DataFrame as TypedDataFrame
 from pybinbot import (
     BotModel,
-    FuturesMarketSnapshot,
     Indicators,
     KlineSchema,
     Position,
@@ -25,6 +24,7 @@ from pybinbot import (
 from pybinbot.models.cvd import CvdSymbolResponse
 from pydantic import BaseModel
 
+from agent.shared.models import FuturesMarketSnapshot
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
     derivatives_context,
