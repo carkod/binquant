@@ -29,6 +29,7 @@ from agent.exit.proposals import (
     exit_parameters,
 )
 from agent.exit.risk import check_stop_widening
+from agent.exit.structure import STOP_TIMEFRAMES, stop_anchors
 from agent.shared.config import (
     APPROVAL_TIMEOUT_SECONDS,
     Config,
@@ -267,8 +268,13 @@ async def prepare_assessments(
                 )
                 results.append({**result, "status": "held", "reason": reason})
                 continue
+            evidence["stop_anchors"] = stop_anchors(evidence, bot.position)
             opened = bot.deal.opening_timestamp
-            if opened > 0 and 0 <= time() * 1000 - opened <= 30 * 60 * 1000:
+            if (
+                len(evidence["stop_anchors"]) == len(STOP_TIMEFRAMES)
+                and opened > 0
+                and 0 <= time() * 1000 - opened <= 30 * 60 * 1000
+            ):
                 try:
                     evidence["fading_take_profit"] = {
                         # Reuse the position this assessment has just read.
@@ -336,6 +342,28 @@ async def submit_decision(
         raise ValueError(
             f"A {decision.action} decision must preserve the current parameters"
         )
+    anchors = evidence.get("stop_anchors")
+    partial_candle_evidence = anchors is not None and len(anchors) < len(
+        STOP_TIMEFRAMES
+    )
+    reason = None
+    if anchors is not None:
+        if partial_candle_evidence and (
+            decision.action == "TAKE_PROFIT"
+            or decision.parameters.trailing_profit
+            != prepared_parameters.trailing_profit
+            or decision.parameters.trailing_deviation
+            != prepared_parameters.trailing_deviation
+        ):
+            reason = "Trailing and fading take-profit changes require complete 3m, 5m and 15m evidence"
+        elif decision.parameters.stop_loss != prepared_parameters.stop_loss and not any(
+            anchors.values()
+        ):
+            reason = "An emergency stop change requires an intact confirmed swing"
+    if reason:
+        store.record_assessment(bot_id, evidence, {"action": "HOLD", "reason": reason})
+        path.unlink()
+        return {"status": "held", "action": "HOLD", "reason": reason}
     store.record_assessment(bot_id, evidence, decision.model_dump(mode="json"))
     path.unlink()
     if decision.action == "HOLD":
@@ -451,6 +479,7 @@ async def submit_decision(
             before=proposal.before.model_dump(),
             after=proposal.after.model_dump(),
             expires_at=proposal.expires_at,
+            require_unarmed_trail=partial_candle_evidence,
             **risk_check,
         )
     )

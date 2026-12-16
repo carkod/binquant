@@ -271,6 +271,31 @@ def test_wider_stop_requires_passing_risk_check_before_bot_edit(
     api.client.edit_bot.assert_not_called()
 
 
+@pytest.mark.parametrize("widens", [False, True])
+def test_partial_candle_update_cannot_reset_an_armed_trail(config, bot, widens):
+    armed = deepcopy(bot)
+    armed.deal.current_price = 103
+    armed.deal.trailing_profit_price = 104
+    armed.deal.trailing_stop_loss_price = 102
+    # In the widening case the trail arms during live risk validation.
+    api = production(config, [bot, armed] if widens else [armed])
+    before = exit_parameters(bot).model_dump()
+
+    with pytest.raises(ValueError, match="An armed trail requires complete"):
+        api.update_deal(
+            bot_id=bot.id,
+            symbol=bot.pair,
+            before=before,
+            after={**before, "stop_loss": 4 if widens else 2.5},
+            expires_at=time() + 900,
+            validate_risk=Mock() if widens else None,
+            require_unarmed_trail=True,
+        )
+
+    api.client.edit_bot.assert_not_called()
+    api.client.activate_bot.assert_not_called()
+
+
 def test_first_emergency_stop_is_not_a_widening_and_needs_no_risk_check(config, bot):
     """A stop of 0 is disabled: setting one adds protection to an unprotected bot."""
     unprotected = bot.model_copy(update={"stop_loss": 0})

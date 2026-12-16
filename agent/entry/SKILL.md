@@ -90,22 +90,20 @@ link. An expandable Telegram section shows points earned and possible for
 each scoring factor, with brief supporting observations. Full reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking, even with
 insufficient or unavailable funds, to preserve ranking continuity. Before candidate
-market preparation and each background model call, check for positive available
-KuCoin USDT and valid account sizing settings through the existing Binbot
-client. Zero or unavailable funds hold the assessment locally without
+market preparation and each background model call, check that available
+KuCoin USDT covers the configured base order size through the existing Binbot
+client. Insufficient or unavailable funds hold the assessment locally without
 candidate analysis, model calls or Telegram delivery; ranking snapshots continue
 and the next scheduled cycle checks funds again.
 Stale or unavailable rankings do not hide a funds hold. A funded account still
 requires valid rankings before candidate preparation; invalid snapshots are never saved.
-Before delivery, cap margin at available USDT and the account base order size.
-The per-trade risk budget is 1.50 USDT (`ENTRY_RISK_USDT` in
-`agent/api/constants.py`). Margin is the budget divided by leverage and the stop
-distance from the entry. Size against a confirmed wider 15m anchor when one
-exists. Hold when the minimum lot cannot fit. Telegram shows margin, the price
-move loss at the sizing stop and the budget. The worker rechecks the live quote
-against the entry plan before creation and activation. Binbot treats `stop_loss`
-as the budgeted stop and buys fewer contracts when its limit is worse than the
-planned entry. Fees and stop-limit slippage can still exceed the budget.
+Before delivery, use the account base order size as margin and check that it
+covers at least one contract lot at the selected leverage. Telegram shows
+the margin and estimated price-move loss at the initial stop. The worker
+rechecks the live quote against the entry plan before creation and activation.
+Binbot can buy fewer contracts when its limit is worse than the planned
+entry. The exit worker uses the 1.50 USDT budget in `agent/api/constants.py`
+when checking later stop widening.
 Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
 listed symbol earns 2 points for a stronger long candidate or 1 for another
@@ -131,7 +129,7 @@ pybinbot's `round_numbers`. It then displays, persists and verifies those
 parameters through creation and activation; the decision rules for those values
 are in `prompt.md`.
 The worker builds the parameters and proposal before it records an ENTER. If
-the risk budget or live pullback entry range fails, record HOLD. If building
+the margin, lot size or live pullback entry range fails, record HOLD. If building
 fails for other reasons, it records `ENTRY_NOT_EXECUTED` with the reason, returns
 `not-executed`, and creates no bot and sends no message. Report the reason.
 The worker rechecks flat exposure and duplicate bots before creation, pins the

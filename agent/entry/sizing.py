@@ -1,10 +1,9 @@
-"""Size entry margin to the stop-loss budget and recheck the live entry price."""
+"""Validate entry margin and price, and estimate the loss at the planned stop."""
 
-from math import floor, isfinite
+from math import isfinite
 
 from pybinbot import BotBase
 
-from agent.api.constants import ENTRY_RISK_USDT
 from agent.api.exceptions import EntryRiskHold
 from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
@@ -46,11 +45,11 @@ def check_entry_price(
         raise EntryRiskHold("Proposed entry is past the 5m stretch limit")
     initial_stop = entry * (1 - direction * parameters.stop_loss / 100)
     if (quote - initial_stop) * direction <= 0 or (quote - stop) * direction <= 0:
-        raise EntryRiskHold("Live price crossed the stop used for risk sizing")
+        raise EntryRiskHold("Live price crossed the planned stop")
     return quote
 
 
-def size_entry(
+def estimate_entry_risk(
     api: ProductionApi,
     parameters: BotBase,
     available: float,
@@ -59,15 +58,13 @@ def size_entry(
     trigger: float | None = None,
     max_chase: float | None = None,
     stretch_limit: float | None = None,
-) -> tuple[BotBase, float]:
-    """Size margin so the price move to the risk stop fits the USDT budget.
-
-    Binbot treats ``stop_loss`` as the budgeted stop: whatever limit price it
-    chooses, it caps contracts so the loss at the planned stop stays within
-    ``fiat_order_size * futures_leverage * stop_loss / 100``. Sizing against
-    ``stop``, which can be wider than ``stop_loss``, keeps room to widen the
-    stop later within the same budget.
-    """
+) -> float:
+    """Check funding and minimum lot size, then estimate gross risk at full margin."""
+    margin = parameters.fiat_order_size
+    if not isfinite(margin) or margin <= 0:
+        raise EntryRiskHold("Entry margin must be positive and finite")
+    if not isfinite(available) or available < margin:
+        raise EntryRiskHold("Available USDT funds are below the required entry margin")
     quote = check_entry_price(
         api,
         parameters,
@@ -76,18 +73,10 @@ def size_entry(
         max_chase=max_chase,
         stretch_limit=stretch_limit,
     )
-    if not isfinite(available):
-        raise EntryRiskHold("Available funds are required to size the entry")
     assert parameters.entry_price is not None
     entry = parameters.entry_price
     risk_pct = (entry - stop) * position_direction(parameters.position) / entry
     leverage = parameters.futures_leverage
-    margin = min(
-        ENTRY_RISK_USDT / (leverage * risk_pct),
-        available,
-        parameters.fiat_order_size,
-    )
-    margin = floor(margin * 100) / 100
     with production_errors("entry contract read"):
         contract = api.kucoin_futures.get_symbol_info(parameters.pair)
     if contract.symbol is not None and contract.symbol != parameters.pair:
@@ -103,12 +92,9 @@ def size_entry(
     # Binbot rejects an entry that cannot buy one lot; hold it here instead.
     if lot_size * multiplier * max(quote, entry) > margin * leverage:
         raise EntryRiskHold(
-            "The minimum contract lot cannot fit the available margin and USDT risk budget"
+            "The configured margin cannot cover the minimum contract lot"
         )
-    return (
-        parameters.model_copy(update={"fiat_order_size": margin}),
-        margin * leverage * risk_pct,
-    )
+    return margin * leverage * risk_pct
 
 
 def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:

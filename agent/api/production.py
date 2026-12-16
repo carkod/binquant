@@ -657,6 +657,7 @@ class ProductionApi:
         after: dict[str, float],
         expires_at: float,
         validate_risk: Callable[[BotModel], None] | None = None,
+        require_unarmed_trail: bool = False,
     ) -> None:
         """Save validated exit parameters and run the terminal's Update deal flow.
 
@@ -682,10 +683,15 @@ class ProductionApi:
             raise ValueError("A wider stop requires a risk check")
         if validate_risk is not None:
             validate_risk(bot)
-            if expires_at <= time():
+        if require_unarmed_trail:
+            # Widening validation can make network calls while a trail arms.
+            live_bot = self.get_bot(bot_id) if validate_risk is not None else bot
+            if live_bot.deal.trailing_stop_loss_price > 0:
                 raise ValueError(
-                    "The proposal expired during the stop-widening risk check"
+                    "An armed trail requires complete 3m, 5m and 15m evidence"
                 )
+        if validate_risk is not None and expires_at <= time():
+            raise ValueError("The proposal expired during the stop-widening risk check")
         # A lost response may hide a saved edit; an explicit rejection did not save.
         with unconfirmed_write("Bot edit"), production_errors("bot edit"):
             # Send only what the proposal changes. Re-sending an unchanged

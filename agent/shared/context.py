@@ -380,9 +380,13 @@ async def build_market_context(
             or context["recent_coverage"] < 0.9
             or now - context["last_closed_at"] > minutes * 60 + 60
         ):
-            blockers.append(
-                f"Recent, sufficiently complete {minutes}m candles are required"
-            )
+            if minutes == 15:
+                blockers.append(
+                    "Recent, sufficiently complete 15m candles are required"
+                )
+            else:
+                warnings.append(f"Insufficient {minutes}m candle coverage or freshness")
+                candles.pop(str(minutes), None)
         elif minutes == 15:
             evidence["baseline_parameters"] = recommend(context["range_median_6h_pct"])
     # Each read runs as its own task, so preparation takes as long as the

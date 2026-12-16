@@ -49,9 +49,7 @@ unsupported observations, the crossing counts and main risks.
 Choose a current actionable entry using fresh ask for longs or bid for shorts.
 If prepared `entry_pullback.initial_stop` is present, use it as invalidation
 and set `stop_anchor` to null. The worker checks the prepared anchor.
-It is beyond the completed 5m pullback, with a range-based buffer. The worker
-uses that level and may size for the wider confirmed 15m anchor to leave room
-for future widening within the same USDT risk budget.
+It is beyond the completed 5m pullback, with a range-based buffer.
 After you propose the entry, the worker can add one point for proximity to
 a refreshed KuCoin quote. Return the prepared score without this point.
 Place invalidation beyond an observed completed-candle swing with a volatility
@@ -76,8 +74,9 @@ invalidation lowers conviction; it is not an additional exclusion. Never fabrica
 structure or use forming candles. The model supplies a recommendation; the
 worker applies eligible entries automatically after its production and freshness
 checks.
-The worker reduces margin to fit the USDT stop-risk budget. Do not invent
-sizing or submit orders from the model decision.
+The worker uses the configured base order size as margin and reports the
+estimated loss at the proposed stop. Do not invent sizing or submit orders
+from the model decision.
 
 Trailing is always enabled for automatically opened entries. For ENTER provide positive
 `trailing_profit` (activation percentage) and `trailing_deviation` (giveback
