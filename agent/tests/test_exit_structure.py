@@ -81,7 +81,7 @@ def test_entry_range_fallback_uses_only_consecutive_30m_candles(gap):
         {"candles": {"30": snapshot(rows)}},
         Position.short,
         intervals=(30,),
-        include_range_fallback=True,
+        range_intervals=(30,),
     )
 
     assert anchors["30"] == (

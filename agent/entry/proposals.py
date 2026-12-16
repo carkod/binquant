@@ -135,11 +135,10 @@ def gate_description(evidence: dict) -> list[str]:
     if summary := crossings.get("summary"):
         lines.append(str(summary))
     elif counts := _mapping(crossings.get("counts")):
-        detail = " / ".join(
-            f"{interval}m {counts.get(interval) if counts.get(interval) is not None else 'unknown'}"
-            for interval in ("15", "5", "3")
+        count = counts.get("15")
+        lines.append(
+            f"Six-hour 15m crossings: {count if count is not None else 'unknown'}"
         )
-        lines.append(f"Six-hour crossings: {detail}")
     breadth = _mapping(evidence.get("entry_breadth"))
     gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
     if gainers is not None and losers is not None:

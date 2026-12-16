@@ -2256,12 +2256,13 @@ def test_supported_setup_factors_earn_89_before_the_entry_quote_bonus(
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
     )
-    crossings = score["15m crossings"]["earned"] + score["3m crossings"]["earned"]
+    crossings = score["15m crossings"]["earned"]
     assert crossings > flow and score["Market breadth"]["earned"] > flow
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):
-    reward_evidence["price_crossings"]["counts"] = {"15": None, "5": 6, "3": None}
+    reward_evidence["price_crossings"]["counts"] = {"15": None}
+    reward_evidence["price_action_quality"]["drift_vs_last_close_pct"] = -0.1
     reward_evidence["entry_breadth"]["position"] = "short"
     reward_evidence["entry_confirmation"]["votes"]["book_pressure"] = False
     reward_evidence["liquidity"]["tape"]["count"] = 19
@@ -2273,8 +2274,7 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
     assert score["Recent tape"]["earned"] == 2
     for factor in (
         "15m crossings",
-        "5m continuation and live price",
-        "3m crossings",
+        "Live price alignment",
         "Market breadth",
         "Book pressure",
         "Directional leaderboard",
@@ -2286,13 +2286,11 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
 
 
 @pytest.mark.parametrize(
-    "crossings,drift,points",
-    [(2, 0.0, 6), (2, -0.1, 0), (3, 0.1, 0), (None, 0.1, 0), (2, None, 0)],
+    "drift,points",
+    [(0.0, 6), (-0.1, 0), (0.1, 6), (None, 0)],
 )
-def test_5m_continuation_requires_both_crossings_and_live_drift(
-    reward_evidence, crossings, drift, points
-):
-    reward_evidence["price_crossings"]["counts"]["5"] = crossings
+def test_live_price_alignment_requires_supportive_drift(reward_evidence, drift, points):
+    reward_evidence["price_crossings"]["counts"] = {"15": None}
     reward_evidence["price_action_quality"]["drift_vs_last_close_pct"] = drift
     score = entry_score_breakdown(reward_evidence)
-    assert score["5m continuation and live price"]["earned"] == points
+    assert score["Live price alignment"]["earned"] == points

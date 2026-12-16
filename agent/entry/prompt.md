@@ -13,13 +13,12 @@ of three confirmations in `entry_confirmation.votes`:
 - `symbol_cvd`: the freshest covered 15m CVD window, falling back to 1h.
 
 Three or more six-hour crossings of the current contract price on completed
-native 15m candles block entry. Missing, stale or gappy history leaves the
-count unknown and earns no points for that interval. Wicks and gaps across
+native 15m candles block entry. Only the six-hour 15m window is used.
+Missing, stale or gappy history leaves the count unknown and earns no
+crossing points. Wicks and gaps across
 the price count at most once per candle. Exact touches do not count.
-The 3m count earns points on its own. The 5m count and live-price drift earn
-six points together when there are fewer than three crossings and price has
-not drifted against the trade since the last completed candle. Missing either
-measurement leaves the combined award at zero.
+Live-price alignment earns six points when price holds the intended direction
+from the last completed candle used in the one-hour path.
 
 Positive values support longs and negative values support shorts. Zero or
 unknown has no vote. Book pressure and tape are distinct observations. Use
@@ -44,7 +43,7 @@ pullback resumes near the live quote. An unbroken 5m swing within confirmed
 15m structure can support continuation when both intervals align and the
 quote remains close to the latest 5m close.
 Previous HOLD decisions do not veto a fresh signal. Briefly cite material point awards, any meaningful
-unsupported observations, the crossing counts and main risks.
+unsupported observations, the 15m crossing count and main risks.
 
 Choose a current actionable entry using fresh ask for longs or bid for shorts.
 After you propose the entry, the worker can add one point for proximity to

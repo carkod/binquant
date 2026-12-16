@@ -19,7 +19,7 @@ def stop_anchors(
     position: Position,
     *,
     intervals: Iterable[int] = STOP_TIMEFRAMES,
-    include_range_fallback: bool = False,
+    range_intervals: Iterable[int] = (),
 ) -> dict:
     """List intact wicks newest first, leaving volatility buffers to the model."""
     candles = evidence["candles"]
@@ -31,7 +31,9 @@ def stop_anchors(
         for row in context.get("recent_candles", ())
     ]
     anchors = {}
-    for minutes in intervals:
+    swing_intervals = set(intervals)
+    range_intervals = set(range_intervals)
+    for minutes in sorted(swing_intervals | range_intervals):
         context = candles.get(str(minutes))
         if context is None:
             continue
@@ -39,7 +41,12 @@ def stop_anchors(
         rows = context["recent_candles"][-STRUCTURE_BARS:]
         wicks = [row[wick_index] for row in rows]
         intact = []
-        for index in reversed(fractal_indices(wicks, highs=direction < 0)):
+        pivots = (
+            fractal_indices(wicks, highs=direction < 0)
+            if minutes in swing_intervals
+            else []
+        )
+        for index in reversed(pivots):
             # The pivot and subsequent closes must come from a continuous series.
             history = rows[index - FRACTAL_WING :]
             if any(
@@ -57,7 +64,7 @@ def stop_anchors(
             intact.append({"open_time": opened_at, "price": price})
             if len(intact) == MAX_STOP_ANCHORS:
                 break
-        if include_range_fallback and len(rows) >= ENTRY_STOP_RANGE_BARS:
+        if minutes in range_intervals and len(rows) >= ENTRY_STOP_RANGE_BARS:
             recent = rows[-ENTRY_STOP_RANGE_BARS:]
             if all(
                 right[0] - left[0] == interval_ms for left, right in pairwise(recent)

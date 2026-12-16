@@ -155,8 +155,8 @@ Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
-| Clean six-hour price crossings (15m and 3m) | 17 |
-| Clean six-hour 5m crossings and aligned live price | 6 |
+| Clean six-hour price crossings on 15m candles | 17 |
+| Aligned live price versus the last completed candle | 6 |
 | Market breadth | 14 |
 | Book pressure, recent tape and symbol CVD | 12 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
@@ -200,8 +200,9 @@ Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
 candle history remain visible as blockers or unknown evidence.
 
-At least three known 15m crossings reject the candidate. The 5m award requires
-fewer than three crossings and live price holding the intended direction.
+At least three known 15m crossings reject the candidate. The crossing check
+uses the latest six hours of completed 15m candles. Live price alignment
+earns points when price holds the intended direction.
 Unknown counts or unavailable drift earn zero for that combined rule. After the
 model proposes a price, the worker awards one point when the snapped entry
 is within the larger of 25 bps or one tick of a fresh KuCoin ask for a long or

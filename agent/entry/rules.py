@@ -53,33 +53,29 @@ WEEKLY_REPORT_ASSET_FIELDS = (
 )
 
 
-def price_crossing_quality(
-    raw_candles: dict[int, list], price: float, now: float
-) -> dict:
-    """Count crossings on native completed bars and enforce the known 15m limit."""
-    counts: dict[str, int | None] = {}
+def price_crossing_quality(raw_candles: list, price: float, now: float) -> dict:
+    """Count six-hour crossings using completed native 15m candles."""
+    minutes = 15
     blockers = []
-    for minutes in (15, 5, 3):
-        try:
-            rows = completed_candles(raw_candles.get(minutes, []), minutes, now)
-            frame = DataFrame(
-                rows, columns=["open_time", "open", "high", "low", "close", "volume"]
-            )
-            frame["close_time"] = frame["open_time"] + minutes * 60_000 - 1
-            count = price_crossings_six_hours(
-                frame, price, now_ms=now * 1000, interval_ms=minutes * 60_000
-            )
-        except TypeError, ValueError, OverflowError:
-            count = None
-        counts[str(minutes)] = count
-        if minutes == 15 and count is not None and count >= PRICE_CROSSING_LIMIT:
-            blockers.append(
-                f"15m six-hour price crossings: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
-            )
+    try:
+        rows = completed_candles(raw_candles, minutes, now)
+        frame = DataFrame(
+            rows, columns=["open_time", "open", "high", "low", "close", "volume"]
+        )
+        frame["close_time"] = frame["open_time"] + minutes * 60_000 - 1
+        count = price_crossings_six_hours(
+            frame, price, now_ms=now * 1000, interval_ms=minutes * 60_000
+        )
+    except TypeError, ValueError, OverflowError:
+        count = None
+    if count is not None and count >= PRICE_CROSSING_LIMIT:
+        blockers.append(
+            f"15m six-hour price crossings: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"
+        )
     return {
         "price": price,
         "lookback_hours": 6,
-        "counts": counts,
+        "counts": {"15": count},
         "blocked": bool(blockers),
         "blockers": blockers,
     }
@@ -780,20 +776,16 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
 
     awards = {
         "15m crossings": (
-            award(12, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
-            12,
+            award(17, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
+            17,
         ),
-        "5m continuation and live price": (
+        "Live price alignment": (
             award(
                 6,
-                counts.get("5") in range(PRICE_CROSSING_LIMIT)
-                and isinstance(drift, (int, float))
-                and isfinite(drift)
-                and drift >= 0,
+                isinstance(drift, (int, float)) and isfinite(drift) and drift >= 0,
             ),
             6,
         ),
-        "3m crossings": (award(5, counts.get("3") in range(PRICE_CROSSING_LIMIT)), 5),
         "Market breadth": (award(14, breadth.get("position") == position), 14),
         "Book pressure": (award(4, votes["book_pressure"]), 4),
         "Recent tape": (

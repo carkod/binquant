@@ -108,9 +108,9 @@ Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
 listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
-earns no points. Scores start at zero. Clean 15m and 3m crossings can earn
-17 points, breadth 14, and flow 12. Clean 5m crossings and aligned live price
-can earn six points together when both observations are available. Other points
+earns no points. Scores start at zero. The six-hour 15m crossing count can earn
+17 points, breadth 14, and flow 12. Aligned live price can earn six points.
+Other points
 come from trend, liquidity,
 ranking and entry quality. See the [decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is

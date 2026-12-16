@@ -385,19 +385,17 @@ async def prepare_entries(
                     if not has_recent_candles(market, minutes, time())
                 }
                 contract = market.sources.get("contract")
+                primary_15m = market.sources.get("candles_15")
+                fallback_15m = None
                 if contract is not None and isinstance(contract.data, dict):
-                    # Only decides which intervals to refetch; the assessment
-                    # that gates and scores runs on the final candles below.
+                    now = time()
                     crossing_history = price_crossing_quality(
-                        crossing_candles(market),
+                        crossing_candles(primary_15m, now),
                         contract.data.get("lastTradePrice", 0),
-                        time(),
+                        now,
                     )
-                    fallback_intervals.update(
-                        int(minutes)
-                        for minutes, count in crossing_history["counts"].items()
-                        if count is None
-                    )
+                    if crossing_history["counts"]["15"] is None:
+                        fallback_intervals.add(15)
                 candle_fallbacks = {}
                 if fallback_intervals and isinstance(api, ProductionApi):
                     try:
@@ -422,6 +420,8 @@ async def prepare_entries(
                             observed_at=candle_data["observed_at"],
                             data=candle_data["data"],
                         )
+                        if minutes == 15:
+                            fallback_15m = observation
                         fallback_market = market.model_copy(
                             update={"sources": {**market.sources, source: observation}}
                         )
@@ -467,14 +467,19 @@ async def prepare_entries(
                         blockers.append(
                             "A confirmed flat exchange position is required"
                         )
-                    # Assess crossings once, on the final candle set (after any
-                    # fallback) and the validated contract price. A known 15m
-                    # count at the limit blocks. Complete, clean windows earn points.
+                    # A complete six-hour window can establish crossings even
+                    # when its source is too short for market context.
+                    now = time()
+                    price = evidence.get("contract", {}).get("lastTradePrice", 0)
                     crossings = price_crossing_quality(
-                        crossing_candles(market),
-                        evidence.get("contract", {}).get("lastTradePrice", 0),
-                        time(),
+                        crossing_candles(primary_15m, now), price, now
                     )
+                    if crossings["counts"]["15"] is None and fallback_15m is not None:
+                        crossings = price_crossing_quality(
+                            crossing_candles(fallback_15m, now), price, now
+                        )
+                        if crossings["counts"]["15"] is not None:
+                            crossings["source"] = "kucoin_futures_uta"
                     evidence["price_crossings"] = crossings
                     blockers.extend(crossings["blockers"])
                     pattern = (
@@ -498,7 +503,7 @@ async def prepare_entries(
                             for minutes in ENTRY_STOP_TIMEFRAMES
                             if has_recent_candles(market, minutes, now)
                         ),
-                        include_range_fallback=True,
+                        range_intervals=ENTRY_STOP_TIMEFRAMES,
                     )
                     if pullback["hold"]:
                         blockers.append(
@@ -584,14 +589,11 @@ async def prepare_entries(
     return results
 
 
-def crossing_candles(market) -> dict[int, list]:
-    """Raw candles per interval for the crossing check, skipping failed sources."""
-    return {
-        minutes: market.sources[f"candles_{minutes}"].data
-        for minutes in (15, 5, 3)
-        if f"candles_{minutes}" in market.sources
-        and not market.sources[f"candles_{minutes}"].error
-    }
+def crossing_candles(observation: MarketObservation | None, now: float) -> list:
+    """Return raw 15m rows for the crossing check."""
+    if observation is None or observation.error or observation.observed_at > now + 10:
+        return []
+    return observation.data
 
 
 def failure_reason(error: Exception) -> str:
