@@ -60,6 +60,7 @@ from agent.api.constants import (
 from agent.api.exceptions import EntryRiskHold, ProductionApiError
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
+from agent.shared.stop_anchors import STOP_TIMEFRAMES, stop_anchors
 from agent.shared.utils import position_direction
 
 logger = logging.getLogger(__name__)
@@ -472,6 +473,16 @@ async def prepare_entries(
                     evidence["entry_structure"] = pattern
                     pullback = entry_pullback(evidence, candidate["position"], time())
                     evidence["entry_pullback"] = pullback
+                    now = time()
+                    evidence["stop_anchors"] = stop_anchors(
+                        evidence,
+                        candidate["position"],
+                        intervals=(
+                            minutes
+                            for minutes in STOP_TIMEFRAMES
+                            if has_recent_candles(market, minutes, now)
+                        ),
+                    )
                     if pullback["hold"]:
                         blockers.append(
                             "Wait for a completed 5m pullback and resumption near the live quote"
@@ -594,7 +605,9 @@ async def build_entry_proposal(
     if pullback is None:
         raise EntryRiskHold("Prepare fresh evidence with the 5m pullback check")
     direction = position_direction(position)
-    initial_stop = pullback.get("initial_stop", decision.invalidation_price)
+    initial_stop = decision.invalidation_price
+    if decision.stop_anchor is None:
+        initial_stop = pullback.get("initial_stop", initial_stop)
     parameters = await asyncio.to_thread(
         api.entry_parameters,
         symbol,

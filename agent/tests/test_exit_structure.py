@@ -1,7 +1,7 @@
 import pytest
 from pybinbot import Position
 
-from agent.exit.structure import stop_anchors
+from agent.shared.stop_anchors import stop_anchors
 from agent.shared.analysis import structure
 
 

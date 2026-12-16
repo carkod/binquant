@@ -176,8 +176,9 @@ available for locally observed snapshots. These rules apply to the local agent.
 Stretched entries wait for a completed 5m pullback and a resumption close
 while the executable quote stays near the trigger. An intact 5m swing inside
 confirmed 15m structure can support continuation near the latest 5m close.
-The buffered 5m wick sets the initial stop when it agrees with the 15m
-structure. The local worker uses the configured base order size as margin,
+Initial stops use confirmed, intact swings in 3m, 5m, then 15m order,
+including the buffered 5m pullback or continuation stop when available.
+The local worker uses the configured base order size as margin,
 estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin
 and enough notional for one contract lot.
@@ -191,8 +192,7 @@ widening must fit the recorded budget and the current 1.50 USDT budget
 Exit assessments review emergency stops against confirmed, intact swings in
 3m, 5m, then 15m order. They require 15m trend context and all three intervals
 for trailing or fading take-profit changes. The 1h and daily snapshots give
-broader context. Entry assessments use 5m, 15m, 1h and
-daily candles. Binbot snapshots are primary; when required candles are missing,
+broader context. Binbot snapshots are primary. When required candles are missing,
 stale or incomplete, the workers query KuCoin's public UTA futures Kline
 endpoint for native intervals. Candles are never aggregated or reconstructed.
 Each fallback records its source and observation time and must pass freshness,

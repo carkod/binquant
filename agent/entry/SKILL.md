@@ -137,6 +137,10 @@ created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
 
+Initial stop reviews check confirmed, intact swings in 3m, 5m and 15m order.
+The completed 5m pullback or continuation stop remains a 5m candidate when prepared.
+The worker checks the selected wick against later completed closes before submission.
+
 Crossing rejections follow the decision policy in `prompt.md`. A candidate that
 fails the 15m crossing threshold is held with the six-hour counts in its reason and no Telegram message is sent
 for it. Missing, stale or gappy history earns no crossing points for that

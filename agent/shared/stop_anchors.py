@@ -1,5 +1,6 @@
-"""Confirmed and intact swing candidates for emergency stop reviews."""
+"""Confirmed and intact swing candidates for entry and exit stops."""
 
+from collections.abc import Iterable
 from itertools import pairwise
 
 from pybinbot import Position
@@ -11,7 +12,12 @@ STOP_TIMEFRAMES = (3, 5, 15)
 MAX_STOP_ANCHORS = 8
 
 
-def stop_anchors(evidence: dict, position: Position) -> dict:
+def stop_anchors(
+    evidence: dict,
+    position: Position,
+    *,
+    intervals: Iterable[int] = STOP_TIMEFRAMES,
+) -> dict:
     """List intact wicks newest first, leaving volatility buffers to the model."""
     candles = evidence["candles"]
     direction = position_direction(position)
@@ -19,10 +25,10 @@ def stop_anchors(evidence: dict, position: Position) -> dict:
     closes = [
         (row[0] + int(interval) * 60_000, row[4])
         for interval, context in candles.items()
-        for row in context["recent_candles"]
+        for row in context.get("recent_candles", ())
     ]
     anchors = {}
-    for minutes in STOP_TIMEFRAMES:
+    for minutes in intervals:
         context = candles.get(str(minutes))
         if context is None:
             continue

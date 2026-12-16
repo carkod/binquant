@@ -1113,7 +1113,7 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
         api,
         SYMBOL,
         "long",
-        decision(),
+        decision(invalidation=98).model_copy(update={"stop_anchor": None}),
         evidence,
     )
     assert proposal.invalidation_price == 98
@@ -1129,6 +1129,54 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
         max_chase=1,
         stretch_limit=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "interval,wick,stop",
+    [(3, 98, 97.5), (5, 96, 95), (15, 93, 92)],
+)
+async def test_entry_sends_buffered_swing_stop_for_the_selected_timeframe(
+    config, prepared, interval, wick, stop
+):
+    api, store, evidence = prepared
+    opened_at = int((STAMP - 1800) * 1000)
+    evidence["candles"].setdefault(str(interval), {}).setdefault(
+        "recent_candles", []
+    ).insert(0, [opened_at, 99, 100, wick, 99, 100])
+    evidence["stop_anchors"] = {
+        str(interval): [{"open_time": opened_at, "price": wick}]
+    }
+    if interval == 3:
+        evidence["entry_pullback"]["initial_stop"] = 95
+        evidence["entry_pullback"]["anchor_open_time_ms"] = ANCHOR_OPEN_MS
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+    choice = decision(invalidation=stop).model_copy(
+        update={
+            "stop_anchor": StopAnchor(interval_minutes=interval, open_time_ms=opened_at)
+        }
+    )
+
+    await worker.submit_entry(config, api, store, telegram, SYMBOL, choice)
+
+    assert api.entry_parameters.call_args.args[3] == stop
+    api.open_entry.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_entry_holds_when_the_selected_candle_is_not_a_confirmed_anchor(
+    config, prepared
+):
+    api, store, evidence = prepared
+    evidence["stop_anchors"] = {"5": [], "15": []}
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    result = await worker.submit_entry(config, api, store, Mock(), SYMBOL, decision())
+
+    assert result["action"] == "HOLD"
+    assert "confirmed, intact" in result["reason"]
+    api.open_entry.assert_not_called()
 
 
 def test_continuation_requires_intact_5m_swing_inside_confirmed_15m_structure():

@@ -47,27 +47,25 @@ Previous HOLD decisions do not veto a fresh signal. Briefly cite material point 
 unsupported observations, the crossing counts and main risks.
 
 Choose a current actionable entry using fresh ask for longs or bid for shorts.
-If prepared `entry_pullback.initial_stop` is present, use it as invalidation
-and set `stop_anchor` to null. The worker checks the prepared anchor.
-It is beyond the completed 5m pullback, with a range-based buffer.
 After you propose the entry, the worker can add one point for proximity to
 a refreshed KuCoin quote. Return the prepared score without this point.
-Place invalidation beyond an observed completed-candle swing with a volatility
-buffer. Prefer the nearest confirmed 5m swing that would invalidate the
-entry and is consistent with the broader 15m structure. Use the 15m anchor
-when the closer swing sits inside ordinary pullback range. A confirmed 15m
-pattern is optional: use recent completed-candle lows for long invalidation
-or highs for short invalidation when no confirmed swing exists.
-For a model-selected invalidation, return `stop_anchor` with the candle's
-`interval_minutes` and `open_time_ms` copied from the supplied candle data.
-The anchor is the wick itself, before the volatility buffer. It remains
-eligible regardless of age while the supplied completed candles keep it intact.
-A later completed candle breaks a long anchor by closing below it, or a
-short anchor by closing above it. A candle that recovers by the close can
-cross the level intrabar or open beyond it. A close exactly at the anchor
-is allowed.
-Choose another intact anchor if one supports the entry. If there is no
-defensible intact anchor, return HOLD.
+Choose the initial stop using `stop_anchors` in 3m, 5m, then 15m order. A
+missing timeframe has insufficient completed candle data, and an empty list
+means no confirmed intact swing. Within the first timeframe with a usable
+swing, prefer a nearby low for a long or high for a short whose break would
+invalidate the setup. Check that the swing fits the 5m pullback or continuation
+when one is required, and the broader 15m context. Fall back only when the
+shorter interval is unavailable or its candidates sit inside ordinary
+pullback noise or otherwise fail to support the setup.
+At the 5m step, also consider `entry_pullback.initial_stop` when supplied.
+It is already buffered beyond the confirmed 5m entry setup. To select it,
+return that price as invalidation and set `stop_anchor` to null.
+For a swing from `stop_anchors`, return its `interval_minutes` and copy
+`open_time` as `open_time_ms`. The listed price is the wick. Place the stop
+beyond it with a buffer supported by recent ranges, ATR and spread. A later
+completed close through the wick breaks the anchor. Intrabar crosses and
+closes exactly at the anchor are allowed. Explain any fallback and report the
+chosen wick, buffer and stop. HOLD when no timeframe supports an intact stop.
 
 Long invalidation must be below entry; short invalidation above it. A distant
 invalidation lowers conviction; it is not an additional exclusion. Never fabricate
