@@ -7,6 +7,12 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
+    GetPositionDetailsResp,
+)
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
+)
 from pybinbot import FuturesMarketSnapshot, MarketObservation
 from requests import HTTPError, Response, Timeout
 
@@ -128,14 +134,24 @@ def market_snapshot(now):
     return FuturesMarketSnapshot(symbol="XBTUSDTM", captured_at=now, sources=sources)
 
 
+def set_exchange_position(api, symbol: str, current_qty: int) -> None:
+    """Fake one KuCoin position, as both the cycle's position list and a
+    write's per-symbol read see it. A flat symbol is not in the list."""
+    api.client.get_futures_position.return_value = GetPositionDetailsResp(
+        current_qty=current_qty, symbol=symbol
+    )
+    api.client.get_futures_positions.return_value = (
+        [GetPositionListData(current_qty=current_qty, symbol=symbol)]
+        if current_qty
+        else []
+    )
+
+
 def mock_production(api, now, bot):
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     from pybinbot import FastestMoversSnapshot
     from pybinbot.models.cvd import CvdSymbolResponse
-    from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
-        GetPositionDetailsResp,
-    )
 
     api.client.get_cvd_symbol = AsyncMock(
         return_value=CvdSymbolResponse.model_validate(cvd_payload(now))
@@ -152,9 +168,7 @@ def mock_production(api, now, bot):
     )
     api.client.get_gainers_losers_series = AsyncMock(return_value=[])
     api.client.get_single_symbol = Mock(side_effect=ValueError("Metadata unavailable"))
-    api.client.get_futures_position.return_value = GetPositionDetailsResp(
-        current_qty=2, symbol=bot.pair
-    )
+    set_exchange_position(api, bot.pair, 2)
     api.client.get_signals.return_value = []
     # No weekly research report is stored unless a test says otherwise.
     api.weekly_report.return_value = None
@@ -274,11 +288,36 @@ async def test_production_context_includes_live_position_risk_and_all_available_
 
 
 @pytest.mark.asyncio
+async def test_fractional_margin_fields_keep_an_integer_contract_risk(bot):
+    # KuCoin's position list types pos_cross_margin and risk_limit as floats;
+    # only current_qty sizes the risk, and it stays a whole number of contracts.
+    now = time()
+    api = Mock()
+    mock_production(api, now, bot)
+    api.client.get_futures_positions.return_value = [
+        GetPositionListData(
+            symbol=bot.pair, current_qty=2, pos_cross_margin=0.5, risk_limit=2500.5
+        )
+    ]
+
+    evidence = await build_market_context(
+        api, bot.pair, bot.position, market_snapshot(now), bot=bot
+    )
+
+    assert evidence["blockers"] == []
+    assert evidence["position_metrics"]["contracts"] == 2
+    assert isinstance(evidence["position_metrics"]["contracts"], int)
+    assert evidence["position_metrics"]["loss_at_stop_usdt"] == pytest.approx(
+        2 * 0.01 * 100 * 0.03
+    )
+
+
+@pytest.mark.asyncio
 async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
     now = time()
     api = Mock()
     mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, "XBTUSDTM", 0)
     snapshot = market_snapshot(now)
     snapshot.sources["book"].data = {
         "bids": [[109.3, 0.001]],
@@ -800,7 +839,7 @@ async def test_context_sources_are_fetched_concurrently():
     now = time()
     api = Mock()
     mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, "XBTUSDTM", 0)
     lock = threading.Lock()
     state = {"active": 0, "peak": 0}
 
@@ -838,7 +877,7 @@ async def test_context_sources_are_fetched_concurrently():
         "get_gainers_losers_series",
     ):
         slow_async(getattr(api.client, name))
-    for name in ("get_futures_position", "get_signals"):
+    for name in ("get_futures_positions", "get_signals"):
         slow_sync(getattr(api.client, name))
     snapshot = market_snapshot(now)
 
@@ -853,7 +892,7 @@ async def test_one_failing_context_source_only_warns_for_that_source():
     now = time()
     api = Mock()
     mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, "XBTUSDTM", 0)
     api.client.get_cvd_symbol = AsyncMock(side_effect=RuntimeError("down"))
     api.client.get_fastest_movers = AsyncMock(side_effect=TimeoutError())
     api.client.get_signals.side_effect = ValueError("down")
@@ -917,7 +956,7 @@ async def test_slow_market_wide_reads_are_shared_but_fast_sources_stay_fresh():
     now = time()
     api = Mock()
     mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, "XBTUSDTM", 0)
     # An empty read is never cached, so give breadth a real value.
     api.client.get_market_breadth = AsyncMock(
         return_value=Mock(model_dump=Mock(return_value={"advancers": [1]}))
@@ -932,10 +971,25 @@ async def test_slow_market_wide_reads_are_shared_but_fast_sources_stay_fresh():
     assert api.client.get_market_breadth.await_count == 1
     assert api.client.get_fastest_movers.await_count == 1
     assert api.client.get_gainers_losers_series.await_count == 1
+    # One KuCoin position list serves every candidate in the cycle.
+    assert api.client.get_futures_positions.call_count == 1
     # Fast-moving or per-symbol sources are read again for every candidate.
     assert api.client.get_cvd_symbol.await_count == 3
-    assert api.client.get_futures_position.call_count == 3
     assert api.client.get_signals.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_symbol_missing_from_the_position_list_is_flat_and_others_are_ignored():
+    now = time()
+    api = Mock()
+    mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
+    api.client.get_futures_positions.return_value = [
+        GetPositionListData(symbol="ETHUSDTM", current_qty=5),
+    ]
+
+    evidence = await build_market_context(api, "XBTUSDTM", "long", market_snapshot(now))
+
+    assert evidence["exchange_position"] == {"symbol": "XBTUSDTM", "current_qty": 0}
 
 
 @pytest.mark.asyncio
@@ -943,7 +997,7 @@ async def test_without_a_shared_cache_every_call_reads_everything():
     now = time()
     api = Mock()
     mock_production(api, now, SimpleNamespace(pair="XBTUSDTM"))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, "XBTUSDTM", 0)
     snapshot = market_snapshot(now)
 
     for _ in range(2):
@@ -951,3 +1005,4 @@ async def test_without_a_shared_cache_every_call_reads_everything():
 
     assert api.client.get_market_breadth.await_count == 2
     assert api.client.get_fastest_movers.await_count == 2
+    assert api.client.get_futures_positions.call_count == 2

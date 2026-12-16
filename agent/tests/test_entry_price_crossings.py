@@ -13,7 +13,12 @@ from agent.entry.rules import price_crossing_quality
 from agent.shared import decision_runner
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
-from agent.tests.test_agent_runtime import candle_rows, market_snapshot, mock_production
+from agent.tests.test_agent_runtime import (
+    candle_rows,
+    market_snapshot,
+    mock_production,
+    set_exchange_position,
+)
 from agent.tests.test_entry import NOW, STAMP, SYMBOL, breadth, leader, snapshot
 from agent.tests.test_entry import prepared as prepared
 from agent.tests.test_entry import decision, mock_entry_parameters
@@ -118,7 +123,7 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=()):
         del market.sources[f"candles_{minutes}"].data[index]
     api.market_snapshot.return_value = market
     mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, SYMBOL, 0)
     api.client.get_fastest_movers.return_value = snapshot(rising=(SYMBOL,))
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         breadth(30, 20)

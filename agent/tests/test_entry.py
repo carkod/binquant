@@ -43,7 +43,12 @@ from agent.shared.context import build_market_context, short_momentum
 from agent.api.exceptions import ProductionApiError
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
-from agent.tests.test_agent_runtime import candle_rows, market_snapshot, mock_production
+from agent.tests.test_agent_runtime import (
+    candle_rows,
+    market_snapshot,
+    mock_production,
+    set_exchange_position,
+)
 from tests.test_lower_high_pattern import make_lower_high_df
 
 NOW = datetime(2026, 12, 2, 12, tzinfo=UTC)
@@ -1553,7 +1558,7 @@ def test_published_entry_schema_matches_validation_contract():
 async def test_shared_context_supports_a_flat_entry_without_inventing_position_risk():
     api = Mock()
     mock_production(api, STAMP, SimpleNamespace(pair="XBTUSDTM"))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, "XBTUSDTM", 0)
     snapshot = market_snapshot(STAMP)
     from unittest.mock import patch
 
@@ -1620,7 +1625,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
         60: {"error": "Unavailable"},
     }
     mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, SYMBOL, 0)
     api.client.get_fastest_movers.return_value = current
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         breadth(30, 20)
@@ -1813,7 +1818,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
             }
             for i in range(21)
         ]
-    api.client.get_futures_position.return_value.current_qty = 0
+    set_exchange_position(api, SYMBOL, 0)
     api.weekly_report.return_value = weekly_report()
     api.client.get_fastest_movers.return_value = current
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
@@ -1834,7 +1839,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         for trade in market.sources["trades"].data:
             trade["side"] = "sell" if position == Position.long else "buy"
     elif failed_gate == "position":
-        api.client.get_futures_position.side_effect = RuntimeError("down")
+        api.client.get_futures_positions.side_effect = RuntimeError("down")
     elif failed_gate == "inactive":
         # Delisted, scheduled, pre-market, blacklisted or in cooldown in Binbot.
         api.client.get_symbols.return_value = []

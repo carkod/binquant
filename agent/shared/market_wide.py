@@ -5,14 +5,17 @@ from collections.abc import Awaitable, Callable
 from time import time
 from typing import Any
 
-# Only slow sources belong here: breadth and the gainers/losers series are
-# sampled by a 15-minute cron, and the ranking follows the same cadence. The
-# TTL stays far below the sampling interval.
+# Only reads that do not depend on the symbol belong here: breadth and the
+# gainers/losers series are sampled by a 15-minute cron, and the ranking follows
+# the same cadence. The account's open positions come from one KuCoin call for
+# every symbol. Writes still read their own symbol's position immediately
+# before saving.
 MARKET_WIDE_TTL_SECONDS = 30.0
 
 BREADTH = "breadth"
 FASTEST_MOVERS = "fastest_movers"
 GAINERS_LOSERS = "gainers_losers_series"
+POSITIONS = "futures_positions"
 
 
 class MarketWideCache:

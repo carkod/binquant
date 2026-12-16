@@ -8,8 +8,8 @@ from time import time
 from typing import Literal
 from uuid import UUID
 
-from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
-    GetPositionDetailsResp,
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
 )
 from pybinbot import (
     BotBase,
@@ -281,7 +281,7 @@ async def prepare_assessments(
                         "target_price": await asyncio.to_thread(
                             api.fading_take_profit_price,
                             bot,
-                            GetPositionDetailsResp.model_validate(
+                            GetPositionListData.model_validate(
                                 evidence["exchange_position"]
                             ),
                         ),
