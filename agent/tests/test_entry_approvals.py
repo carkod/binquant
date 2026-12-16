@@ -11,7 +11,7 @@ from telegram.error import NetworkError
 
 from agent.entry.worker import auto_approve_entry
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
-from agent.entry.sizing import recheck_entry_price, size_entry
+from agent.entry.sizing import recheck_entry_price, estimate_entry_risk
 from agent.api.exceptions import (
     EntryRiskHold,
     ProductionApiError,
@@ -32,32 +32,29 @@ def risk_api(entry_api):
     return entry_api
 
 
-@pytest.mark.parametrize(
-    ("position", "initial", "outer"), [("long", 95, 90), ("short", 105, 110)]
-)
-def test_entry_risk_sizes_against_the_wider_anchor(
-    risk_api, bot, position, initial, outer
+@pytest.mark.parametrize(("position", "stop"), [("long", 95), ("short", 105)])
+def test_entry_risk_uses_the_configured_margin_even_above_the_old_budget(
+    risk_api, bot, position, stop
 ):
     parameters = risk_api.entry_parameters(
         bot.pair,
         position,
         100,
-        initial,
+        stop,
         futures_leverage=5,
         trailing_profit=3.6,
         trailing_deviation=1.2,
     )
-    sized, loss = size_entry(risk_api, parameters, 100, outer)
-    assert 0 < sized.fiat_order_size < parameters.fiat_order_size
-    assert sized.stop_loss == parameters.stop_loss == 5
-    assert 1.35 < loss <= 1.50
-    assert size_entry(risk_api, sized, 100, outer)[0] == sized
-    with pytest.raises(EntryRiskHold, match="minimum contract lot"):
-        size_entry(risk_api, parameters, 0.01, outer)
+    loss = estimate_entry_risk(risk_api, parameters, 100, stop)
+
+    assert parameters.fiat_order_size == 10
+    assert parameters.stop_loss == 5
+    assert loss == pytest.approx(2.50)
+    with pytest.raises(EntryRiskHold, match="below the required entry margin"):
+        estimate_entry_risk(risk_api, parameters, 9.99, stop)
 
 
-def test_entry_that_fits_exactly_one_lot_is_sized_not_rejected(risk_api, bot):
-    """A 2000 long with a 5% stop risks 1.00 USDT per lot: one lot fits 1.50."""
+def test_entry_that_fits_exactly_one_lot_is_accepted(risk_api, bot):
     risk_api.entry_executable_quote.return_value = 2000.0
     parameters = risk_api.entry_parameters(
         bot.pair,
@@ -67,14 +64,12 @@ def test_entry_that_fits_exactly_one_lot_is_sized_not_rejected(risk_api, bot):
         futures_leverage=1,
         trailing_profit=3.6,
         trailing_deviation=1.2,
-    ).model_copy(update={"fiat_order_size": 50})
+    ).model_copy(update={"fiat_order_size": 20})
 
-    sized, risk = size_entry(risk_api, parameters, 100, 1900)
-
-    # Binbot's budget is fiat_order_size * leverage * stop_loss / 100.
-    assert sized.fiat_order_size * sized.stop_loss / 100 == pytest.approx(1.50)
-    assert risk == pytest.approx(1.50)
-    assert sized.fiat_order_size >= 2000 * 0.01
+    assert estimate_entry_risk(risk_api, parameters, 20, 1900) == pytest.approx(1.00)
+    too_small = parameters.model_copy(update={"fiat_order_size": 19.99})
+    with pytest.raises(EntryRiskHold, match="minimum contract lot"):
+        estimate_entry_risk(risk_api, too_small, 100, 1900)
 
 
 def test_quote_leaving_pullback_range_prevents_creation(risk_api, entry_proposal):
@@ -115,7 +110,7 @@ def test_quote_leaving_pullback_range_after_creation_prevents_activation(
 def test_proposed_entry_stays_inside_the_5m_range(risk_api, entry_proposal):
     parameters = entry_proposal.parameters.model_copy(update={"entry_price": 102})
     with pytest.raises(EntryRiskHold, match="Proposed entry is outside"):
-        size_entry(risk_api, parameters, 100, 95, trigger=99, max_chase=2)
+        estimate_entry_risk(risk_api, parameters, 100, 95, trigger=99, max_chase=2)
 
 
 @pytest.mark.parametrize(
@@ -129,7 +124,7 @@ def test_unconfirmed_entry_rejects_a_quote_past_the_stretch_limit(
         update={"position": position, "entry_price": 100}
     )
     with pytest.raises(EntryRiskHold, match="past the 5m stretch limit"):
-        size_entry(risk_api, parameters, 100, 95, stretch_limit=limit)
+        estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=limit)
 
 
 def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
@@ -137,7 +132,7 @@ def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
 ):
     parameters = entry_proposal.parameters.model_copy(update={"entry_price": 101})
     with pytest.raises(EntryRiskHold, match="Proposed entry is past"):
-        size_entry(risk_api, parameters, 100, 95, stretch_limit=100.5)
+        estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=100.5)
 
 
 def test_quote_past_the_stretch_limit_after_creation_prevents_activation(

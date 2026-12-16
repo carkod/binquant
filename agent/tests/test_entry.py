@@ -22,7 +22,7 @@ from telegram.error import TimedOut
 from agent.entry import worker
 from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry.proposals import EntryProposal, gate_description
-from agent.entry.sizing import size_entry
+from agent.entry.sizing import estimate_entry_risk
 from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
     SPIKE_FADE_PCT,
@@ -62,8 +62,8 @@ def mock_entry_parameters(api, monkeypatch):
     api.available_funds.return_value = 100
     monkeypatch.setattr(
         worker,
-        "size_entry",
-        Mock(side_effect=lambda api, parameters, *args, **kwargs: (parameters, 1.0)),
+        "estimate_entry_risk",
+        Mock(side_effect=lambda api, parameters, *args, **kwargs: 1.0),
     )
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
@@ -84,7 +84,7 @@ def mock_entry_parameters(api, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("available", [0, None])
+@pytest.mark.parametrize("available", [0, 9.99, None])
 async def test_unfunded_preparation_skips_market_analysis_and_removes_old_evidence(
     tmp_path, monkeypatch, available
 ):
@@ -1090,15 +1090,13 @@ def test_stretch_limit_follows_an_atr_range_that_scales_with_the_quote(
 
 
 @pytest.mark.asyncio
-async def test_entry_proposal_reserves_room_to_widen_to_the_confirmed_15m_stop(
+async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_swing(
     prepared,
     monkeypatch,
 ):
     api, _, evidence = prepared
-    size_entry = Mock(
-        side_effect=lambda api, parameters, *args, **kwargs: (parameters, 1.0)
-    )
-    monkeypatch.setattr(worker, "size_entry", size_entry)
+    estimate_entry_risk = Mock(side_effect=lambda api, parameters, *args, **kwargs: 1.0)
+    monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
     evidence["entry_structure"] = {"second_swing_price": 94}
     evidence["entry_pullback"] = {
         "initial_stop": 98,
@@ -1114,13 +1112,14 @@ async def test_entry_proposal_reserves_room_to_widen_to_the_confirmed_15m_stop(
         evidence,
     )
     assert proposal.invalidation_price == 98
-    assert proposal.risk_stop == 93
+    assert proposal.risk_stop == 98
+    assert proposal.parameters.fiat_order_size == 10
     assert proposal.risk_budget == worker.ENTRY_RISK_USDT
-    size_entry.assert_called_once_with(
+    estimate_entry_risk.assert_called_once_with(
         api,
         proposal.parameters,
         100,
-        93,
+        98,
         trigger=99.5,
         max_chase=1,
         stretch_limit=None,
@@ -1446,11 +1445,11 @@ async def test_proposed_entry_quote_bonus_is_optional_and_uses_executable_side(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("position,invalidation", [("long", 95), ("short", 105)])
-async def test_quote_bonus_leverage_is_applied_before_stop_risk_sizing(
-    prepared, monkeypatch, position, invalidation
+async def test_quote_bonus_leverage_sets_estimated_risk_at_configured_margin(
+    config, prepared, monkeypatch, position, invalidation
 ):
-    api, _, evidence = prepared
-    monkeypatch.setattr(worker, "size_entry", size_entry)
+    api, store, evidence = prepared
+    monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
     api.entry_executable_quote.return_value = 100
     api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
         symbol=SYMBOL, multiplier=0.01, lot_size=1
@@ -1460,23 +1459,24 @@ async def test_quote_bonus_leverage_is_applied_before_stop_risk_sizing(
         ENTRY_QUOTE_SCORE_FACTOR: {"earned": 0, "possible": 1},
     }
 
-    proposal = await worker.build_entry_proposal(
-        api, SYMBOL, position, decision(invalidation=invalidation), evidence
+    evidence["candidate"]["position"] = position
+    if position == "short":
+        evidence["candles"]["5"]["recent_candles"][0][2] = 104
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+
+    await worker.submit_entry(
+        config, api, store, telegram, SYMBOL, decision(invalidation=invalidation)
     )
 
-    assert proposal.score == 81
-    assert proposal.parameters.futures_leverage == 5
-    assert proposal.parameters.fiat_order_size == 6
-    assert proposal.invalidation_price == invalidation
-    assert proposal.risk_budget == worker.ENTRY_RISK_USDT
-    assert proposal.estimated_risk == pytest.approx(worker.ENTRY_RISK_USDT)
-    actual_risk = (
-        proposal.parameters.fiat_order_size
-        * proposal.parameters.futures_leverage
-        * proposal.parameters.stop_loss
-        / 100
+    parameters = api.open_entry.call_args.args[0]
+    assert parameters.futures_leverage == 5
+    assert parameters.fiat_order_size == 10
+    assert parameters.stop_loss == 5
+    assert (
+        f"Estimated loss at {invalidation:g}</b>: 2.50 USDT"
+        in (telegram.send_message.await_args.kwargs["text"])
     )
-    assert actual_risk <= worker.ENTRY_RISK_USDT
 
 
 @pytest.mark.asyncio

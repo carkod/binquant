@@ -42,7 +42,7 @@ from agent.entry.rules import (
     validate_ranking,
     weekly_report_evidence,
 )
-from agent.entry.sizing import recheck_entry_price, size_entry
+from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import build_market_context, has_recent_candles
 from agent.shared.market_wide import (
@@ -264,7 +264,7 @@ async def entry_funds_hold(api: ProductionApi) -> dict | None:
             "status": "held",
             "reason": f"Entry funds unavailable ({type(error).__name__})",
         }
-    if available <= 0:
+    if available < required:
         return {
             "status": "held",
             "reason": "Available USDT funds are below the required entry margin",
@@ -613,11 +613,6 @@ async def build_entry_proposal(
         raise EntryRiskHold("Available USDT margin is unknown")
     assert parameters.entry_price is not None
     actual_stop = parameters.entry_price * (1 - direction * parameters.stop_loss / 100)
-    risk_stop = actual_stop
-    if swing := (evidence.get("entry_structure") or {}).get("second_swing_price"):
-        outer_stop = swing - direction * pullback.get("buffer", 0)
-        if 0 < outer_stop and (risk_stop - outer_stop) * direction > 0:
-            risk_stop = outer_stop
     breakdown = evidence.get("score_breakdown", {}).copy()
     score = decision.score
     if ENTRY_QUOTE_SCORE_FACTOR in breakdown:
@@ -641,13 +636,12 @@ async def build_entry_proposal(
             parameters = parameters.model_copy(update={"futures_leverage": leverage})
         evidence["entry_quote_proximity"] = proximity
         evidence["proposal_score"] = score
-    # Size only after the quote bonus has selected the final leverage tier.
-    parameters, estimated_risk = await asyncio.to_thread(
-        size_entry,
+    estimated_risk = await asyncio.to_thread(
+        estimate_entry_risk,
         api,
         parameters,
         available_funds,
-        risk_stop,
+        actual_stop,
         trigger=pullback.get("trigger"),
         max_chase=pullback.get("max_chase"),
         stretch_limit=pullback.get("stretch_limit"),
@@ -659,7 +653,7 @@ async def build_entry_proposal(
         available_funds=available_funds,
         entry_price=parameters.entry_price,
         invalidation_price=actual_stop,
-        risk_stop=risk_stop,
+        risk_stop=actual_stop,
         estimated_risk=estimated_risk,
         risk_budget=ENTRY_RISK_USDT,
         trigger=pullback.get("trigger"),

@@ -216,12 +216,9 @@ def entry_message_text(
         f"<b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
         *(
             [
-                f"<b>Estimated risk</b>: {proposal.estimated_risk:.2f} / {proposal.risk_budget:g} USDT"
-                f" · sized to stop {proposal.risk_stop:g}"
+                f"<b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
             ]
-            if proposal.estimated_risk is not None
-            and proposal.risk_budget is not None
-            and proposal.risk_stop is not None
+            if proposal.estimated_risk is not None and proposal.risk_stop is not None
             else []
         ),
         "<b>Trailing</b>: on",

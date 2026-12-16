@@ -616,8 +616,8 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     )
     monkeypatch.setattr(
         entry_worker,
-        "size_entry",
-        lambda api, parameters, *args, **kwargs: (parameters, 1.0),
+        "estimate_entry_risk",
+        lambda api, parameters, *args, **kwargs: 1.0,
     )
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
@@ -820,7 +820,7 @@ async def test_exit_scope_is_pinned_to_the_requested_uuid(bot, store, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("balances", [[0, 0], [100, 0]])
+@pytest.mark.parametrize("balances", [[0, 0], [9.99, 9.99], [100, 9.99]])
 async def test_entry_model_is_skipped_when_margin_is_unavailable(
     config, tmp_path, monkeypatch, balances
 ):
