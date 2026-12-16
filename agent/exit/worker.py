@@ -14,13 +14,12 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_dat
 from pybinbot import (
     BotBase,
     BotModel,
-    FuturesMarketSnapshot,
-    MarketObservation,
     Status,
     round_numbers,
 )
 from telegram import Bot
 
+from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.exit.notifications import send_auto_approval_notice
 from agent.exit.proposals import (
     ExitDecision,

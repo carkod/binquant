@@ -12,9 +12,10 @@ from aiohttp import ClientError
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
 )
-from pybinbot import MarketObservation, Position, Status
+from pybinbot import Position, Status
 from telegram import Bot
 
+from agent.shared.models import MarketObservation
 from agent.entry.decisions import EntryDecision
 from agent.entry.proposals import (
     EntryProposal,

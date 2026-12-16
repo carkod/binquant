@@ -71,15 +71,17 @@ these observations; after a long interruption the history gate warms up again.
 Common API, market context, `WorkflowStore`, configuration and Telegram sending
 live in `agent/shared/`; entry selection policy stays in `entry/rules.py`.
 Load the existing binquant root `.env` and optional `.env.local` through
-`agent/shared/config.py`; use the published pybinbot dependency and production
-`/charts/futures-market` endpoint. Binbot candles are primary. If a symbol's 1m,
+`agent/shared/config.py`; use the published pybinbot dependency. The market
+snapshot (contract, order book, trade tape and completed candles) comes from
+KuCoin's public futures API through pybinbot's `KucoinFutures`, and its candles
+are primary. If a symbol's 1m,
 3m, 5m, 15m, 30m or 1h candles are missing, stale or incomplete, `prepare` fills
 those intervals from KuCoin's public UTA futures Kline endpoint using native
 bars. It does not aggregate or reconstruct candles. The evidence records the
 source interval and fetch time, and freshness, bar-count and coverage checks
 still apply; sparse or stale KuCoin history remains unavailable. This fallback
-supplies candles only: mover rankings, breadth, positions, order book, tape and
-other evidence still come from Binbot. Other missing inputs remain unknown and
+supplies candles only: the order book and tape come from the market snapshot,
+and mover rankings, breadth, positions and other evidence still come from Binbot. Other missing inputs remain unknown and
 must not be treated as zero or fabricated. The [human usage guide]
 (../README.md) lists the skill commands; never expose credentials. `prepare`
 writes local entry state only. `decide` sends a compact notice when

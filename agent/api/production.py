@@ -2,6 +2,8 @@
 
 import logging
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
 from math import isfinite
@@ -21,7 +23,6 @@ from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req 
 from pybinbot import (
     BotBase,
     BotModel,
-    FuturesMarketSnapshot,
     ExchangeId,
     KucoinFutures,
     KucoinKlineIntervals,
@@ -40,7 +41,9 @@ from requests import HTTPError
 from agent.api.bounded_binbot_api import BoundedBinbotApi
 from agent.api.constants import (
     ENTRY_BOT_NAME,
+    KUCOIN_FUTURES_URL,
     MANAGED_MANUAL_BOT_NAMES,
+    MARKET_CANDLE_WINDOWS,
     PERCENT_DECIMALS,
     WEEKLY_REPORT_REQUEST_TIMEOUT,
 )
@@ -52,6 +55,7 @@ from agent.api.utils import (
     validate_manual_bot,
 )
 from agent.shared.config import Config
+from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.shared.risk import contract_price_terms, widens_stop
 from agent.shared.utils import position_direction
 
@@ -165,19 +169,56 @@ class ProductionApi:
         ]
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
-        with production_errors("market read"):
+        """
+        Contract, order book, trade tape and completed candles for one futures
+        symbol, read from KuCoin's public API through pybinbot, so every read
+        passes its rate-limit check. Each source keeps its own observation
+        time; a failed source records its error type and the others are still
+        returned.
+        """
+        now_ms = int(time() * 1000)
+
+        def public_data(source: str, path: str, params: dict[str, str | int]) -> Any:
+            payload = self.kucoin_futures.public_get(
+                f"{KUCOIN_FUTURES_URL}{path}", params, source
+            )
+            if payload.get("code") != "200000":
+                raise ValueError("KuCoin rejected the market-data request")
+            return payload["data"]
+
+        reads: dict[str, Callable[[], Any]] = {
+            "contract": partial(
+                public_data, "contract", f"/api/v1/contracts/{symbol}", {}
+            ),
+            "book": partial(
+                public_data, "book", "/api/v1/level2/depth100", {"symbol": symbol}
+            ),
+            "trades": partial(
+                public_data, "trades", "/api/v1/trade/history", {"symbol": symbol}
+            ),
+            **{
+                f"candles_{minutes}": partial(
+                    self.kucoin_futures.get_completed_klines,
+                    symbol,
+                    minutes,
+                    count,
+                    now_ms,
+                )
+                for minutes, count in MARKET_CANDLE_WINDOWS.items()
+            },
+        }
+
+        def observe(read: Callable[[], Any]) -> MarketObservation:
             try:
-                snapshot = self.client.get_futures_market(symbol)
-            except HTTPError as error:
-                if error.response is not None and error.response.status_code == 404:
-                    raise ProductionApiError(
-                        f"Production futures-market request for {symbol} returned HTTP 404. "
-                        "Check that /charts/futures-market is deployed and the symbol is supported."
-                    ) from None
-                raise
-        if snapshot.symbol != symbol:
-            raise ProductionApiError("Production returned a different market symbol")
-        return snapshot
+                data = read()
+                return MarketObservation(observed_at=time(), data=data)
+            except Exception as error:
+                return MarketObservation(observed_at=time(), error=type(error).__name__)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = {name: pool.submit(observe, read) for name, read in reads.items()}
+            sources = {name: result.result() for name, result in pending.items()}
+        return FuturesMarketSnapshot(symbol=symbol, captured_at=time(), sources=sources)
 
     def entry_parameters(
         self,

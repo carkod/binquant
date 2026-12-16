@@ -20,3 +20,7 @@ WEEKLY_REPORT_DEADLINE_SECONDS = 10
 READ_RETRIES = 2
 READ_RETRY_BACKOFF_SECONDS = 0.5
 SLOW_READ_SECONDS = 5.0
+
+KUCOIN_FUTURES_URL = "https://api-futures.kucoin.com"
+# Completed candle windows in each market snapshot: minutes -> bars.
+MARKET_CANDLE_WINDOWS = {3: 120, 5: 120, 15: 672, 60: 168, 1440: 100}
