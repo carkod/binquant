@@ -4,43 +4,49 @@ from itertools import pairwise
 
 from pybinbot import Position
 
-from agent.shared.analysis import FRACTAL_WING
+from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.shared.utils import position_direction
 
 STOP_TIMEFRAMES = (3, 5, 15)
+MAX_STOP_ANCHORS = 8
 
 
 def stop_anchors(evidence: dict, position: Position) -> dict:
     """List intact wicks newest first, leaving volatility buffers to the model."""
     candles = evidence["candles"]
     direction = position_direction(position)
-    swings_key = "confirmed_lows" if direction > 0 else "confirmed_highs"
+    wick_index = 3 if direction > 0 else 2
+    closes = [
+        (row[0] + int(interval) * 60_000, row[4])
+        for interval, context in candles.items()
+        for row in context["recent_candles"]
+    ]
     anchors = {}
     for minutes in STOP_TIMEFRAMES:
         context = candles.get(str(minutes))
         if context is None:
             continue
         interval_ms = minutes * 60_000
-        rows = context["recent_candles"]
-        indices = {row[0]: index for index, row in enumerate(rows)}
+        rows = context["recent_candles"][-STRUCTURE_BARS:]
+        wicks = [row[wick_index] for row in rows]
         intact = []
-        for swing in reversed(context["structure"][swings_key]):
-            opened_at = swing["open_time"]
-            index = indices[opened_at]
+        for index in reversed(fractal_indices(wicks, highs=direction < 0)):
             # The pivot and subsequent closes must come from a continuous series.
             history = rows[index - FRACTAL_WING :]
-            if index < FRACTAL_WING or any(
+            if any(
                 right[0] - left[0] != interval_ms for left, right in pairwise(history)
             ):
                 continue
+            opened_at = rows[index][0]
             anchor_closed_at = opened_at + interval_ms
-            price = swing["price"]
+            price = wicks[index]
             if any(
-                row[0] >= anchor_closed_at and (row[4] - price) * direction < 0
-                for other in candles.values()
-                for row in other["recent_candles"]
+                closed_at > anchor_closed_at and (close - price) * direction < 0
+                for closed_at, close in closes
             ):
                 continue
-            intact.append(swing)
+            intact.append({"open_time": opened_at, "price": price})
+            if len(intact) == MAX_STOP_ANCHORS:
+                break
         anchors[str(minutes)] = intact
     return anchors

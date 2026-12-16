@@ -343,9 +343,12 @@ async def submit_decision(
             f"A {decision.action} decision must preserve the current parameters"
         )
     anchors = evidence.get("stop_anchors")
+    partial_candle_evidence = anchors is not None and len(anchors) < len(
+        STOP_TIMEFRAMES
+    )
     reason = None
     if anchors is not None:
-        if len(anchors) < len(STOP_TIMEFRAMES) and (
+        if partial_candle_evidence and (
             decision.action == "TAKE_PROFIT"
             or decision.parameters.trailing_profit
             != prepared_parameters.trailing_profit
@@ -476,6 +479,7 @@ async def submit_decision(
             before=proposal.before.model_dump(),
             after=proposal.after.model_dump(),
             expires_at=proposal.expires_at,
+            require_unarmed_trail=partial_candle_evidence,
             **risk_check,
         )
     )

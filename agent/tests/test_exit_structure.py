@@ -47,3 +47,25 @@ def test_incomplete_or_broken_3m_swing_leaves_5m_fallback(issue):
 
     assert anchors["3"] == []
     assert anchors["5"][0]["price"] == 105
+
+
+def test_overlapping_15m_candle_can_close_through_a_confirmed_3m_anchor():
+    shorter = candle_series(3, [98, 99, 100, 99, 99], [97, 98, 98, 98, 98])
+    longer = candle_series(15, [101], [100.5])
+    candles = {"3": snapshot(shorter), "15": snapshot(longer)}
+
+    assert stop_anchors({"candles": candles}, Position.short)["3"] == []
+
+
+def test_broken_newer_swings_do_not_crowd_out_an_older_intact_swing():
+    highs = [99.5] * 40
+    highs[2] = 101
+    for index in range(6, 35, 4):
+        highs[index] = 100
+    highs[-1] = 100.6
+    rows = candle_series(3, highs, [99] * 39 + [100.5])
+    candles = {"3": snapshot(rows)}
+
+    assert stop_anchors({"candles": candles}, Position.short)["3"] == [
+        {"open_time": 360_000, "price": 101}
+    ]

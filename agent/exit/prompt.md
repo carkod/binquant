@@ -14,6 +14,7 @@ parameter; a lone 3m spike does not establish a reversal or justify tightening.
 Retain 1h/1d context for the broader trend. List all used timeframes in the
 decision. The 15m snapshot is required for trend context. If 3m or 5m data is
 unusable, assess only the emergency stop using the remaining timeframes.
+HOLD if the trail is armed, since an update resets its protection.
 Adjustments to trailing settings and fading TAKE_PROFIT require all three
 snapshots. Use completed candles only.
 

@@ -376,6 +376,7 @@ async def test_exit_with_only_15m_data_can_update_only_the_emergency_stop(
     assert submitted[0]["status"] == expected
     if expected == "auto-approved":
         api.update_deal.assert_called_once()
+        assert api.update_deal.call_args.kwargs["require_unarmed_trail"] is True
     else:
         api.update_deal.assert_not_called()
 
