@@ -12,6 +12,9 @@ from uuid import UUID
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
     GetPositionDetailsResp,
 )
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
+)
 from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req import (
     GetPartOrderBookReqBuilder,
 )
@@ -435,12 +438,13 @@ class ProductionApi:
         return price
 
     def break_even_price(
-        self, bot: BotModel, position: GetPositionDetailsResp
+        self, bot: BotModel, position: GetPositionDetailsResp | GetPositionListData
     ) -> float:
         """Estimate a tick-aligned exit including incurred costs and a taker close.
 
-        The caller supplies the live position: an assessment reuses the one it
-        has just read, and a write reads a fresh one immediately before saving.
+        The caller supplies the live position: an assessment reuses the row
+        from the cycle's position list, and a write reads a fresh one
+        immediately before saving. Both models carry an integer current_qty.
         """
         with production_errors("break-even inputs"):
             contract = self.kucoin_futures.get_symbol_info(bot.pair)
@@ -467,7 +471,7 @@ class ProductionApi:
         return ceil_price_to_tick(price, tick)
 
     def fading_take_profit_price(
-        self, bot: BotModel, position: GetPositionDetailsResp
+        self, bot: BotModel, position: GetPositionDetailsResp | GetPositionListData
     ) -> float:
         """One native tick farther into profit than fee-adjusted break-even."""
         break_even = self.break_even_price(bot, position)

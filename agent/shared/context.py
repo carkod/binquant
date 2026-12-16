@@ -9,8 +9,8 @@ from statistics import median
 from time import time
 from typing import Any, cast
 
-from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
-    GetPositionDetailsResp,
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
 )
 from pandas import DataFrame
 from pandera.typing import DataFrame as TypedDataFrame
@@ -34,6 +34,7 @@ from agent.shared.market_wide import (
     BREADTH,
     FASTEST_MOVERS,
     GAINERS_LOSERS,
+    POSITIONS,
     MarketWideCache,
 )
 from agent.api.production import ProductionApi
@@ -407,10 +408,15 @@ async def build_market_context(
             "symbol_metadata": group.create_task(
                 attempt(to_thread(api.client.get_single_symbol, symbol))
             ),
-            "exchange_position": group.create_task(
-                attempt(to_thread(api.client.get_futures_position, symbol))
-            ),
         }
+        # One positions read serves every candidate and bot of this cycle.
+        positions_task = group.create_task(
+            attempt(
+                shared.get(
+                    POSITIONS, lambda: to_thread(api.client.get_futures_positions)
+                )
+            )
+        )
         fastest_task = group.create_task(
             attempt(
                 shared.get(
@@ -457,6 +463,18 @@ async def build_market_context(
             )
         except Exception as error:
             unavailable(name, error)
+    positions = positions_task.result()
+    evidence["exchange_position"] = None
+    if isinstance(positions, Exception):
+        unavailable("exchange_position", positions)
+    else:
+        row = next((row for row in positions if row.symbol == symbol), None)
+        # A symbol that is not in the account's position list is flat.
+        evidence["exchange_position"] = (
+            row.model_dump(mode="json")
+            if row is not None
+            else {"symbol": symbol, "current_qty": 0}
+        )
     fastest, history = fastest_task.result(), history_task.result()
     evidence["leadership"] = None
     if isinstance(fastest, Exception):
@@ -528,7 +546,7 @@ async def build_market_context(
             multiplier = finite_number(evidence["contract"]["multiplier"])
             price = finite_number(evidence["contract"]["lastTradePrice"])
             direction = position_direction(bot.position)
-            exchange_position = GetPositionDetailsResp.model_validate(
+            exchange_position = GetPositionListData.model_validate(
                 evidence["exchange_position"]
             )
             if (

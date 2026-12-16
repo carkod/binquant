@@ -9,8 +9,8 @@ from math import isfinite
 from time import time
 
 from aiohttp import ClientError
-from kucoin_universal_sdk.generate.futures.positions.model_get_position_details_resp import (
-    GetPositionDetailsResp,
+from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
+    GetPositionListData,
 )
 from pybinbot import MarketObservation, Position, Status
 from telegram import Bot
@@ -448,7 +448,7 @@ async def prepare_entries(
                             "exchange position is required"
                         )
                     elif (
-                        GetPositionDetailsResp.model_validate(
+                        GetPositionListData.model_validate(
                             exchange_position
                         ).current_qty
                         != 0
