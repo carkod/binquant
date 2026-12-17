@@ -8,9 +8,11 @@ import pytest
 from pybinbot import GainersLosersSnapshot, MarketBreadthSeries
 
 from agent.entry import worker
+from agent.entry.decisions import StopAnchor
 from agent.entry.proposals import gate_description
-from agent.entry.rules import price_crossing_quality
+from agent.entry.rules import price_crossing_quality, stop_anchor_issue
 from agent.shared import decision_runner
+from agent.shared.context import has_recent_candles
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
 from agent.tests.test_agent_runtime import (
@@ -32,7 +34,7 @@ def candles(minutes, count):
 
 
 @pytest.mark.parametrize(
-    "count,blocked", [(0, False), (2, False), (3, True), (4, True)]
+    "count,blocked", [(0, False), (2, False), (3, False), (4, True)]
 )
 def test_fifteen_minute_threshold(count, blocked):
     result = price_crossing_quality(candles(15, count), 110, STAMP)
@@ -125,19 +127,20 @@ def saved_evidence():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count,points", [(2, 17), (3, 0)])
 async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitted(
-    config, tmp_path, monkeypatch
+    config, tmp_path, monkeypatch, count, points
 ):
     """Prepare then submit: the saved result must not block a healthy entry."""
-    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 0, 3: 0})
+    api, store = preparation(tmp_path, monkeypatch, {15: count, 5: 0, 3: 0})
 
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "ready"
     crossings = saved_evidence()["price_crossings"]
-    assert crossings["counts"]["15"] == 2
+    assert crossings["counts"]["15"] == count
     assert crossings["blocked"] is False
-    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == 17
+    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == points
     chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
     outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
     assert outcome["status"] == "recorded" and outcome["action"] == "ENTER"
@@ -147,12 +150,12 @@ async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitte
 async def test_the_fifteen_minute_threshold_holds_the_candidate_without_a_notice(
     tmp_path, monkeypatch
 ):
-    api, store = preparation(tmp_path, monkeypatch, {15: 3, 5: 0, 3: 0})
+    api, store = preparation(tmp_path, monkeypatch, {15: 4, 5: 0, 3: 0})
 
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "held"
-    assert any("3 >= 3" in reason for reason in result[0]["reason"])
+    assert any("4 >= 4" in reason for reason in result[0]["reason"])
     assert "crossing_notice" not in result[0]
     assert not worker.evidence_path(SYMBOL).exists()
     recorded = store.previous_decision(SYMBOL)
@@ -205,7 +208,7 @@ async def test_15m_fallback_can_block_entry_without_replacing_context(
     api.market_candle_fallbacks.return_value = {
         15: {
             "observed_at": STAMP,
-            "data": candles(15, 3),
+            "data": candles(15, 4),
             "source_interval": "15min",
         }
     }
@@ -215,8 +218,157 @@ async def test_15m_fallback_can_block_entry_without_replacing_context(
     assert 15 in api.market_candle_fallbacks.call_args.args[1]
     assert len(api.market_snapshot.return_value.sources["candles_15"].data) == 119
     assert result[0]["status"] == "held"
-    assert any("3 >= 3" in reason for reason in result[0]["reason"])
+    assert any("4 >= 4" in reason for reason in result[0]["reason"])
     api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing,gap,ready",
+    [(13, None, True), (18, None, False), (13, -2, False), (13, -1, False)],
+)
+async def test_30m_entry_fallback_uses_lower_coverage_with_a_contiguous_hour(
+    tmp_path, monkeypatch, missing, gap, ready
+):
+    api, store = preparation(tmp_path, monkeypatch, {})
+    now = STAMP + 30
+    monkeypatch.setattr(worker, "time", lambda: now)
+    monkeypatch.setattr("agent.shared.context.time", lambda: now)
+    market = api.market_snapshot.return_value
+    primary = market.sources["candles_15"]
+    del primary.data[-35:-22]
+    fallback = candle_rows(STAMP, 30)
+    del fallback[-35 : -35 + missing]
+    if gap is not None:
+        del fallback[gap]
+    market.sources["candles_30"] = primary.model_copy(update={"data": fallback})
+    assert has_recent_candles(market, 30, now, entry_use="momentum") == ready
+
+    result = await worker.prepare_entries(api, store)
+
+    if ready:
+        assert result[0]["status"] == "ready"
+        evidence = saved_evidence()
+        assert evidence["entry_context_interval"] == 30
+        assert 0.85 <= evidence["candles"]["30"]["recent_coverage"] < 0.90
+        assert evidence["entry_confirmation"]["trend_aligned"]
+        assert evidence["stop_anchors"]["30"]
+    else:
+        assert result[0]["status"] == "held"
+        assert (
+            "Recent, sufficiently complete 15m or 30m candles are required"
+            in result[0]["reason"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("momentum_15m", ["gap", "flat", "opposed"])
+async def test_30m_fallback_requires_missing_15m_momentum(
+    tmp_path, monkeypatch, momentum_15m
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    api.market_candle_fallbacks.return_value = {}
+    market = api.market_snapshot.return_value
+    primary = market.sources["candles_15"]
+    market.sources["candles_30"] = primary.model_copy(
+        update={"data": candle_rows(STAMP, 30)}
+    )
+    if momentum_15m == "gap":
+        del primary.data[-2]
+    else:
+        first_open = primary.data[-4][1]
+        primary.data[-1][4] = first_open if momentum_15m == "flat" else first_open - 0.1
+
+    result = await worker.prepare_entries(api, store)
+
+    if momentum_15m == "gap":
+        assert 15 in api.market_candle_fallbacks.call_args.args[1]
+        assert result[0]["status"] == "ready"
+        evidence = saved_evidence()
+        assert evidence["candles"]["15"]["recent_coverage"] > 0.90
+        assert evidence["entry_context_interval"] == 30
+        assert evidence["entry_confirmation"]["trend_aligned"]
+    else:
+        assert result[0]["status"] == "held"
+        assert any(
+            "completed 15m candle sequence" in reason for reason in result[0]["reason"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minutes", [15, 30])
+@pytest.mark.parametrize("fallback_case", ["intact", "broken", "forming", "invalid"])
+async def test_thin_fallback_closes_can_invalidate_a_retained_primary_swing(
+    config, tmp_path, monkeypatch, minutes, fallback_case
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    monkeypatch.setattr(worker, "stop_anchor_issue", stop_anchor_issue)
+    now = STAMP + 30
+    monkeypatch.setattr(worker, "time", lambda: now)
+    monkeypatch.setattr("agent.shared.context.time", lambda: now)
+    market = api.market_snapshot.return_value
+    rows = candle_rows(STAMP, minutes)[:-1]
+    if minutes == 30:
+        del rows[-35:-22]
+    pivot = rows[-7]
+    pivot[3] = 98
+    source = market.sources["candles_15"]
+    market.sources["candles_30"] = source.model_copy(
+        update={"data": candle_rows(STAMP, 30)}
+    )
+    market.sources[f"candles_{minutes}"] = source.model_copy(update={"data": rows})
+    fallback = candle_rows(STAMP, minutes, count=10)
+    if fallback_case == "broken":
+        fallback[-1][3:5] = [96, 97]
+    elif fallback_case == "forming":
+        fallback.append([STAMP * 1000, 100, 101, 96, 97, 10])
+    elif fallback_case == "invalid":
+        fallback[-1][4] = 97  # Below the reported low.
+    api.market_candle_fallbacks.return_value = {
+        minutes: {
+            "observed_at": now,
+            "data": fallback,
+            "source_interval": f"{minutes}min",
+        }
+    }
+
+    assert not has_recent_candles(market, minutes, now, entry_use="momentum")
+    assert has_recent_candles(market, minutes, now, entry_use="stop")
+
+    result = await worker.prepare_entries(api, store)
+
+    assert minutes in api.market_candle_fallbacks.call_args.args[1]
+    assert result[0]["status"] == "ready"
+    evidence = saved_evidence()
+    assert evidence["entry_context_interval"] == (30 if minutes == 15 else 15)
+    context = evidence["candles"][str(minutes)]
+    assert context["last_closed_at"] == STAMP - minutes * 60
+    supplemental = evidence.get("fallback_stop_closes", {}).get(str(minutes), [])
+    if fallback_case == "invalid":
+        assert supplemental == []
+    else:
+        assert supplemental == [[STAMP * 1000, fallback[9][4]]]
+
+    anchor = {"open_time": pivot[0], "price": 98}
+    assert (anchor in evidence["stop_anchors"][str(minutes)]) == (
+        fallback_case != "broken"
+    )
+    choice = decision(invalidation=97).model_copy(
+        update={
+            "score": evidence["score"],
+            "stop_anchor": StopAnchor(interval_minutes=minutes, open_time_ms=pivot[0]),
+        }
+    )
+    outcome = await worker.submit_entry(config, api, store, None, SYMBOL, choice)
+
+    if fallback_case == "broken":
+        assert outcome["action"] == "HOLD"
+        assert (
+            f"A later completed {minutes}m candle closed beyond the stop anchor at 98"
+            in outcome["reason"]
+        )
+    else:
+        assert outcome["action"] == "ENTER"
 
 
 @pytest.mark.asyncio
@@ -261,7 +413,7 @@ async def test_submission_does_not_depend_on_a_separate_crossing_result(
 @pytest.mark.asyncio
 async def test_a_blocked_candidate_is_still_rejected_at_submission(config, prepared):
     api, store, evidence = prepared
-    evidence["blockers"] = ["15m six-hour price crossings: 3 >= 3"]
+    evidence["blockers"] = ["15m six-hour price crossings: 4 >= 4"]
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
 
     with pytest.raises(ValueError, match="blocked or stale"):
@@ -277,7 +429,7 @@ async def test_runner_sends_no_telegram_notice_for_a_crossing_hold(
     row = {
         "symbol": SYMBOL,
         "status": "held",
-        "reason": ["15m six-hour price crossings: 3 >= 3"],
+        "reason": ["15m six-hour price crossings: 4 >= 4"],
     }
     api = Mock()
     api.entry_required_margin.return_value = 10

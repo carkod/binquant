@@ -4,15 +4,16 @@ import asyncio
 import json
 import logging
 import re
+from decimal import Decimal
 from functools import partial
-from math import isfinite
+from math import isclose, isfinite
 from time import time
 
 from aiohttp import ClientError
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
 )
-from pybinbot import Position, Status
+from pybinbot import Position, Status, ceil_price_to_tick, floor_price_to_tick
 from telegram import Bot
 
 from agent.shared.models import MarketObservation
@@ -24,6 +25,7 @@ from agent.entry.proposals import (
     send_entry_notice,
 )
 from agent.entry.rules import (
+    ENTRY_CANDIDATE_LIMIT,
     ENTRY_QUOTE_SCORE_FACTOR,
     MIN_ENTRY_SCORE,
     PULLBACK_CONFIRMATION_SECONDS,
@@ -31,6 +33,7 @@ from agent.entry.rules import (
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
+    entry_momentum_deadline,
     entry_pullback,
     entry_quote_proximity,
     entry_structure,
@@ -46,7 +49,11 @@ from agent.entry.rules import (
 )
 from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
-from agent.shared.context import build_market_context, has_recent_candles
+from agent.shared.context import (
+    build_market_context,
+    completed_candles,
+    has_recent_candles,
+)
 from agent.shared.market_wide import (
     BREADTH,
     FASTEST_MOVERS,
@@ -58,6 +65,7 @@ from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
     MARKET_ACTIVITY_DEADLINE_SECONDS,
+    MAX_ENTRY_STOP_RISK_USDT,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -326,7 +334,8 @@ async def prepare_entries(
             # Keep ranking continuity even during long unfunded periods. Persist
             # valid snapshots independently of account and other market reads.
             current = await shared.get(
-                FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
+                FASTEST_MOVERS,
+                lambda: api.client.get_fastest_movers(limit=ENTRY_CANDIDATE_LIMIT),
             )
             validate_ranking(current, time())
     except (ProductionApiError, ValueError, TimeoutError, ClientError) as error:
@@ -377,7 +386,7 @@ async def prepare_entries(
         return [
             {
                 "status": "held",
-                "reason": "No top-five candidates in Rising or Falling",
+                "reason": "No candidates in Rising or Falling",
                 "breadth": breadth,
             }
         ]
@@ -405,7 +414,9 @@ async def prepare_entries(
                 fallback_intervals = {
                     minutes
                     for minutes in (1, 3, 5, 15, 30, 60)
-                    if not has_recent_candles(market, minutes, time())
+                    if not has_recent_candles(
+                        market, minutes, time(), entry_use="momentum"
+                    )
                 }
                 contract = market.sources.get("contract")
                 primary_15m = market.sources.get("candles_15")
@@ -420,6 +431,7 @@ async def prepare_entries(
                     if crossing_history["counts"]["15"] is None:
                         fallback_intervals.add(15)
                 candle_fallbacks = {}
+                unused_fallbacks: dict[int, MarketObservation] = {}
                 if fallback_intervals and isinstance(api, ProductionApi):
                     try:
                         fetched = await asyncio.to_thread(
@@ -449,9 +461,22 @@ async def prepare_entries(
                             update={"sources": {**market.sources, source: observation}}
                         )
                         now = time()
-                        if has_recent_candles(
-                            market, minutes, now
-                        ) and not has_recent_candles(fallback_market, minutes, now):
+                        if not has_recent_candles(
+                            fallback_market, minutes, now, entry_use="momentum"
+                        ) and (
+                            has_recent_candles(
+                                market, minutes, now, entry_use="momentum"
+                            )
+                            or (
+                                not has_recent_candles(
+                                    fallback_market, minutes, now, entry_use="stop"
+                                )
+                                and has_recent_candles(
+                                    market, minutes, now, entry_use="stop"
+                                )
+                            )
+                        ):
+                            unused_fallbacks[minutes] = observation
                             continue
                         market.sources[source] = observation
                         candle_fallbacks[str(minutes)] = {
@@ -471,6 +496,19 @@ async def prepare_entries(
                 )
                 if candle_fallbacks:
                     evidence["candle_fallbacks"] = candle_fallbacks
+                supplemental_closes = {}
+                for minutes, observation in unused_fallbacks.items():
+                    history = evidence["candles"].get(str(minutes), {})
+                    closes = _additional_fallback_closes(
+                        observation,
+                        minutes,
+                        history.get("recent_candles", ()),
+                        evidence["assembled_at"],
+                    )
+                    if closes:
+                        supplemental_closes[str(minutes)] = closes
+                if supplemental_closes:
+                    evidence["fallback_stop_closes"] = supplemental_closes
                 blockers.extend(evidence["blockers"])
                 if not blockers:
                     # A failed position read is stored as None with a warning;
@@ -524,7 +562,9 @@ async def prepare_entries(
                         intervals=(
                             minutes
                             for minutes in ENTRY_STOP_TIMEFRAMES
-                            if has_recent_candles(market, minutes, now)
+                            if has_recent_candles(
+                                market, minutes, now, entry_use="stop"
+                            )
                         ),
                         range_intervals=ENTRY_STOP_TIMEFRAMES,
                     )
@@ -542,7 +582,8 @@ async def prepare_entries(
                     evidence["entry_confirmation"] = confirmation
                     if not confirmation["trend_aligned"]:
                         blockers.append(
-                            "No completed-candle timeframe aligns with entry trend"
+                            f"The completed {confirmation['trend_interval_minutes']}m "
+                            "candle sequence does not align with the entry direction"
                         )
                     if confirmation["agreeing"] < confirmation["required"]:
                         blockers.append(
@@ -622,6 +663,38 @@ def crossing_candles(observation: MarketObservation | None, now: float) -> list:
     return observation.data
 
 
+def _additional_fallback_closes(
+    observation: MarketObservation, minutes: int, primary_rows: list | tuple, now: float
+) -> list[tuple[int, float]]:
+    """Keep valid close times absent from the retained candle evidence."""
+    if (
+        not isfinite(observation.observed_at)
+        or observation.observed_at > now + 10
+        or not isinstance(observation.data, list)
+    ):
+        return []
+    interval_ms = minutes * 60_000
+    cutoff = min(now, observation.observed_at)
+    primary_opens = {row[0] for row in primary_rows}
+    closes: dict[int, float] = {}
+    for raw in observation.data:
+        if not isinstance(raw, (list, tuple)):
+            continue
+        try:
+            rows = completed_candles([raw], minutes, cutoff)
+        except TypeError, ValueError, OverflowError:
+            continue
+        for opened_at, open_price, high, low, close, _ in rows:
+            if (
+                opened_at not in primary_opens
+                and opened_at % interval_ms == 0
+                and 0 < low <= min(open_price, close)
+                and max(open_price, close) <= high
+            ):
+                closes[opened_at + interval_ms] = close
+    return sorted(closes.items())
+
+
 def failure_reason(error: Exception) -> str:
     """Keep worker-written messages; reduce anything else to its type.
 
@@ -670,7 +743,21 @@ async def build_entry_proposal(
     if available_funds is None:
         raise EntryRiskHold("Available USDT margin is unknown")
     assert parameters.entry_price is not None
-    actual_stop = parameters.entry_price * (1 - direction * parameters.stop_loss / 100)
+    # Binbot reconstructs the trigger from the saved percentage and snaps it
+    # outward. Use decimal arithmetic so an exact tick stays on its boundary.
+    actual_stop = float(
+        Decimal(str(parameters.entry_price))
+        * (1 - direction * Decimal(str(parameters.stop_loss)) / 100)
+    )
+    tick_size = (evidence.get("contract") or {}).get("tickSize")
+    if isinstance(tick_size, (int, float)) and isfinite(tick_size) and tick_size > 0:
+        snap_stop = floor_price_to_tick if direction > 0 else ceil_price_to_tick
+        try:
+            actual_stop = snap_stop(actual_stop, tick_size)
+        except ValueError as error:
+            raise EntryRiskHold(
+                "Planned stop cannot be placed on the exchange tick grid"
+            ) from error
     breakdown = evidence.get("score_breakdown", {}).copy()
     score = decision.score
     if ENTRY_QUOTE_SCORE_FACTOR in breakdown:
@@ -684,7 +771,7 @@ async def build_entry_proposal(
         proximity = entry_quote_proximity(
             quote,
             parameters.entry_price,
-            (evidence.get("contract") or {}).get("tickSize"),
+            tick_size,
         )
         points = int(proximity.get("within_tolerance", False))
         breakdown[ENTRY_QUOTE_SCORE_FACTOR] = {"earned": points, "possible": 1}
@@ -704,6 +791,13 @@ async def build_entry_proposal(
         max_chase=pullback.get("max_chase"),
         stretch_limit=pullback.get("stretch_limit"),
     )
+    if estimated_risk > MAX_ENTRY_STOP_RISK_USDT and not isclose(
+        estimated_risk, MAX_ENTRY_STOP_RISK_USDT
+    ):
+        raise EntryRiskHold(
+            f"Estimated loss at the planned stop ({estimated_risk:.2f} USDT) "
+            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} USDT)"
+        )
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,
@@ -781,9 +875,12 @@ async def submit_entry(
             or not 0 <= now - evidence["entry_breadth"]["observed_at"] <= 1200
             or not isinstance(eligible_until, (int, float))
             or not isfinite(eligible_until)
-            or now >= eligible_until
         ):
             raise ValueError("Entry evidence is blocked or stale; prepare again")
+        eligible_until = min(eligible_until, entry_momentum_deadline(evidence))
+        if now >= eligible_until:
+            raise ValueError("Entry evidence is blocked or stale; prepare again")
+        evidence["eligible_until"] = eligible_until
         assert (
             decision.entry_price is not None
             and decision.invalidation_price is not None

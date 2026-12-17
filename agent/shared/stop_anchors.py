@@ -14,6 +14,17 @@ MAX_STOP_ANCHORS = 8
 ENTRY_STOP_RANGE_BARS = 5
 
 
+def stop_invalidation_closes(evidence: dict) -> Iterable[tuple[int, int, float]]:
+    """Yield the timeframe, close time in milliseconds and price for stop checks."""
+    for interval, context in evidence["candles"].items():
+        minutes = int(interval)
+        for row in context.get("recent_candles", ()):
+            yield minutes, row[0] + minutes * 60_000, row[4]
+    for interval, closes in evidence.get("fallback_stop_closes", {}).items():
+        for closed_at, price in closes:
+            yield int(interval), closed_at, price
+
+
 def stop_anchors(
     evidence: dict,
     position: Position,
@@ -25,11 +36,7 @@ def stop_anchors(
     candles = evidence["candles"]
     direction = position_direction(position)
     wick_index = 3 if direction > 0 else 2
-    closes = [
-        (row[0] + int(interval) * 60_000, row[4])
-        for interval, context in candles.items()
-        for row in context.get("recent_candles", ())
-    ]
+    closes = list(stop_invalidation_closes(evidence))
     anchors = {}
     swing_intervals = set(intervals)
     range_intervals = set(range_intervals)
@@ -58,7 +65,7 @@ def stop_anchors(
             price = wicks[index]
             if any(
                 closed_at > anchor_closed_at and (close - price) * direction < 0
-                for closed_at, close in closes
+                for _, closed_at, close in closes
             ):
                 continue
             intact.append({"open_time": opened_at, "price": price})
@@ -76,7 +83,7 @@ def stop_anchors(
                 if not any(
                     closed_at > opened_at + interval_ms
                     and (close - price) * direction < 0
-                    for closed_at, close in closes
+                    for _, closed_at, close in closes
                 ) and all(anchor["open_time"] != opened_at for anchor in intact):
                     intact.append(
                         {"open_time": opened_at, "price": price, "range_fallback": True}

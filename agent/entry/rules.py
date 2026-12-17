@@ -18,10 +18,12 @@ from pybinbot import (
     timestamp_sort_key,
 )
 
+from agent.api.constants import ENTRY_EXCHANGE_MAX_AGE_SECONDS
 from agent.shared.context import completed_candles
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.entry.decisions import EntryDecision
 from shared.fastest_mover_strategy import FastestMoverStrategy
+from agent.shared.stop_anchors import stop_invalidation_closes
 from agent.shared.utils import position_direction
 
 
@@ -34,7 +36,10 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 MIN_ENTRY_SCORE = 20
-PRICE_CROSSING_LIMIT = 3
+ENTRY_CANDIDATE_LIMIT = 10
+PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
+PRICE_CROSSING_LIMIT = 4
+PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
 ENTRY_5M_INDICATOR_MIN_BARS = 20
 ENTRY_5M_INDICATOR_WINDOW_BARS = 25
@@ -209,15 +214,16 @@ def entry_confirmation(evidence: dict, position: str) -> dict:
         name: value is not None and value * direction > 0
         for name, value in observations.items()
     }
+    trend_interval = evidence.get("entry_context_interval", 15)
+    momentum = evidence["candles"].get(str(trend_interval), {}).get("short_momentum")
     return {
         "observations": observations,
         "votes": votes,
         "agreeing": sum(votes.values()),
         "required": 2,
         "cvd_window_minutes": cvd_window,
-        "trend_aligned": momentum_matches_any_timeframe(
-            evidence["candles"], Position(position)
-        ),
+        "trend_interval_minutes": trend_interval,
+        "trend_aligned": momentum == ("UP" if direction > 0 else "DOWN"),
     }
 
 
@@ -231,11 +237,16 @@ def tape_sample_quality(evidence: dict) -> dict:
     }
 
 
+def entry_momentum_deadline(evidence: dict) -> float:
+    """Expire the selected sequence as soon as the next candle closes."""
+    minutes = evidence.get("entry_context_interval", 15)
+    return evidence["candles"][str(minutes)]["last_closed_at"] + minutes * 60
+
+
 def entry_eligibility_deadline(evidence: dict) -> float:
     cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
     if cvd_at is None:
         raise ValueError("Entry CVD observation time unavailable")
-    context_minutes = evidence.get("entry_context_interval", 15)
     deadlines = [
         evidence["captured_at"] + 180,
         evidence["candidate"]["snapshot_recorded_at"] + 900,
@@ -245,11 +256,9 @@ def entry_eligibility_deadline(evidence: dict) -> float:
             evidence["source_times"][source] + 180
             for source in ("contract", "book", "trades")
         ),
-        evidence["liquidity"]["book"]["exchange_at"] + 180,
-        evidence["liquidity"]["tape"]["newest_at"] + 180,
-        evidence["candles"][str(context_minutes)]["last_closed_at"]
-        + context_minutes * 60
-        + 60,
+        evidence["liquidity"]["book"]["exchange_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+        evidence["liquidity"]["tape"]["newest_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+        entry_momentum_deadline(evidence),
     ]
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)
@@ -353,9 +362,7 @@ def ranked_candidates(
         short = position == Position.short
         movers = current.losers if short else current.gainers
         old_movers = previous.losers if short else previous.gainers
-        old_members = {
-            row.symbol for row in old_movers[: FastestMoverStrategy.RANK_LIMIT]
-        }
+        old_members = {row.symbol for row in old_movers[:ENTRY_CANDIDATE_LIMIT]}
         leaders = {
             row.symbol: rank
             for rank, row in enumerate(
@@ -363,12 +370,12 @@ def ranked_candidates(
             )
         }
         direction = position_direction(position)
-        for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
+        for rank, mover in enumerate(movers[:ENTRY_CANDIDATE_LIMIT], 1):
             soft_gates = []
             mover_evidence = mover.model_dump(mode="json")
             mover_evidence.pop("price_change_3h_percent", None)
             if mover.symbol in old_members:
-                soft_gates.append("Already in the previous top five")
+                soft_gates.append(PREVIOUS_TOP_MOVERS_FLAG)
             if (
                 not isfinite(mover.price_change_1h_percent)
                 or mover.price_change_1h_percent * direction <= 0
@@ -563,14 +570,6 @@ def entry_quote_proximity(
     }
 
 
-def momentum_matches_any_timeframe(candles: dict, position: Position) -> bool:
-    expected = "UP" if position == Position.long else "DOWN"
-    return any(
-        candles.get(str(minutes), {}).get("short_momentum") == expected
-        for minutes in (1, 3, 5, 15, 30, 60)
-    )
-
-
 def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
     """Use a completed 5m pullback and resumption for stretched entries."""
     candles = evidence["candles"]
@@ -709,12 +708,10 @@ def _buffered_anchor_issue(
     anchor_price = anchor_row[wick_index]
     if (anchor_price - stop) * direction <= 0:
         return "The stop must be buffered beyond the anchor wick"
-    for timeframe, context in candles.items():
-        duration = int(timeframe) * 60_000
-        if any(
-            anchor_closed_at < row[0] + duration <= cutoff
-            and (row[4] - anchor_price) * direction < 0
-            for row in context.get("recent_candles", ())
+    for timeframe, closed_at, price in stop_invalidation_closes(evidence):
+        if (
+            anchor_closed_at < closed_at <= cutoff
+            and (price - anchor_price) * direction < 0
         ):
             return f"A later completed {timeframe}m candle closed beyond the stop anchor at {anchor_price:g}"
     return None
@@ -833,7 +830,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
 
     awards = {
         "15m crossings": (
-            award(17, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
+            award(17, counts.get("15") in range(PRICE_CROSSING_REWARD_LIMIT)),
             17,
         ),
         "Live price alignment": (
@@ -875,8 +872,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             award(2, aligned_mover)
             + award(
                 1,
-                aligned_mover
-                and "Already in the previous top five" not in previous_flags,
+                aligned_mover and PREVIOUS_TOP_MOVERS_FLAG not in previous_flags,
             ),
             3,
         ),

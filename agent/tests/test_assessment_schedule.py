@@ -363,8 +363,8 @@ async def test_codex_returns_validated_json_without_service_secrets_or_shell_acc
     assert args[args.index("--sandbox") + 1] == "read-only"
     assert args[args.index("--disable") + 1] == "shell_tool"
     assert "--output-schema" in args
-    assert args[args.index("--model") + 1] == "gpt-6-luna"
-    assert 'model_reasoning_effort="medium"' in args
+    assert args[args.index("--model") + 1] == "gpt-6.2-sol"
+    assert 'model_reasoning_effort="low"' in args
 
 
 @pytest.mark.asyncio
@@ -647,9 +647,10 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
                         "price_crossings": {"blocked": False},
                         "entry_pullback": {"hold": False},
                         "candles": {
+                            "15": {"last_closed_at": clock[0]},
                             "5": {
                                 "recent_candles": [[anchor_at, 100, 102, 96, 101, 100]]
-                            }
+                            },
                         },
                         "eligible_until": clock[0]
                         # Decided at +2s, submitted at +4s: expires in between.

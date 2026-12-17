@@ -154,7 +154,7 @@ preparation while a background assessment is in progress.
    user explicitly restricts the scope. Report `held` and `error` reasons.
 2. For each `ready` bot, run `uv run python -m agent.exit.main decide --bot-id UUID`
    within three minutes of preparation. Prepare fresh evidence if it expires.
-   This uses the same GPT-6 Luna model with medium reasoning as scheduled exit
+   This uses the same GPT-6.2 Sol model with low reasoning as scheduled exit
    assessments and validates the output before submitting it.
 
 `prepare` only reads production and writes local evidence. Eligible notified

@@ -150,7 +150,7 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-Entry assessments inspect both Rising longs and Falling shorts. Eligible
+Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts. Eligible
 candidates start at zero and earn up to 98 points for observed evidence.
 Shorts can earn up to 96 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
@@ -171,7 +171,11 @@ Telegram shows earned and possible points in an expandable section.
 | Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
 | Fresh weekly research report support for longs | 2 |
 
-Entry requires completed candle momentum and two agreeing flow observations.
+Entry requires aligned momentum from the completed 15m sequence and agreement
+from at least two of book pressure, recent tape and symbol CVD. The 30m fallback
+requires 85% recent coverage and two consecutive completed candles for the
+latest hour.
+Open interest and relative turnover contribute to the score.
 The score checks estimated risk before the model chooses a stop, awarding
 points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
 move can leave points unearned. Historical Rising/Falling membership is only
@@ -187,6 +191,9 @@ The local worker uses the configured base order size as margin,
 estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin
 and enough notional for one contract lot.
+The worker holds entries when the estimated gross loss at the planned stop
+exceeds 3 USDT at the final leverage. The cap uses the planned trigger price,
+and Binbot handles order execution.
 Binbot treats `stop_loss` as the budgeted stop: its budget is
 `fiat_order_size * futures_leverage * stop_loss / 100`, and when Binbot's limit
 is worse than `entry_price` it buys fewer contracts so the loss at the planned
@@ -204,10 +211,10 @@ Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
 candle history remain visible as blockers or unknown evidence.
 
-At least three known 15m crossings reject the candidate. The crossing check
-uses the latest six hours of completed 15m candles. Live price alignment
-earns points when price holds the intended direction.
-Unknown counts or unavailable drift earn zero for that combined rule. After the
+Four or more crossings in the latest six hours of completed 15m candles
+reject the candidate. Three crossings or an unknown count earn zero crossing
+points. Live price alignment earns points when price holds the intended
+direction. After the
 model proposes a price, the worker awards one point when the snapped entry
 is within the larger of 25 bps or one tick of a fresh KuCoin ask for a long or
 bid for a short. An unavailable quote earns zero. The entry decision policy is in
@@ -215,7 +222,7 @@ bid for a short. An unavailable quote earns zero. The entry decision policy is i
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6-luna` with medium reasoning for scheduled and
+The shared runner uses `gpt-6.2-sol` with low reasoning for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence

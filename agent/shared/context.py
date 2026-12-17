@@ -7,7 +7,7 @@ from itertools import pairwise
 from math import isfinite, log
 from statistics import median
 from time import time
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
@@ -24,6 +24,10 @@ from pybinbot import (
 from pybinbot.models.cvd import CvdSymbolResponse
 from pydantic import BaseModel
 
+from agent.api.constants import (
+    ENTRY_30M_MIN_CANDLE_COVERAGE,
+    ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+)
 from agent.shared.models import FuturesMarketSnapshot
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
@@ -78,8 +82,26 @@ def completed_candles(raw: list, minutes: int, now: float) -> list:
     return candles
 
 
-def has_recent_candles(market: FuturesMarketSnapshot, minutes: int, now: float) -> bool:
-    """Check that a candle source has fresh, sufficiently complete history."""
+def _minimum_candle_coverage(entry_30m: bool) -> float:
+    return ENTRY_30M_MIN_CANDLE_COVERAGE if entry_30m else 0.90
+
+
+def _has_current_entry_momentum(
+    minutes: int, now: float, last_closed_at: float, momentum: str | None
+) -> bool:
+    interval_seconds = minutes * 60
+    latest_boundary = int(now) // interval_seconds * interval_seconds
+    return momentum is not None and last_closed_at == latest_boundary
+
+
+def has_recent_candles(
+    market: FuturesMarketSnapshot,
+    minutes: int,
+    now: float,
+    *,
+    entry_use: Literal["momentum", "stop"] | None = None,
+) -> bool:
+    """Check freshness and coverage, with a current sequence for entry momentum."""
     source = market.sources.get(f"candles_{minutes}")
     if source is None or source.error or source.observed_at > now + 10:
         return False
@@ -95,7 +117,14 @@ def has_recent_candles(market: FuturesMarketSnapshot, minutes: int, now: float) 
         return False
     recent = rows[-96:]
     coverage = len(recent) / ((recent[-1][0] - recent[0][0]) / interval_ms + 1)
-    return coverage >= 0.9
+    entry_30m = entry_use is not None and minutes == 30
+    requires_momentum = entry_use == "momentum" and minutes in (15, 30)
+    return coverage >= _minimum_candle_coverage(entry_30m) and (
+        not requires_momentum
+        or _has_current_entry_momentum(
+            minutes, now, latest_closed_at, short_momentum(rows, minutes)
+        )
+    )
 
 
 def candle_context(
@@ -375,10 +404,17 @@ async def build_market_context(
     evidence["candles"] = candles
     for minutes in (3, 5, 15) if bot is not None else (15, 30):
         context = candles.get(str(minutes))
+        entry_30m = bot is None and minutes == 30
         if (
             not context
             or context["bars"] < 100
-            or context["recent_coverage"] < 0.9
+            or context["recent_coverage"] < _minimum_candle_coverage(entry_30m)
+            or (
+                bot is None
+                and not _has_current_entry_momentum(
+                    minutes, now, context["last_closed_at"], context["short_momentum"]
+                )
+            )
             or now - context["last_closed_at"] > minutes * 60 + 60
         ):
             if bot is None:
@@ -544,7 +580,10 @@ async def build_market_context(
         )
         book_time = evidence["liquidity"]["book"]["exchange_at"]
         tape_time = evidence["liquidity"]["tape"]["newest_at"]
-        if not all(-10 <= now - stamp <= 180 for stamp in (book_time, tape_time)):
+        max_exchange_age = ENTRY_EXCHANGE_MAX_AGE_SECONDS if bot is None else 180
+        if not all(
+            -10 <= now - stamp <= max_exchange_age for stamp in (book_time, tape_time)
+        ):
             blockers.append("Order book or trade tape is stale or future-dated")
     except KeyError, TypeError, ValueError:
         blockers.append("Live contract, liquidity and trade-pressure data are required")

@@ -35,7 +35,6 @@ from agent.entry.rules import (
     market_activity_evidence,
     tape_sample_quality,
     weekly_report_evidence,
-    momentum_matches_any_timeframe,
     price_action_quality,
     ranked_candidates,
     trend_quality,
@@ -366,14 +365,21 @@ def test_newest_breadth_observation_controls_side_regardless_of_array_order():
     assert entry_breadth(payload, STAMP)["side"] == "Falling"
 
 
-def test_momentum_alignment_accepts_any_available_short_interval():
-    candles = {
-        "1": {"short_momentum": "NONE"},
-        "3": {"short_momentum": "DOWN"},
+@pytest.mark.parametrize("context_interval, aligned", [(15, False), (30, True)])
+def test_entry_momentum_uses_the_selected_candle_sequence(
+    flow_evidence, context_interval, aligned
+):
+    flow_evidence["entry_context_interval"] = context_interval
+    flow_evidence["candles"] = {
         "5": {"short_momentum": "UP"},
+        "15": {"short_momentum": "DOWN"},
+        "30": {"short_momentum": "UP"},
     }
-    assert momentum_matches_any_timeframe(candles, Position.short)
-    assert momentum_matches_any_timeframe(candles, Position.long)
+
+    result = entry_confirmation(flow_evidence, Position.long)
+
+    assert result["trend_interval_minutes"] == context_interval
+    assert result["trend_aligned"] is aligned
 
 
 def test_native_short_momentum_uses_a_complete_one_hour_window():
@@ -387,17 +393,50 @@ def test_native_short_momentum_uses_a_complete_one_hour_window():
 
 
 @pytest.mark.parametrize("position,side", [("long", "rising"), ("short", "falling")])
-def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
+def test_new_selected_top_ten_member_is_an_entry_candidate(position, side):
     current = snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
     previous = snapshot(NOW - timedelta(minutes=15), **{side: ("OTHERUSDTM",)})
     counts = entry_breadth(breadth(30, 20) if position == "long" else breadth(), STAMP)
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
-    assert rows[0]["soft_gates"] == ["Already in the previous top five"]
+    assert rows[0]["soft_gates"] == ["Already in the previous top ten"]
     assert rows[1]["soft_gates"] == []
     assert rows[1]["rank"] == 2
     assert rows[1]["position"] == position
     assert rows[1]["strategy"] == ("moonshot" if position == "long" else "skyfall")
     assert "price_change_3h_percent" not in rows[1]["mover"]
+
+
+def test_entry_assesses_the_top_ten_movers_on_both_sides():
+    rising = tuple(f"RISE{i}USDTM" for i in range(1, 12))
+    falling = tuple(f"FALL{i}USDTM" for i in range(1, 12))
+    current = snapshot(rising=rising, falling=falling)
+    previous = snapshot(NOW - timedelta(minutes=15))
+    counts = entry_breadth(breadth(30, 20), STAMP)
+
+    rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
+
+    assert [row["symbol"] for row in rows] == [*rising[:10], *falling[:10]]
+    assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
+
+
+@pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
+def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, points):
+    falling = tuple(f"FALL{i}USDTM" for i in range(1, 11))
+    previous = falling if returning else (*falling[:7], "OTHERUSDTM", *falling[8:])
+    candidates = ranked_candidates(
+        snapshot(falling=falling),
+        snapshot(NOW - timedelta(minutes=15), falling=previous),
+        [leader()],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )
+    reward_evidence["candidate"] = candidates[7]
+
+    assert candidates[7]["rank"] == 8
+    assert (
+        entry_score_breakdown(reward_evidence)["Fresh one-hour mover"]["earned"]
+        == points
+    )
 
 
 @pytest.mark.parametrize(
@@ -1216,6 +1255,24 @@ async def test_alternate_stop_cannot_bypass_a_broken_5m_setup(
 
 
 @pytest.mark.asyncio
+async def test_entry_holds_without_a_stop_anchor(config, prepared):
+    api, store, _ = prepared
+
+    result = await worker.submit_entry(
+        config,
+        api,
+        store,
+        Mock(),
+        SYMBOL,
+        decision().model_copy(update={"stop_anchor": None}),
+    )
+
+    assert result["action"] == "HOLD"
+    assert "verifiable stop anchor" in result["reason"]
+    api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_entry_holds_when_the_selected_candle_is_not_a_confirmed_anchor(
     config, prepared
 ):
@@ -1308,9 +1365,9 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
     if source == "cvd":
         evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=80)).isoformat()
     elif source == "book_exchange":
-        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
+        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 290
     elif source == "trade_execution":
-        evidence["liquidity"]["tape"]["newest_at"] = STAMP - 170
+        evidence["liquidity"]["tape"]["newest_at"] = STAMP - 290
     else:
         evidence["source_times"][source] = STAMP - 170
     evidence["eligible_until"] = entry_eligibility_deadline(evidence)
@@ -1320,6 +1377,37 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
     with pytest.raises(ValueError, match="blocked or stale"):
         await worker.submit_entry(config, api, store, None, SYMBOL, decision())
     assert store.previous_decision(SYMBOL) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minutes", [15, 30])
+@pytest.mark.parametrize("submit_offset", [-1, 0, 20])
+async def test_entry_expires_at_the_next_selected_momentum_close(
+    config, prepared, monkeypatch, minutes, submit_offset
+):
+    api, store, evidence = prepared
+    prepared_at = STAMP - 15
+    evidence["captured_at"] = prepared_at
+    evidence["candidate"]["snapshot_recorded_at"] = prepared_at
+    evidence["entry_breadth"]["observed_at"] = prepared_at
+    evidence["entry_context_interval"] = minutes
+    evidence["candles"][str(minutes)] = {"last_closed_at": STAMP - minutes * 60}
+    assert entry_eligibility_deadline(evidence) == STAMP
+    # Simulate an evidence file saved before the old one-minute grace was removed.
+    evidence["eligible_until"] = STAMP + 60
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    monkeypatch.setattr(worker, "time", lambda: STAMP + submit_offset)
+
+    if submit_offset < 0:
+        outcome = await worker.submit_entry(
+            config, api, store, None, SYMBOL, decision()
+        )
+        assert outcome["action"] == "ENTER"
+    else:
+        with pytest.raises(ValueError, match="blocked or stale; prepare again"):
+            await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+        api.active_futures_bots.assert_not_called()
+        assert store.previous_decision(SYMBOL) is None
 
 
 @pytest.mark.asyncio
@@ -1584,6 +1672,50 @@ async def test_quote_bonus_leverage_sets_estimated_risk_at_configured_margin(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("position", ["long", "short"])
+@pytest.mark.parametrize(
+    "distance,quote_bonus,held",
+    [(9.96, False, False), (10.01, False, True), (9.96, True, True)],
+)
+async def test_entry_caps_tick_rounded_stop_risk_at_final_leverage(
+    config, prepared, monkeypatch, position, distance, quote_bonus, held
+):
+    api, store, evidence = prepared
+    monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
+    api.entry_executable_quote.return_value = 100
+    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        symbol=SYMBOL, multiplier=0.01, lot_size=1
+    )
+    evidence["contract"] = {"tickSize": 0.1}
+    evidence["candidate"]["position"] = position
+    if position == "short":
+        evidence["candles"]["5"]["recent_candles"][0][2] = 104
+    if quote_bonus:
+        evidence["score_breakdown"] = {
+            ENTRY_QUOTE_SCORE_FACTOR: {"earned": 0, "possible": 1}
+        }
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+    invalidation = 100 - distance if position == "long" else 100 + distance
+
+    outcome = await worker.submit_entry(
+        config, api, store, telegram, SYMBOL, decision(invalidation=invalidation)
+    )
+
+    if held:
+        assert outcome["action"] == "HOLD"
+        assert "exceeds the entry risk cap (3.00 USDT)" in outcome["reason"]
+        api.open_entry.assert_not_called()
+        telegram.send_message.assert_not_called()
+    else:
+        assert outcome["action"] == "ENTER"
+        parameters = api.open_entry.call_args.args[0]
+        assert parameters.fiat_order_size == 10
+        assert parameters.futures_leverage == 3
+        assert "3.00 USDT" in telegram.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "score,leverage", [(20, 1), (30, 1), (40, 1), (60, 2), (61, 3), (81, 5)]
 )
@@ -1757,7 +1889,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
 @pytest.fixture
 def flow_evidence():
     return {
-        "candles": {"5": {"short_momentum": "UP"}},
+        "candles": {"15": {"short_momentum": "UP"}},
         "symbol_cvd": {
             "stale": False,
             "windows": {"60": {"coverage": 1, "delta_usdt": -100}},
@@ -1813,10 +1945,15 @@ def test_two_of_three_entry_confirmations_count_distinct_sources(
         "coverage": 1,
         "delta_usdt": values[2],
     }
-    flow_evidence["candles"]["5"]["short_momentum"] = (
+    flow_evidence["candles"]["15"]["short_momentum"] = (
         "UP" if position == Position.long else "DOWN"
     )
+    flow_evidence["market_activity"] = {
+        "open_interest_agrees": True,
+        "turnover_agrees": True,
+    }
     result = entry_confirmation(flow_evidence, position)
+    assert set(result["votes"]) == {"book_pressure", "recent_tape", "symbol_cvd"}
     assert result["agreeing"] == sum(support)
     assert result["required"] == 2
     assert result["trend_aligned"] is True
@@ -1941,12 +2078,11 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         GainersLosersSnapshot.model_validate(leader())
     ]
     if failed_gate == "trend":
-        for name, source in market.sources.items():
-            if name.startswith("candles_"):
-                source.data = [
-                    [r[0], 220 - r[1], 220 - r[3], 220 - r[2], 220 - r[4], r[5]]
-                    for r in source.data
-                ]
+        source = market.sources["candles_15"]
+        source.data = [
+            [r[0], 220 - r[1], 220 - r[3], 220 - r[2], 220 - r[4], r[5]]
+            for r in source.data
+        ]
     elif failed_gate == "votes":
         market.sources["book"].data.update(bids=[[109.9, 110.1]], asks=[[110.1, 109.9]])
         for trade in market.sources["trades"].data:
@@ -1962,7 +2098,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     if failed_gate:
         assert result[0]["status"] == "held"
         expected = {
-            "trend": "completed-candle",
+            "trend": "completed 15m candle sequence",
             "votes": "At least two",
             "position": "Exchange position unavailable",
             "inactive": "Not an active Binbot symbol",
