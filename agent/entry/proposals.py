@@ -208,8 +208,9 @@ def entry_message_text(
     lines = [
         *([f"<b>{escape(status_line)}</b>"] if status_line else []),
         f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a> · {Position(p.position).value.upper()}</b>',
+        f"<b>Score</b>: {proposal.score}/{possible_points or 100}",
         "",
-        "<b>available funds</b>: "
+        "• <b>Available funds</b>: "
         + (
             f"{proposal.available_funds:g} USDT"
             if proposal.available_funds is not None
@@ -223,21 +224,20 @@ def entry_message_text(
             and p.fiat_order_size > proposal.available_funds
             else []
         ),
-        f"<b>Score</b>: {proposal.score}/{possible_points or 100}",
-        f"<b>Entry</b>: {proposal.entry_price:g}",
-        f"<b>Invalidation</b>: {proposal.invalidation_price:g}",
-        f"<b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
+        f"• <b>Entry</b>: {proposal.entry_price:g}",
+        f"• <b>Invalidation</b>: {proposal.invalidation_price:g}",
+        f"• <b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
         *(
             [
-                f"<b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
+                f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
             ]
             if proposal.estimated_risk is not None and proposal.risk_stop is not None
             else []
         ),
-        "<b>Trailing</b>: on",
-        f"<b>stop_loss</b>: {p.stop_loss:g}%",
-        f"<b>trailing_profit</b>: {p.trailing_profit:g}%",
-        f"<b>trailing_deviation</b>: {p.trailing_deviation:g}%",
+        "• <b>Trailing</b>: on",
+        f"• <b>stop_loss</b>: {p.stop_loss:g}%",
+        f"• <b>trailing_profit</b>: {p.trailing_profit:g}%",
+        f"• <b>trailing_deviation</b>: {p.trailing_deviation:g}%",
         f'<a href="{escape(link, quote=True)}">{dashboard_label}</a>',
         *(
             ["", *[f"• {escape(line)}" for line in proposal.gate_analysis]]
