@@ -14,6 +14,7 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_dat
 from pybinbot import (
     BotBase,
     BotModel,
+    Position,
     Status,
     round_numbers,
 )
@@ -461,6 +462,7 @@ async def submit_decision(
                 telegram_bot,
                 config,
                 proposal,
+                position=Position(current.position),
                 success=False,
                 error="Proposal could not be claimed safely",
             )
@@ -511,6 +513,7 @@ async def submit_decision(
                 telegram_bot,
                 config,
                 proposal,
+                position=Position(current.position),
                 success=False,
                 error=f"{safe_error_detail(error)}; {outcome}",
             )
@@ -527,7 +530,13 @@ async def submit_decision(
         f"Auto-approval applied for proposal {proposal.id}: {proposal.changes}",
     )
     try:
-        await send_auto_approval_notice(telegram_bot, config, proposal, success=True)
+        await send_auto_approval_notice(
+            telegram_bot,
+            config,
+            proposal,
+            position=Position(current.position),
+            success=True,
+        )
     except Exception as error:
         logger.warning(
             "Auto-approved exit message delivery failed (%s)",

@@ -13,8 +13,10 @@ from pybinbot import (
     DealType,
     MarketType,
     OrderStatus,
+    Position,
 )
 
+from agent.exit.notifications import send_auto_approval_notice
 from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
@@ -524,9 +526,39 @@ async def test_auto_approval_without_window_updates_and_reports_without_buttons(
     api.update_deal.assert_called_once()
     assert api.update_deal.call_args.kwargs["expires_at"] <= now + 900
     message = telegram.send_message.await_args.kwargs
-    assert "AUTO-APPROVED" in message["text"]
-    assert f"/bots/futures/edit/{bot.id}" in message["text"]
+    text = message["text"]
+    assert text.startswith("<b>✅ AUTO-APPROVED · parameters updated</b>\n")
+    assert f'/bots/futures/edit/{bot.id}">{bot.pair}</a> · LONG</b>' in text
+    assert "• <b>trailing_deviation</b>: 2% → <b>1.5%</b>" in text
+    assert text.endswith(
+        "<blockquote expandable><b>Assessment</b>\n"
+        "Preserve gains with a tighter trail.\n</blockquote>"
+    )
     assert message["reply_markup"] is None
+
+
+@pytest.mark.asyncio
+async def test_failed_exit_notice_keeps_error_visible_and_assessment_expandable(
+    config, proposal
+):
+    telegram = Mock(send_message=AsyncMock())
+    proposal = proposal.model_copy(update={"reason": "Price stayed < the trigger."})
+
+    await send_auto_approval_notice(
+        telegram,
+        config,
+        proposal,
+        position=Position.short,
+        success=False,
+        error="Backend rejected <update>.",
+    )
+
+    text = telegram.send_message.await_args.kwargs["text"]
+    main, details = text.split("<blockquote expandable>")
+    assert "AUTO-APPROVAL FAILED" in main
+    assert " · SHORT</b>" in main
+    assert "• <b>Error</b>: Backend rejected &lt;update&gt;." in main
+    assert "Price stayed &lt; the trigger." in details
 
 
 @pytest.mark.asyncio
