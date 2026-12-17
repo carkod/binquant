@@ -510,6 +510,7 @@ async def build_market_context(
             [row.model_dump(mode="json") for row in signals],
             symbol,
             now,
+            for_entry=bot is None,
         )
         warnings.extend(evidence["derivatives"]["missing"])
     except KeyError, TypeError, ValueError:

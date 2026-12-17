@@ -151,8 +151,8 @@ live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
 Entry assessments inspect both Rising longs and Falling shorts. Eligible
-candidates start at zero and earn up to 90 points for observed evidence.
-Shorts can earn up to 88 because the weekly report contributes to longs only.
+candidates start at zero and earn up to 98 points for observed evidence.
+Shorts can earn up to 96 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
@@ -161,6 +161,8 @@ Telegram shows earned and possible points in an expandable section.
 | Aligned live price versus the last completed candle | 6 |
 | Market breadth | 14 |
 | Book pressure, recent tape and symbol CVD | 12 |
+| Rising and accelerating open interest with aligned 15m price | 4 |
+| Relative turnover above its 24h baseline with aligned 15m price | 4 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |

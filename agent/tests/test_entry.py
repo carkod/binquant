@@ -32,6 +32,7 @@ from agent.entry.rules import (
     entry_leverage_for_score,
     entry_structure,
     entry_score_breakdown,
+    market_activity_evidence,
     tape_sample_quality,
     weekly_report_evidence,
     momentum_matches_any_timeframe,
@@ -505,6 +506,15 @@ async def test_stalled_weekly_report_does_not_stop_the_assessment(monkeypatch):
     api.weekly_report.side_effect = lambda: sleep(0.3)
 
     assert await worker.read_weekly_report(api) is None
+
+
+@pytest.mark.asyncio
+async def test_market_activity_timeout_logs_the_reason(caplog):
+    api = Mock()
+    api.futures_market_activity.side_effect = TimeoutError()
+
+    assert await worker.read_market_activity(api) is None
+    assert "Futures market activity unavailable (timed out)" in caplog.text
 
 
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
@@ -1909,6 +1919,20 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         ]
     set_exchange_position(api, SYMBOL, 0)
     api.weekly_report.return_value = weekly_report()
+    market.sources["contract"].data["openInterest"] = 125
+    api.futures_market_activity.return_value = {
+        "as_of": NOW.isoformat(),
+        "symbols": [
+            {
+                "symbol": SYMBOL,
+                "open_interest": 123,
+                "candle_price_change": 1 if position == Position.long else -1,
+                "oi_growth_15m": 2,
+                "oi_acceleration_15m": 1,
+                "relative_turnover": 1.2,
+            }
+        ],
+    }
     api.client.get_fastest_movers.return_value = current
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         counts
@@ -1934,6 +1958,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         api.client.get_symbols.return_value = []
     result = await worker.prepare_entries(api, store)
     api.client.get_symbols.assert_called_once_with(active=True)
+    api.futures_market_activity.assert_called_once_with()
     if failed_gate:
         assert result[0]["status"] == "held"
         expected = {
@@ -1960,7 +1985,11 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["blockers"] == []
     breakdown = evidence["score_breakdown"]
-    assert sum(item["possible"] for item in breakdown.values()) == 90
+    assert sum(item["possible"] for item in breakdown.values()) == 98
+    assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
+    assert breakdown["Relative turnover"] == {"earned": 4, "possible": 4}
+    assert "open_interest" not in evidence["market_activity"]
+    assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
     assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
     assert breakdown["Weekly report"]["earned"] == (
@@ -2252,12 +2281,56 @@ def test_supported_setup_factors_earn_89_before_the_entry_quote_bonus(
 ):
     score = entry_score_breakdown(reward_evidence)
     assert sum(row["earned"] for row in score.values()) == 89
-    assert sum(row["possible"] for row in score.values()) == 90
+    assert sum(row["possible"] for row in score.values()) == 98
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
     )
     crossings = score["15m crossings"]["earned"]
     assert crossings > flow and score["Market breadth"]["earned"] > flow
+
+
+@pytest.mark.parametrize(
+    "position,age,price,turnover,oi_15m,points",
+    [
+        ("long", 0, 1, 1.2, (2, 1), (4, 4)),
+        ("short", 0, -1, 1.2, (2, 1), (4, 4)),
+        ("short", 0, 1, 1.2, (2, 1), (0, 0)),
+        ("long", 0, 1, 1, (2, 0), (0, 0)),
+        ("long", 0, 1, None, (None, None), (4, 0)),
+        ("long", 0, 1, 1.2, (-2, 1), (0, 4)),
+        ("long", 1201, 1, 1.2, (2, 1), (0, 0)),
+        ("long", -10, 1, 1.2, (2, 1), (4, 4)),
+        ("long", -11, 1, 1.2, (2, 1), (0, 0)),
+        ("long", 0, None, 1.2, (2, 1), (0, 0)),
+    ],
+)
+def test_activity_scores_only_fresh_directional_support(
+    reward_evidence, position, age, price, turnover, oi_15m, points
+):
+    snapshot = {
+        "as_of": (NOW - timedelta(seconds=age)).isoformat(),
+        "symbols": [
+            {
+                "symbol": SYMBOL,
+                "candle_price_change": price,
+                "relative_turnover": turnover,
+                "oi_growth_15m": oi_15m[0],
+                "oi_acceleration_15m": oi_15m[1],
+                "oi_growth_1h": 3,
+                "oi_acceleration_1h": 2,
+            }
+        ],
+    }
+    reward_evidence["market_activity"] = market_activity_evidence(
+        SYMBOL, position, snapshot, STAMP
+    )
+
+    score = entry_score_breakdown(reward_evidence)
+
+    assert (
+        score["Open interest"]["earned"],
+        score["Relative turnover"]["earned"],
+    ) == points
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):

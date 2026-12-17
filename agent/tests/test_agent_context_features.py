@@ -63,6 +63,37 @@ def test_old_positioning_is_unavailable_even_when_signal_was_just_saved():
     assert "OI changes" in result["missing"]
 
 
+def test_entry_omits_stored_open_interest_and_preserves_non_overlapping_positioning():
+    now = time()
+    original = signal(
+        now,
+        open_interest=123,
+        oi_change_5m=0.01,
+        oi_change_1h=0.03,
+        current_funding_rate=0.002,
+        short_liquidation_notional=20,
+    )
+    result = derivatives_context(
+        {"openInterest": 125},
+        [original],
+        "ALTUSDTM",
+        now,
+        for_entry=True,
+    )
+
+    assert "open_interest" not in result
+    assert result["positioning"] == {
+        "timestamp": now * 1000,
+        "current_funding_rate": 0.002,
+        "short_liquidation_notional": 20,
+    }
+    assert original["indicators"]["derivatives_positioning"]["open_interest"] == 123
+    assert (
+        "OI changes"
+        not in derivatives_context({}, [], "ALTUSDTM", now, for_entry=True)["missing"]
+    )
+
+
 @pytest.mark.parametrize(
     "states",
     [
