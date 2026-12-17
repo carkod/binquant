@@ -241,7 +241,7 @@ async def test_30m_entry_fallback_uses_lower_coverage_with_a_contiguous_hour(
     if gap is not None:
         del fallback[gap]
     market.sources["candles_30"] = primary.model_copy(update={"data": fallback})
-    assert has_recent_candles(market, 30, now, for_entry=True) == ready
+    assert has_recent_candles(market, 30, now, entry_use="momentum") == ready
 
     result = await worker.prepare_entries(api, store)
 
@@ -292,6 +292,42 @@ async def test_30m_fallback_requires_missing_15m_momentum(
         assert any(
             "completed 15m candle sequence" in reason for reason in result[0]["reason"]
         )
+
+
+@pytest.mark.asyncio
+async def test_older_30m_history_can_supply_an_intact_swing_with_current_15m_momentum(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    now = STAMP + 30
+    monkeypatch.setattr(worker, "time", lambda: now)
+    monkeypatch.setattr("agent.shared.context.time", lambda: now)
+    market = api.market_snapshot.return_value
+    rows = candle_rows(STAMP, 30)[:-1]
+    del rows[-35:-22]
+    pivot = rows[-7]
+    pivot[3] = 98
+    market.sources["candles_30"] = market.sources["candles_15"].model_copy(
+        update={"data": rows}
+    )
+    api.market_candle_fallbacks.return_value = {
+        30: {
+            "observed_at": now,
+            "data": candle_rows(STAMP, 30, count=10),
+            "source_interval": "30min",
+        }
+    }
+
+    assert not has_recent_candles(market, 30, now, entry_use="momentum")
+    assert has_recent_candles(market, 30, now, entry_use="stop")
+
+    result = await worker.prepare_entries(api, store)
+
+    assert 30 in api.market_candle_fallbacks.call_args.args[1]
+    assert result[0]["status"] == "ready"
+    evidence = saved_evidence()
+    assert evidence["entry_context_interval"] == 15
+    assert {"open_time": pivot[0], "price": 98} in evidence["stop_anchors"]["30"]
 
 
 @pytest.mark.asyncio

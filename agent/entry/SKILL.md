@@ -167,6 +167,9 @@ Entry momentum comes from the latest contiguous hour of completed 15m
 candles ending at the latest 15m close. The worker uses its 30m fallback when
 the 15m sequence is unavailable or incomplete. The fallback requires 85%
 recent coverage and two consecutive candles ending at the latest 30m close.
+Entry evidence expires at the next close of the selected momentum interval
+or earlier if another source expires first. Stop anchors use their own
+freshness, coverage and swing checks.
 
 A stretched entry (5m or 15m RSI at its directional extreme, or a quote more
 than half a 5m volatility range past the last close) waits for a closed 5m

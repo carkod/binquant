@@ -236,11 +236,16 @@ def tape_sample_quality(evidence: dict) -> dict:
     }
 
 
+def entry_momentum_deadline(evidence: dict) -> float:
+    """Expire the selected sequence as soon as the next candle closes."""
+    minutes = evidence.get("entry_context_interval", 15)
+    return evidence["candles"][str(minutes)]["last_closed_at"] + minutes * 60
+
+
 def entry_eligibility_deadline(evidence: dict) -> float:
     cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
     if cvd_at is None:
         raise ValueError("Entry CVD observation time unavailable")
-    context_minutes = evidence.get("entry_context_interval", 15)
     deadlines = [
         evidence["captured_at"] + 180,
         evidence["candidate"]["snapshot_recorded_at"] + 900,
@@ -252,9 +257,7 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         ),
         evidence["liquidity"]["book"]["exchange_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
         evidence["liquidity"]["tape"]["newest_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
-        evidence["candles"][str(context_minutes)]["last_closed_at"]
-        + context_minutes * 60
-        + 60,
+        entry_momentum_deadline(evidence),
     ]
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)

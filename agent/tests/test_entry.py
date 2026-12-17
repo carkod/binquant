@@ -1380,6 +1380,37 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("minutes", [15, 30])
+@pytest.mark.parametrize("submit_offset", [-1, 0, 20])
+async def test_entry_expires_at_the_next_selected_momentum_close(
+    config, prepared, monkeypatch, minutes, submit_offset
+):
+    api, store, evidence = prepared
+    prepared_at = STAMP - 15
+    evidence["captured_at"] = prepared_at
+    evidence["candidate"]["snapshot_recorded_at"] = prepared_at
+    evidence["entry_breadth"]["observed_at"] = prepared_at
+    evidence["entry_context_interval"] = minutes
+    evidence["candles"][str(minutes)] = {"last_closed_at": STAMP - minutes * 60}
+    assert entry_eligibility_deadline(evidence) == STAMP
+    # Simulate an evidence file saved before the old one-minute grace was removed.
+    evidence["eligible_until"] = STAMP + 60
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    monkeypatch.setattr(worker, "time", lambda: STAMP + submit_offset)
+
+    if submit_offset < 0:
+        outcome = await worker.submit_entry(
+            config, api, store, None, SYMBOL, decision()
+        )
+        assert outcome["action"] == "ENTER"
+    else:
+        with pytest.raises(ValueError, match="blocked or stale; prepare again"):
+            await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+        api.active_futures_bots.assert_not_called()
+        assert store.previous_decision(SYMBOL) is None
+
+
+@pytest.mark.asyncio
 async def test_entry_sources_must_remain_fresh_through_the_live_exposure_check(
     config, prepared, monkeypatch
 ):

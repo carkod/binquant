@@ -7,7 +7,7 @@ from itertools import pairwise
 from math import isfinite, log
 from statistics import median
 from time import time
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
@@ -95,9 +95,13 @@ def _has_current_entry_momentum(
 
 
 def has_recent_candles(
-    market: FuturesMarketSnapshot, minutes: int, now: float, *, for_entry: bool = False
+    market: FuturesMarketSnapshot,
+    minutes: int,
+    now: float,
+    *,
+    entry_use: Literal["momentum", "stop"] | None = None,
 ) -> bool:
-    """Check that a candle source has fresh, sufficiently complete history."""
+    """Check freshness and coverage, with a current sequence for entry momentum."""
     source = market.sources.get(f"candles_{minutes}")
     if source is None or source.error or source.observed_at > now + 10:
         return False
@@ -113,9 +117,10 @@ def has_recent_candles(
         return False
     recent = rows[-96:]
     coverage = len(recent) / ((recent[-1][0] - recent[0][0]) / interval_ms + 1)
-    entry_context = for_entry and minutes in (15, 30)
-    return coverage >= _minimum_candle_coverage(entry_context and minutes == 30) and (
-        not entry_context
+    entry_30m = entry_use is not None and minutes == 30
+    requires_momentum = entry_use == "momentum" and minutes in (15, 30)
+    return coverage >= _minimum_candle_coverage(entry_30m) and (
+        not requires_momentum
         or _has_current_entry_momentum(
             minutes, now, latest_closed_at, short_momentum(rows, minutes)
         )

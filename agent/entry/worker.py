@@ -33,6 +33,7 @@ from agent.entry.rules import (
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
+    entry_momentum_deadline,
     entry_pullback,
     entry_quote_proximity,
     entry_structure,
@@ -409,7 +410,9 @@ async def prepare_entries(
                 fallback_intervals = {
                     minutes
                     for minutes in (1, 3, 5, 15, 30, 60)
-                    if not has_recent_candles(market, minutes, time(), for_entry=True)
+                    if not has_recent_candles(
+                        market, minutes, time(), entry_use="momentum"
+                    )
                 }
                 contract = market.sources.get("contract")
                 primary_15m = market.sources.get("candles_15")
@@ -453,10 +456,20 @@ async def prepare_entries(
                             update={"sources": {**market.sources, source: observation}}
                         )
                         now = time()
-                        if has_recent_candles(
-                            market, minutes, now, for_entry=True
-                        ) and not has_recent_candles(
-                            fallback_market, minutes, now, for_entry=True
+                        if not has_recent_candles(
+                            fallback_market, minutes, now, entry_use="momentum"
+                        ) and (
+                            has_recent_candles(
+                                market, minutes, now, entry_use="momentum"
+                            )
+                            or (
+                                not has_recent_candles(
+                                    fallback_market, minutes, now, entry_use="stop"
+                                )
+                                and has_recent_candles(
+                                    market, minutes, now, entry_use="stop"
+                                )
+                            )
                         ):
                             continue
                         market.sources[source] = observation
@@ -530,7 +543,9 @@ async def prepare_entries(
                         intervals=(
                             minutes
                             for minutes in ENTRY_STOP_TIMEFRAMES
-                            if has_recent_candles(market, minutes, now, for_entry=True)
+                            if has_recent_candles(
+                                market, minutes, now, entry_use="stop"
+                            )
                         ),
                         range_intervals=ENTRY_STOP_TIMEFRAMES,
                     )
@@ -809,9 +824,12 @@ async def submit_entry(
             or not 0 <= now - evidence["entry_breadth"]["observed_at"] <= 1200
             or not isinstance(eligible_until, (int, float))
             or not isfinite(eligible_until)
-            or now >= eligible_until
         ):
             raise ValueError("Entry evidence is blocked or stale; prepare again")
+        eligible_until = min(eligible_until, entry_momentum_deadline(evidence))
+        if now >= eligible_until:
+            raise ValueError("Entry evidence is blocked or stale; prepare again")
+        evidence["eligible_until"] = eligible_until
         assert (
             decision.entry_price is not None
             and decision.invalidation_price is not None
