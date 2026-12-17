@@ -26,6 +26,16 @@ only the selected covered CVD window. Tape spans the returned trades, so
 report its actual duration. A short but fresh sample can vote and earn partial
 credit.
 
+`market_activity` contains optional scoring evidence from Binbot's latest
+stored 15m boundary and supplies open-interest growth and acceleration. Read
+the live open-interest level from the contract. The worker awards four points
+for positive open-interest growth and acceleration (15m preferred, 1h when
+the 15m pair is incomplete)
+when the 15m candle's price move agrees with the trade. It awards four points
+for turnover above its 24h baseline when the same price move agrees.
+Use the supplied values and score. Missing or stale activity earns zero
+points. Entry still requires two votes from book pressure, tape and CVD.
+
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,
 neutral or unavailable evidence earns no points. The weekly report

@@ -40,7 +40,9 @@ def leadership_context(symbol: str, fastest: dict, history: list, now: float) ->
     }
 
 
-def derivatives_context(contract: dict, signals: list, symbol: str, now: float) -> dict:
+def derivatives_context(
+    contract: dict, signals: list, symbol: str, now: float, *, for_entry: bool = False
+) -> dict:
     """Reuse persisted Binquant positioning without mistaking signal time for feed time."""
     if not isinstance(signals, list) or not all(
         isinstance(row, dict) for row in signals
@@ -50,7 +52,6 @@ def derivatives_context(contract: dict, signals: list, symbol: str, now: float) 
     mark, index = contract.get("markPrice"), contract.get("indexPrice")
     result: dict[str, Any] = {
         "source": "production contract and stored Binquant signals",
-        "open_interest": contract.get("openInterest"),
         "funding_rate": rate,
         "mark_index_basis_bps": (float(mark) / float(index) - 1) * 10_000
         if mark is not None and index is not None and float(index) > 0
@@ -60,6 +61,14 @@ def derivatives_context(contract: dict, signals: list, symbol: str, now: float) 
         "missing": ["fresh stored derivatives positioning"],
         "consistency": "Sources have independent timestamps; not an atomic market snapshot",
     }
+    excluded_fields = {"positioning_state"}
+    if for_entry:
+        # Entry gets OI growth from market activity and the live level from the contract.
+        excluded_fields.update(
+            {"open_interest", "oi_change_5m", "oi_change_15m", "oi_change_1h"}
+        )
+    else:
+        result["open_interest"] = contract.get("openInterest")
     candidates = []
     for signal in signals:
         if signal.get("symbol") != symbol:
@@ -73,7 +82,7 @@ def derivatives_context(contract: dict, signals: list, symbol: str, now: float) 
             observation = {
                 key: value
                 for key, value in features.items()
-                if key != "positioning_state"
+                if key not in excluded_fields
             }
             candidates.append((stamp, signal.get("id"), observation))
     if candidates:
@@ -103,5 +112,7 @@ def derivatives_context(contract: dict, signals: list, symbol: str, now: float) 
             missing=[],
         )
     else:
-        result["missing"].extend(["OI changes", "funding percentile", "liquidations"])
+        if not for_entry:
+            result["missing"].append("OI changes")
+        result["missing"].extend(["funding percentile", "liquidations"])
     return result

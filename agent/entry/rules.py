@@ -14,6 +14,7 @@ from pybinbot import (
     GainersLosersSnapshot,
     MarketBreadthSeries,
     Position,
+    coerce_number,
     timestamp_sort_key,
 )
 
@@ -39,6 +40,8 @@ ENTRY_5M_INDICATOR_MIN_BARS = 20
 ENTRY_5M_INDICATOR_WINDOW_BARS = 25
 PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
+MARKET_ACTIVITY_MAX_AGE_SECONDS = 20 * 60
+MARKET_ACTIVITY_CLOCK_SKEW_SECONDS = 10
 # Report fields the decision model may cite; prices and market caps are omitted
 # because they are snapshots from the report date, not live data.
 WEEKLY_REPORT_ASSET_FIELDS = (
@@ -125,6 +128,59 @@ def entry_leverage_for_score(score: int) -> int:
     if score > 40:
         return 2
     return 1
+
+
+def market_activity_evidence(
+    symbol: str, position: str, snapshot: dict | None, now: float
+) -> dict:
+    """Score expanding activity only in the direction of the sampled candle."""
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("symbols"), list):
+        return {"status": "unavailable"}
+    as_of = snapshot.get("as_of")
+    observed = timestamp_sort_key(as_of)
+    if observed is None:
+        return {"status": "unavailable"}
+    if (
+        not -MARKET_ACTIVITY_CLOCK_SKEW_SECONDS
+        <= now - observed
+        <= MARKET_ACTIVITY_MAX_AGE_SECONDS
+    ):
+        return {"status": "stale", "as_of": as_of}
+    row = next(
+        (
+            row
+            for row in snapshot["symbols"]
+            if isinstance(row, dict) and row.get("symbol") == symbol
+        ),
+        None,
+    )
+    if row is None:
+        return {"status": "unavailable", "as_of": as_of}
+    price_change = coerce_number(row.get("candle_price_change"))
+    turnover = coerce_number(row.get("relative_turnover"))
+    aligned = (
+        price_change is not None and price_change * position_direction(position) > 0
+    )
+    result: dict[str, Any] = {
+        "status": "fresh",
+        "as_of": as_of,
+        "candle_price_change": price_change,
+        "relative_turnover": turnover,
+        "turnover_agrees": aligned and turnover is not None and turnover > 1,
+        "open_interest_agrees": False,
+    }
+    for window in ("15m", "1h"):
+        growth = coerce_number(row.get(f"oi_growth_{window}"))
+        acceleration = coerce_number(row.get(f"oi_acceleration_{window}"))
+        if growth is not None and acceleration is not None:
+            result.update(
+                oi_window=window,
+                oi_growth=growth,
+                oi_acceleration=acceleration,
+                open_interest_agrees=aligned and growth > 0 and acceleration > 0,
+            )
+            break
+    return result
 
 
 def entry_confirmation(evidence: dict, position: str) -> dict:
@@ -767,6 +823,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             risk_atr = buffered_distance / atr
 
     report = evidence.get("weekly_report") or {}
+    activity = evidence.get("market_activity") or {}
     report_asset = report.get("asset")
     report_points = (
         (2 if report_asset.get("category") == "stronger_candidate" else 1)
@@ -793,6 +850,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             4,
         ),
         "Symbol CVD": (award(4, votes["symbol_cvd"]), 4),
+        "Open interest": (award(4, activity.get("open_interest_agrees", False)), 4),
+        "Relative turnover": (award(4, activity.get("turnover_agrees", False)), 4),
         "Completed candle trend": (award(6, confirmation["trend_aligned"]), 6),
         "Confirmed swing": (award(4, pattern is not None), 4),
         "One-hour trend quality": (

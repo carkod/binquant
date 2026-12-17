@@ -35,6 +35,7 @@ from agent.entry.rules import (
     entry_quote_proximity,
     entry_structure,
     entry_score_breakdown,
+    market_activity_evidence,
     price_action_quality,
     price_crossing_quality,
     ranked_candidates,
@@ -50,11 +51,13 @@ from agent.shared.market_wide import (
     BREADTH,
     FASTEST_MOVERS,
     GAINERS_LOSERS,
+    MARKET_ACTIVITY,
     MarketWideCache,
 )
 from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
+    MARKET_ACTIVITY_DEADLINE_SECONDS,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -290,6 +293,18 @@ async def read_weekly_report(api: ProductionApi) -> dict | None:
         return None
 
 
+async def read_market_activity(api: ProductionApi) -> dict | None:
+    """Bound the optional activity read so it cannot block candidate preparation."""
+    try:
+        async with asyncio.timeout(MARKET_ACTIVITY_DEADLINE_SECONDS):
+            return await asyncio.to_thread(api.futures_market_activity)
+    except (ProductionApiError, TimeoutError) as error:
+        logger.warning(
+            "Futures market activity unavailable (%s)", str(error) or "timed out"
+        )
+        return None
+
+
 async def prepare_entries(
     api: ProductionApi,
     store: WorkflowStore,
@@ -331,7 +346,13 @@ async def prepare_entries(
         # Binbot's active symbols are the ones that can take new trades: not
         # delisted, scheduled for delisting, pre-market, blacklisted or in
         # cooldown. Read them first; an unreadable list stops the cycle.
-        series, history_rows, tradeable_symbols, weekly_report = await asyncio.gather(
+        (
+            series,
+            history_rows,
+            tradeable_symbols,
+            weekly_report,
+            activity,
+        ) = await asyncio.gather(
             shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
             shared.get(
                 GAINERS_LOSERS,
@@ -339,6 +360,7 @@ async def prepare_entries(
             ),
             asyncio.to_thread(api.client.get_symbols, active=True),
             read_weekly_report(api),
+            shared.get(MARKET_ACTIVITY, lambda: read_market_activity(api)),
         )
         tradeable = {symbol.id for symbol in tradeable_symbols}
         if series is None:
@@ -528,6 +550,9 @@ async def prepare_entries(
                         )
                     evidence["weekly_report"] = weekly_report_evidence(
                         pair, weekly_report, time()
+                    )
+                    evidence["market_activity"] = market_activity_evidence(
+                        pair, candidate["position"], activity, time()
                     )
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown

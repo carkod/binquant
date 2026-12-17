@@ -112,6 +112,12 @@ listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
 earns no points. Scores start at zero. The six-hour 15m crossing count can earn
 17 points, breadth 14, and flow 12. Aligned live price can earn six points.
+Each preparation shares one read of authenticated Binbot
+`/charts/futures-market-activity`. A sample up to 20 minutes old can earn four
+points for rising and accelerating open interest (15m preferred, 1h fallback)
+and four for relative turnover above its 24h baseline. Each award requires
+the sampled 15m price move to agree with the candidate direction. The
+mandatory flow agreement still uses book pressure, tape and CVD.
 Other points
 come from trend, liquidity,
 ranking and entry quality. See the [decision policy](prompt.md).
