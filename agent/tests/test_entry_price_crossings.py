@@ -8,8 +8,9 @@ import pytest
 from pybinbot import GainersLosersSnapshot, MarketBreadthSeries
 
 from agent.entry import worker
+from agent.entry.decisions import StopAnchor
 from agent.entry.proposals import gate_description
-from agent.entry.rules import price_crossing_quality
+from agent.entry.rules import price_crossing_quality, stop_anchor_issue
 from agent.shared import decision_runner
 from agent.shared.context import has_recent_candles
 from agent.shared.store import WorkflowStore
@@ -295,39 +296,79 @@ async def test_30m_fallback_requires_missing_15m_momentum(
 
 
 @pytest.mark.asyncio
-async def test_older_30m_history_can_supply_an_intact_swing_with_current_15m_momentum(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("minutes", [15, 30])
+@pytest.mark.parametrize("fallback_case", ["intact", "broken", "forming", "invalid"])
+async def test_thin_fallback_closes_can_invalidate_a_retained_primary_swing(
+    config, tmp_path, monkeypatch, minutes, fallback_case
 ):
     api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    monkeypatch.setattr(worker, "stop_anchor_issue", stop_anchor_issue)
     now = STAMP + 30
     monkeypatch.setattr(worker, "time", lambda: now)
     monkeypatch.setattr("agent.shared.context.time", lambda: now)
     market = api.market_snapshot.return_value
-    rows = candle_rows(STAMP, 30)[:-1]
-    del rows[-35:-22]
+    rows = candle_rows(STAMP, minutes)[:-1]
+    if minutes == 30:
+        del rows[-35:-22]
     pivot = rows[-7]
     pivot[3] = 98
-    market.sources["candles_30"] = market.sources["candles_15"].model_copy(
-        update={"data": rows}
+    source = market.sources["candles_15"]
+    market.sources["candles_30"] = source.model_copy(
+        update={"data": candle_rows(STAMP, 30)}
     )
+    market.sources[f"candles_{minutes}"] = source.model_copy(update={"data": rows})
+    fallback = candle_rows(STAMP, minutes, count=10)
+    if fallback_case == "broken":
+        fallback[-1][3:5] = [96, 97]
+    elif fallback_case == "forming":
+        fallback.append([STAMP * 1000, 100, 101, 96, 97, 10])
+    elif fallback_case == "invalid":
+        fallback[-1][4] = 97  # Below the reported low.
     api.market_candle_fallbacks.return_value = {
-        30: {
+        minutes: {
             "observed_at": now,
-            "data": candle_rows(STAMP, 30, count=10),
-            "source_interval": "30min",
+            "data": fallback,
+            "source_interval": f"{minutes}min",
         }
     }
 
-    assert not has_recent_candles(market, 30, now, entry_use="momentum")
-    assert has_recent_candles(market, 30, now, entry_use="stop")
+    assert not has_recent_candles(market, minutes, now, entry_use="momentum")
+    assert has_recent_candles(market, minutes, now, entry_use="stop")
 
     result = await worker.prepare_entries(api, store)
 
-    assert 30 in api.market_candle_fallbacks.call_args.args[1]
+    assert minutes in api.market_candle_fallbacks.call_args.args[1]
     assert result[0]["status"] == "ready"
     evidence = saved_evidence()
-    assert evidence["entry_context_interval"] == 15
-    assert {"open_time": pivot[0], "price": 98} in evidence["stop_anchors"]["30"]
+    assert evidence["entry_context_interval"] == (30 if minutes == 15 else 15)
+    context = evidence["candles"][str(minutes)]
+    assert context["last_closed_at"] == STAMP - minutes * 60
+    supplemental = evidence.get("fallback_stop_closes", {}).get(str(minutes), [])
+    if fallback_case == "invalid":
+        assert supplemental == []
+    else:
+        assert supplemental == [[STAMP * 1000, fallback[9][4]]]
+
+    anchor = {"open_time": pivot[0], "price": 98}
+    assert (anchor in evidence["stop_anchors"][str(minutes)]) == (
+        fallback_case != "broken"
+    )
+    choice = decision(invalidation=97).model_copy(
+        update={
+            "score": evidence["score"],
+            "stop_anchor": StopAnchor(interval_minutes=minutes, open_time_ms=pivot[0]),
+        }
+    )
+    outcome = await worker.submit_entry(config, api, store, None, SYMBOL, choice)
+
+    if fallback_case == "broken":
+        assert outcome["action"] == "HOLD"
+        assert (
+            f"A later completed {minutes}m candle closed beyond the stop anchor at 98"
+            in outcome["reason"]
+        )
+    else:
+        assert outcome["action"] == "ENTER"
 
 
 @pytest.mark.asyncio

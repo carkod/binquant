@@ -49,7 +49,11 @@ from agent.entry.rules import (
 )
 from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
-from agent.shared.context import build_market_context, has_recent_candles
+from agent.shared.context import (
+    build_market_context,
+    completed_candles,
+    has_recent_candles,
+)
 from agent.shared.market_wide import (
     BREADTH,
     FASTEST_MOVERS,
@@ -427,6 +431,7 @@ async def prepare_entries(
                     if crossing_history["counts"]["15"] is None:
                         fallback_intervals.add(15)
                 candle_fallbacks = {}
+                unused_fallbacks: dict[int, MarketObservation] = {}
                 if fallback_intervals and isinstance(api, ProductionApi):
                     try:
                         fetched = await asyncio.to_thread(
@@ -471,6 +476,7 @@ async def prepare_entries(
                                 )
                             )
                         ):
+                            unused_fallbacks[minutes] = observation
                             continue
                         market.sources[source] = observation
                         candle_fallbacks[str(minutes)] = {
@@ -490,6 +496,19 @@ async def prepare_entries(
                 )
                 if candle_fallbacks:
                     evidence["candle_fallbacks"] = candle_fallbacks
+                supplemental_closes = {}
+                for minutes, observation in unused_fallbacks.items():
+                    history = evidence["candles"].get(str(minutes), {})
+                    closes = _additional_fallback_closes(
+                        observation,
+                        minutes,
+                        history.get("recent_candles", ()),
+                        evidence["assembled_at"],
+                    )
+                    if closes:
+                        supplemental_closes[str(minutes)] = closes
+                if supplemental_closes:
+                    evidence["fallback_stop_closes"] = supplemental_closes
                 blockers.extend(evidence["blockers"])
                 if not blockers:
                     # A failed position read is stored as None with a warning;
@@ -642,6 +661,38 @@ def crossing_candles(observation: MarketObservation | None, now: float) -> list:
     if observation is None or observation.error or observation.observed_at > now + 10:
         return []
     return observation.data
+
+
+def _additional_fallback_closes(
+    observation: MarketObservation, minutes: int, primary_rows: list | tuple, now: float
+) -> list[tuple[int, float]]:
+    """Keep valid close times absent from the retained candle evidence."""
+    if (
+        not isfinite(observation.observed_at)
+        or observation.observed_at > now + 10
+        or not isinstance(observation.data, list)
+    ):
+        return []
+    interval_ms = minutes * 60_000
+    cutoff = min(now, observation.observed_at)
+    primary_opens = {row[0] for row in primary_rows}
+    closes: dict[int, float] = {}
+    for raw in observation.data:
+        if not isinstance(raw, (list, tuple)):
+            continue
+        try:
+            rows = completed_candles([raw], minutes, cutoff)
+        except TypeError, ValueError, OverflowError:
+            continue
+        for opened_at, open_price, high, low, close, _ in rows:
+            if (
+                opened_at not in primary_opens
+                and opened_at % interval_ms == 0
+                and 0 < low <= min(open_price, close)
+                and max(open_price, close) <= high
+            ):
+                closes[opened_at + interval_ms] = close
+    return sorted(closes.items())
 
 
 def failure_reason(error: Exception) -> str:

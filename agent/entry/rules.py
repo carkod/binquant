@@ -23,6 +23,7 @@ from agent.shared.context import completed_candles
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.entry.decisions import EntryDecision
 from shared.fastest_mover_strategy import FastestMoverStrategy
+from agent.shared.stop_anchors import stop_invalidation_closes
 from agent.shared.utils import position_direction
 
 
@@ -707,12 +708,10 @@ def _buffered_anchor_issue(
     anchor_price = anchor_row[wick_index]
     if (anchor_price - stop) * direction <= 0:
         return "The stop must be buffered beyond the anchor wick"
-    for timeframe, context in candles.items():
-        duration = int(timeframe) * 60_000
-        if any(
-            anchor_closed_at < row[0] + duration <= cutoff
-            and (row[4] - anchor_price) * direction < 0
-            for row in context.get("recent_candles", ())
+    for timeframe, closed_at, price in stop_invalidation_closes(evidence):
+        if (
+            anchor_closed_at < closed_at <= cutoff
+            and (price - anchor_price) * direction < 0
         ):
             return f"A later completed {timeframe}m candle closed beyond the stop anchor at {anchor_price:g}"
     return None
