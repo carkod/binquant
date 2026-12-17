@@ -24,6 +24,7 @@ from pybinbot import (
 from pybinbot.models.cvd import CvdSymbolResponse
 from pydantic import BaseModel
 
+from agent.api.constants import ENTRY_EXCHANGE_MAX_AGE_SECONDS
 from agent.shared.models import FuturesMarketSnapshot
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
@@ -544,7 +545,10 @@ async def build_market_context(
         )
         book_time = evidence["liquidity"]["book"]["exchange_at"]
         tape_time = evidence["liquidity"]["tape"]["newest_at"]
-        if not all(-10 <= now - stamp <= 180 for stamp in (book_time, tape_time)):
+        max_exchange_age = ENTRY_EXCHANGE_MAX_AGE_SECONDS if bot is None else 180
+        if not all(
+            -10 <= now - stamp <= max_exchange_age for stamp in (book_time, tape_time)
+        ):
             blockers.append("Order book or trade tape is stale or future-dated")
     except KeyError, TypeError, ValueError:
         blockers.append("Live contract, liquidity and trade-pressure data are required")

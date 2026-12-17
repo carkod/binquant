@@ -26,12 +26,10 @@ from agent.entry.proposals import (
 from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
     MIN_ENTRY_SCORE,
-    PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
-    entry_pullback,
     entry_quote_proximity,
     entry_structure,
     entry_score_breakdown,
@@ -515,8 +513,6 @@ async def prepare_entries(
                         else None
                     )
                     evidence["entry_structure"] = pattern
-                    pullback = entry_pullback(evidence, candidate["position"], time())
-                    evidence["entry_pullback"] = pullback
                     now = time()
                     evidence["stop_anchors"] = stop_anchors(
                         evidence,
@@ -528,31 +524,29 @@ async def prepare_entries(
                         ),
                         range_intervals=ENTRY_STOP_TIMEFRAMES,
                     )
-                    if pullback["hold"]:
-                        blockers.append(
-                            "Wait for a completed 5m pullback and resumption near the live quote"
-                        )
                     evidence["trend_quality"] = trend_quality(
                         evidence["candles"], candidate["position"], time()
                     )
                     evidence["price_action_quality"] = price_action_quality(
                         evidence, candidate["position"], time()
                     )
+                    evidence["market_activity"] = market_activity_evidence(
+                        pair, candidate["position"], activity, time()
+                    )
                     confirmation = entry_confirmation(evidence, candidate["position"])
                     evidence["entry_confirmation"] = confirmation
                     if not confirmation["trend_aligned"]:
                         blockers.append(
-                            "No completed-candle timeframe aligns with entry trend"
+                            f"The completed {confirmation['trend_interval_minutes']}m "
+                            "candle sequence does not align with the entry direction"
                         )
                     if confirmation["agreeing"] < confirmation["required"]:
                         blockers.append(
-                            "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
+                            "At least two flow signals must agree with entry direction "
+                            "(book pressure, recent tape, symbol CVD, open interest, relative turnover)"
                         )
                     evidence["weekly_report"] = weekly_report_evidence(
                         pair, weekly_report, time()
-                    )
-                    evidence["market_activity"] = market_activity_evidence(
-                        pair, candidate["position"], activity, time()
                     )
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown
@@ -565,12 +559,6 @@ async def prepare_entries(
                         evidence["eligible_until"] = entry_eligibility_deadline(
                             evidence
                         )
-                        if "confirmed_at" in pullback:
-                            evidence["eligible_until"] = min(
-                                evidence["eligible_until"],
-                                pullback["confirmed_at"]
-                                + PULLBACK_CONFIRMATION_SECONDS,
-                            )
                         if time() >= evidence["eligible_until"]:
                             blockers.append(
                                 "Mandatory entry source data expired during preparation"
@@ -646,19 +634,13 @@ async def build_entry_proposal(
         and decision.trailing_profit is not None
         and decision.trailing_deviation is not None
     )
-    pullback = evidence.get("entry_pullback")
-    if pullback is None:
-        raise EntryRiskHold("Prepare fresh evidence with the 5m pullback check")
     direction = position_direction(position)
-    initial_stop = decision.invalidation_price
-    if decision.stop_anchor is None:
-        initial_stop = pullback.get("initial_stop", initial_stop)
     parameters = await asyncio.to_thread(
         api.entry_parameters,
         symbol,
         position,
         decision.entry_price,
-        initial_stop,
+        decision.invalidation_price,
         trailing_profit=decision.trailing_profit,
         trailing_deviation=decision.trailing_deviation,
         futures_leverage=entry_leverage_for_score(decision.score),
@@ -700,9 +682,6 @@ async def build_entry_proposal(
         parameters,
         available_funds,
         actual_stop,
-        trigger=pullback.get("trigger"),
-        max_chase=pullback.get("max_chase"),
-        stretch_limit=pullback.get("stretch_limit"),
     )
     return EntryProposal(
         symbol=symbol,
@@ -714,9 +693,6 @@ async def build_entry_proposal(
         risk_stop=actual_stop,
         estimated_risk=estimated_risk,
         risk_budget=ENTRY_RISK_USDT,
-        trigger=pullback.get("trigger"),
-        max_chase=pullback.get("max_chase"),
-        stretch_limit=pullback.get("stretch_limit"),
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
         score_breakdown=breakdown,

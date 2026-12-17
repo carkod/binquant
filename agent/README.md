@@ -171,18 +171,17 @@ Telegram shows earned and possible points in an expandable section.
 | Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
 | Fresh weekly research report support for longs | 2 |
 
-Entry requires completed candle momentum and two agreeing flow observations.
+Entry requires aligned momentum from the completed 15m sequence (30m fallback)
+and agreement from at least two of
+book pressure, recent tape, symbol CVD, open interest and relative turnover.
 The score checks estimated risk before the model chooses a stop, awarding
 points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
 move can leave points unearned. Historical Rising/Falling membership is only
 available for locally observed snapshots. These rules apply to the local agent.
 
-Stretched entries wait for a completed 5m pullback and a resumption close
-while the executable quote stays near the trigger. An intact 5m swing inside
-confirmed 15m structure can support continuation near the latest 5m close.
-Initial stops use confirmed, intact swings in 3m, 5m, 15m, then 30m order,
-including the buffered 5m pullback or continuation stop when available. A recent
-range of five completed candles can supply an anchor when no swing fits.
+The worker uses the live executable quote for entry timing. Initial stops use
+confirmed, intact swings in 3m, 5m, 15m, then 30m order. A recent range of five
+completed candles can supply an anchor when no swing fits.
 The local worker uses the configured base order size as margin,
 estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin
@@ -215,7 +214,7 @@ bid for a short. An unavailable quote earns zero. The entry decision policy is i
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6-luna` with medium reasoning for scheduled and
+The shared runner uses `gpt-6.2-sol` with low reasoning for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence
