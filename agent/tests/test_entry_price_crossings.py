@@ -32,7 +32,7 @@ def candles(minutes, count):
 
 
 @pytest.mark.parametrize(
-    "count,blocked", [(0, False), (2, False), (3, True), (4, True)]
+    "count,blocked", [(0, False), (2, False), (3, False), (4, True)]
 )
 def test_fifteen_minute_threshold(count, blocked):
     result = price_crossing_quality(candles(15, count), 110, STAMP)
@@ -125,19 +125,20 @@ def saved_evidence():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count,points", [(2, 17), (3, 0)])
 async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitted(
-    config, tmp_path, monkeypatch
+    config, tmp_path, monkeypatch, count, points
 ):
     """Prepare then submit: the saved result must not block a healthy entry."""
-    api, store = preparation(tmp_path, monkeypatch, {15: 2, 5: 0, 3: 0})
+    api, store = preparation(tmp_path, monkeypatch, {15: count, 5: 0, 3: 0})
 
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "ready"
     crossings = saved_evidence()["price_crossings"]
-    assert crossings["counts"]["15"] == 2
+    assert crossings["counts"]["15"] == count
     assert crossings["blocked"] is False
-    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == 17
+    assert saved_evidence()["score_breakdown"]["15m crossings"]["earned"] == points
     chosen = decision().model_copy(update={"score": saved_evidence()["score"]})
     outcome = await worker.submit_entry(config, api, store, None, SYMBOL, chosen)
     assert outcome["status"] == "recorded" and outcome["action"] == "ENTER"
@@ -147,12 +148,12 @@ async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitte
 async def test_the_fifteen_minute_threshold_holds_the_candidate_without_a_notice(
     tmp_path, monkeypatch
 ):
-    api, store = preparation(tmp_path, monkeypatch, {15: 3, 5: 0, 3: 0})
+    api, store = preparation(tmp_path, monkeypatch, {15: 4, 5: 0, 3: 0})
 
     result = await worker.prepare_entries(api, store)
 
     assert result[0]["status"] == "held"
-    assert any("3 >= 3" in reason for reason in result[0]["reason"])
+    assert any("4 >= 4" in reason for reason in result[0]["reason"])
     assert "crossing_notice" not in result[0]
     assert not worker.evidence_path(SYMBOL).exists()
     recorded = store.previous_decision(SYMBOL)
@@ -205,7 +206,7 @@ async def test_15m_fallback_can_block_entry_without_replacing_context(
     api.market_candle_fallbacks.return_value = {
         15: {
             "observed_at": STAMP,
-            "data": candles(15, 3),
+            "data": candles(15, 4),
             "source_interval": "15min",
         }
     }
@@ -215,8 +216,43 @@ async def test_15m_fallback_can_block_entry_without_replacing_context(
     assert 15 in api.market_candle_fallbacks.call_args.args[1]
     assert len(api.market_snapshot.return_value.sources["candles_15"].data) == 119
     assert result[0]["status"] == "held"
-    assert any("3 >= 3" in reason for reason in result[0]["reason"])
+    assert any("4 >= 4" in reason for reason in result[0]["reason"])
     api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing,latest_gap,ready",
+    [(13, False, True), (18, False, False), (13, True, False)],
+)
+async def test_30m_entry_fallback_uses_lower_coverage_with_a_contiguous_hour(
+    tmp_path, monkeypatch, missing, latest_gap, ready
+):
+    api, store = preparation(tmp_path, monkeypatch, {})
+    market = api.market_snapshot.return_value
+    primary = market.sources["candles_15"]
+    del primary.data[-35:-22]
+    fallback = candle_rows(STAMP, 30)
+    del fallback[-35 : -35 + missing]
+    if latest_gap:
+        del fallback[-2]
+    market.sources["candles_30"] = primary.model_copy(update={"data": fallback})
+
+    result = await worker.prepare_entries(api, store)
+
+    if ready:
+        assert result[0]["status"] == "ready"
+        evidence = saved_evidence()
+        assert evidence["entry_context_interval"] == 30
+        assert 0.85 <= evidence["candles"]["30"]["recent_coverage"] < 0.90
+        assert evidence["entry_confirmation"]["trend_aligned"]
+        assert evidence["stop_anchors"]["30"]
+    else:
+        assert result[0]["status"] == "held"
+        assert (
+            "Recent, sufficiently complete 15m or 30m candles are required"
+            in result[0]["reason"]
+        )
 
 
 @pytest.mark.asyncio
@@ -261,7 +297,7 @@ async def test_submission_does_not_depend_on_a_separate_crossing_result(
 @pytest.mark.asyncio
 async def test_a_blocked_candidate_is_still_rejected_at_submission(config, prepared):
     api, store, evidence = prepared
-    evidence["blockers"] = ["15m six-hour price crossings: 3 >= 3"]
+    evidence["blockers"] = ["15m six-hour price crossings: 4 >= 4"]
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
 
     with pytest.raises(ValueError, match="blocked or stale"):
@@ -277,7 +313,7 @@ async def test_runner_sends_no_telegram_notice_for_a_crossing_hold(
     row = {
         "symbol": SYMBOL,
         "status": "held",
-        "reason": ["15m six-hour price crossings: 3 >= 3"],
+        "reason": ["15m six-hour price crossings: 4 >= 4"],
     }
     api = Mock()
     api.entry_required_margin.return_value = 10

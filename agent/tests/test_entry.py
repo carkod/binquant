@@ -406,6 +406,19 @@ def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
     assert "price_change_3h_percent" not in rows[1]["mover"]
 
 
+def test_entry_assesses_the_top_ten_movers_on_both_sides():
+    rising = tuple(f"RISE{i}USDTM" for i in range(1, 12))
+    falling = tuple(f"FALL{i}USDTM" for i in range(1, 12))
+    current = snapshot(rising=rising, falling=falling)
+    previous = snapshot(NOW - timedelta(minutes=15))
+    counts = entry_breadth(breadth(30, 20), STAMP)
+
+    rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
+
+    assert [row["symbol"] for row in rows] == [*rising[:10], *falling[:10]]
+    assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
+
+
 @pytest.mark.parametrize(
     "position,side,leader_field",
     [("long", "rising", "gainers"), ("short", "falling", "losers")],
@@ -1605,6 +1618,50 @@ async def test_quote_bonus_leverage_sets_estimated_risk_at_configured_margin(
         f"Estimated loss at {invalidation:g}</b>: 2.50 USDT"
         in (telegram.send_message.await_args.kwargs["text"])
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position", ["long", "short"])
+@pytest.mark.parametrize(
+    "distance,quote_bonus,held",
+    [(9.96, False, False), (10.01, False, True), (9.96, True, True)],
+)
+async def test_entry_caps_tick_rounded_stop_risk_at_final_leverage(
+    config, prepared, monkeypatch, position, distance, quote_bonus, held
+):
+    api, store, evidence = prepared
+    monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
+    api.entry_executable_quote.return_value = 100
+    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+        symbol=SYMBOL, multiplier=0.01, lot_size=1
+    )
+    evidence["contract"] = {"tickSize": 0.1}
+    evidence["candidate"]["position"] = position
+    if position == "short":
+        evidence["candles"]["5"]["recent_candles"][0][2] = 104
+    if quote_bonus:
+        evidence["score_breakdown"] = {
+            ENTRY_QUOTE_SCORE_FACTOR: {"earned": 0, "possible": 1}
+        }
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+    invalidation = 100 - distance if position == "long" else 100 + distance
+
+    outcome = await worker.submit_entry(
+        config, api, store, telegram, SYMBOL, decision(invalidation=invalidation)
+    )
+
+    if held:
+        assert outcome["action"] == "HOLD"
+        assert "exceeds the entry risk cap (3.00 USDT)" in outcome["reason"]
+        api.open_entry.assert_not_called()
+        telegram.send_message.assert_not_called()
+    else:
+        assert outcome["action"] == "ENTER"
+        parameters = api.open_entry.call_args.args[0]
+        assert parameters.fiat_order_size == 10
+        assert parameters.futures_leverage == 3
+        assert "3.00 USDT" in telegram.send_message.await_args.kwargs["text"]
 
 
 @pytest.mark.asyncio

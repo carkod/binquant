@@ -4,15 +4,16 @@ import asyncio
 import json
 import logging
 import re
+from decimal import Decimal
 from functools import partial
-from math import isfinite
+from math import isclose, isfinite
 from time import time
 
 from aiohttp import ClientError
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
 )
-from pybinbot import Position, Status
+from pybinbot import Position, Status, ceil_price_to_tick, floor_price_to_tick
 from telegram import Bot
 
 from agent.shared.models import MarketObservation
@@ -24,6 +25,7 @@ from agent.entry.proposals import (
     send_entry_notice,
 )
 from agent.entry.rules import (
+    ENTRY_CANDIDATE_LIMIT,
     ENTRY_QUOTE_SCORE_FACTOR,
     MIN_ENTRY_SCORE,
     PULLBACK_CONFIRMATION_SECONDS,
@@ -58,6 +60,7 @@ from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
     MARKET_ACTIVITY_DEADLINE_SECONDS,
+    MAX_ENTRY_STOP_RISK_USDT,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -326,7 +329,8 @@ async def prepare_entries(
             # Keep ranking continuity even during long unfunded periods. Persist
             # valid snapshots independently of account and other market reads.
             current = await shared.get(
-                FASTEST_MOVERS, lambda: api.client.get_fastest_movers(limit=10)
+                FASTEST_MOVERS,
+                lambda: api.client.get_fastest_movers(limit=ENTRY_CANDIDATE_LIMIT),
             )
             validate_ranking(current, time())
     except (ProductionApiError, ValueError, TimeoutError, ClientError) as error:
@@ -377,7 +381,7 @@ async def prepare_entries(
         return [
             {
                 "status": "held",
-                "reason": "No top-five candidates in Rising or Falling",
+                "reason": "No candidates in Rising or Falling",
                 "breadth": breadth,
             }
         ]
@@ -405,7 +409,7 @@ async def prepare_entries(
                 fallback_intervals = {
                     minutes
                     for minutes in (1, 3, 5, 15, 30, 60)
-                    if not has_recent_candles(market, minutes, time())
+                    if not has_recent_candles(market, minutes, time(), for_entry=True)
                 }
                 contract = market.sources.get("contract")
                 primary_15m = market.sources.get("candles_15")
@@ -450,8 +454,10 @@ async def prepare_entries(
                         )
                         now = time()
                         if has_recent_candles(
-                            market, minutes, now
-                        ) and not has_recent_candles(fallback_market, minutes, now):
+                            market, minutes, now, for_entry=True
+                        ) and not has_recent_candles(
+                            fallback_market, minutes, now, for_entry=True
+                        ):
                             continue
                         market.sources[source] = observation
                         candle_fallbacks[str(minutes)] = {
@@ -524,7 +530,7 @@ async def prepare_entries(
                         intervals=(
                             minutes
                             for minutes in ENTRY_STOP_TIMEFRAMES
-                            if has_recent_candles(market, minutes, now)
+                            if has_recent_candles(market, minutes, now, for_entry=True)
                         ),
                         range_intervals=ENTRY_STOP_TIMEFRAMES,
                     )
@@ -671,7 +677,21 @@ async def build_entry_proposal(
     if available_funds is None:
         raise EntryRiskHold("Available USDT margin is unknown")
     assert parameters.entry_price is not None
-    actual_stop = parameters.entry_price * (1 - direction * parameters.stop_loss / 100)
+    # Binbot reconstructs the trigger from the saved percentage and snaps it
+    # outward. Use decimal arithmetic so an exact tick stays on its boundary.
+    actual_stop = float(
+        Decimal(str(parameters.entry_price))
+        * (1 - direction * Decimal(str(parameters.stop_loss)) / 100)
+    )
+    tick_size = (evidence.get("contract") or {}).get("tickSize")
+    if isinstance(tick_size, (int, float)) and isfinite(tick_size) and tick_size > 0:
+        snap_stop = floor_price_to_tick if direction > 0 else ceil_price_to_tick
+        try:
+            actual_stop = snap_stop(actual_stop, tick_size)
+        except ValueError as error:
+            raise EntryRiskHold(
+                "Planned stop cannot be placed on the exchange tick grid"
+            ) from error
     breakdown = evidence.get("score_breakdown", {}).copy()
     score = decision.score
     if ENTRY_QUOTE_SCORE_FACTOR in breakdown:
@@ -685,7 +705,7 @@ async def build_entry_proposal(
         proximity = entry_quote_proximity(
             quote,
             parameters.entry_price,
-            (evidence.get("contract") or {}).get("tickSize"),
+            tick_size,
         )
         points = int(proximity.get("within_tolerance", False))
         breakdown[ENTRY_QUOTE_SCORE_FACTOR] = {"earned": points, "possible": 1}
@@ -705,6 +725,13 @@ async def build_entry_proposal(
         max_chase=pullback.get("max_chase"),
         stretch_limit=pullback.get("stretch_limit"),
     )
+    if estimated_risk > MAX_ENTRY_STOP_RISK_USDT and not isclose(
+        estimated_risk, MAX_ENTRY_STOP_RISK_USDT
+    ):
+        raise EntryRiskHold(
+            f"Estimated loss at the planned stop ({estimated_risk:.2f} USDT) "
+            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} USDT)"
+        )
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,

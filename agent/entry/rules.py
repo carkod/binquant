@@ -35,7 +35,9 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 MIN_ENTRY_SCORE = 20
-PRICE_CROSSING_LIMIT = 3
+ENTRY_CANDIDATE_LIMIT = 10
+PRICE_CROSSING_LIMIT = 4
+PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
 ENTRY_5M_INDICATOR_MIN_BARS = 20
 ENTRY_5M_INDICATOR_WINDOW_BARS = 25
@@ -365,7 +367,7 @@ def ranked_candidates(
             )
         }
         direction = position_direction(position)
-        for rank, mover in enumerate(movers[: FastestMoverStrategy.RANK_LIMIT], 1):
+        for rank, mover in enumerate(movers[:ENTRY_CANDIDATE_LIMIT], 1):
             soft_gates = []
             mover_evidence = mover.model_dump(mode="json")
             mover_evidence.pop("price_change_3h_percent", None)
@@ -827,7 +829,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
 
     awards = {
         "15m crossings": (
-            award(17, counts.get("15") in range(PRICE_CROSSING_LIMIT)),
+            award(17, counts.get("15") in range(PRICE_CROSSING_REWARD_LIMIT)),
             17,
         ),
         "Live price alignment": (

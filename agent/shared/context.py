@@ -24,7 +24,10 @@ from pybinbot import (
 from pybinbot.models.cvd import CvdSymbolResponse
 from pydantic import BaseModel
 
-from agent.api.constants import ENTRY_EXCHANGE_MAX_AGE_SECONDS
+from agent.api.constants import (
+    ENTRY_30M_MIN_CANDLE_COVERAGE,
+    ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+)
 from agent.shared.models import FuturesMarketSnapshot
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
@@ -79,7 +82,13 @@ def completed_candles(raw: list, minutes: int, now: float) -> list:
     return candles
 
 
-def has_recent_candles(market: FuturesMarketSnapshot, minutes: int, now: float) -> bool:
+def _minimum_candle_coverage(entry_30m: bool) -> float:
+    return ENTRY_30M_MIN_CANDLE_COVERAGE if entry_30m else 0.90
+
+
+def has_recent_candles(
+    market: FuturesMarketSnapshot, minutes: int, now: float, *, for_entry: bool = False
+) -> bool:
     """Check that a candle source has fresh, sufficiently complete history."""
     source = market.sources.get(f"candles_{minutes}")
     if source is None or source.error or source.observed_at > now + 10:
@@ -96,7 +105,10 @@ def has_recent_candles(market: FuturesMarketSnapshot, minutes: int, now: float) 
         return False
     recent = rows[-96:]
     coverage = len(recent) / ((recent[-1][0] - recent[0][0]) / interval_ms + 1)
-    return coverage >= 0.9
+    entry_30m = for_entry and minutes == 30
+    return coverage >= _minimum_candle_coverage(entry_30m) and (
+        not entry_30m or short_momentum(rows, minutes) is not None
+    )
 
 
 def candle_context(
@@ -376,10 +388,12 @@ async def build_market_context(
     evidence["candles"] = candles
     for minutes in (3, 5, 15) if bot is not None else (15, 30):
         context = candles.get(str(minutes))
+        entry_30m = bot is None and minutes == 30
         if (
             not context
             or context["bars"] < 100
-            or context["recent_coverage"] < 0.9
+            or context["recent_coverage"] < _minimum_candle_coverage(entry_30m)
+            or (entry_30m and context["short_momentum"] is None)
             or now - context["last_closed_at"] > minutes * 60 + 60
         ):
             if bot is None:

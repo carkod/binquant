@@ -48,7 +48,8 @@ If the user explicitly requests a single run without scheduling, follow these
 steps; the background worker uses the same preparation and decision functions.
 
 1. Run `uv run python -m agent.entry.main prepare`, optionally with
-   `--symbol SYMBOL`. Preparation selects candidates and computes gates and scores.
+   `--symbol SYMBOL`. Preparation assesses ranks 1–10 on both Rising and
+   Falling and computes gates and scores.
 2. Report `held` and `error` reasons. Process `ready` results in descending
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
@@ -134,14 +135,17 @@ check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker
 snaps entry and invalidation to the tick in Binbot's symbol table (the source of
 truth re-ingested from KuCoin), rounding them away from each other so the stop
-distance never shrinks, and rounds percentages down to two decimals with
-pybinbot's `round_numbers`. It then displays, persists and verifies those
+distance never shrinks. It rounds the stop percentage up and the trailing
+percentages down to two decimals. It then displays, persists and verifies those
 parameters through creation and activation; the decision rules for those values
 are in `prompt.md`.
 The worker builds the parameters and proposal before it records an ENTER. If
-the margin, lot size or live pullback entry range fails, record HOLD. If building
-fails for other reasons, it records `ENTRY_NOT_EXECUTED` with the reason, returns
-`not-executed`, and creates no bot and sends no message. Report the reason.
+the margin, lot size, live pullback entry range or planned stop risk fails,
+record HOLD. The cap in `agent/api/constants.py` is 3 USDT of estimated gross
+loss at the initial stop using the configured margin and final leverage.
+If building fails for other reasons, it records `ENTRY_NOT_EXECUTED` with the
+reason, returns `not-executed`, and creates no bot and sends no message. Report
+the reason.
 The worker rechecks flat exposure and duplicate bots before creation, pins the
 created UUID before activation, and retains uncertain writes for inspection.
 Failed or uncertain sends are recorded; inspect before requesting another
@@ -154,15 +158,15 @@ consecutive completed candles in the same timeframe order. The worker checks
 the selected wick against later completed closes before submission. It uses
 30m for broader entry context when the 15m history is unavailable.
 
-Crossing rejections follow the decision policy in `prompt.md`. A candidate that
-fails the 15m crossing threshold is held with the six-hour counts in its reason and no Telegram message is sent
-for it. Missing, stale or gappy history earns no crossing points for that
-interval. `prepare` remains read-only against production and returns the
+Four or more crossings in the six-hour 15m window cause a HOLD with no
+Telegram message. Three crossings or an unknown count earn zero crossing
+points. `prepare` remains read-only against production and returns the
 rejection reason.
 
 Entry momentum comes from the latest contiguous hour of completed 15m
 candles. The worker uses its 30m fallback when 15m history is unavailable or
-insufficient.
+insufficient. It requires 85% recent coverage and two consecutive completed
+30m candles for the latest hour.
 
 A stretched entry (5m or 15m RSI at its directional extreme, or a quote more
 than half a 5m volatility range past the last close) waits for a closed 5m

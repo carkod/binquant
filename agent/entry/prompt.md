@@ -9,16 +9,17 @@ are fresh usable core data, aligned momentum across the latest contiguous hour
 of completed 15m candles, no existing bot/exposure, and two of three
 confirmations in `entry_confirmation.votes`. Use completed 30m candles for
 momentum if the worker selected them as the fallback for unavailable or
-insufficient 15m history.
+insufficient 15m history. The 30m fallback requires at least 85% recent
+coverage and two consecutive completed candles for the latest hour.
 
 - `book_pressure`: displayed bid/ask notional imbalance within 50 bps of mid.
 - `recent_tape`: buyer/seller-aggressed notional imbalance in returned trades.
 - `symbol_cvd`: the freshest covered 15m CVD window, falling back to 1h.
 
-Three or more six-hour crossings of the current contract price on completed
-native 15m candles block entry. Only the six-hour 15m window is used.
-Missing, stale or gappy history leaves the count unknown and earns no
-crossing points. Wicks and gaps across
+Four or more six-hour crossings of the current contract price on completed
+native 15m candles block entry. Three crossings pass this gate with zero
+crossing points. Missing, stale or gappy history leaves the count unknown
+and earns zero crossing points. Wicks and gaps across
 the price count at most once per candle. Exact touches do not count.
 Live-price alignment earns six points when price holds the intended direction
 from the last completed candle used in the one-hour path.
@@ -87,13 +88,13 @@ and report the chosen wick, buffer and stop. HOLD when no timeframe supports
 an intact stop.
 
 Long invalidation must be below entry; short invalidation above it. A distant
-invalidation lowers conviction; it is not an additional exclusion. Never fabricate
-structure or use forming candles. The model supplies a recommendation; the
-worker applies eligible entries automatically after its production and freshness
-checks.
-The worker uses the configured base order size as margin and reports the
-estimated loss at the proposed stop. Do not invent sizing or submit orders
-from the model decision.
+invalidation lowers conviction. Never fabricate structure or use forming
+candles. The worker applies eligible entries automatically after its production
+and freshness checks.
+The worker uses the configured base order size as margin and holds an entry
+if the estimated gross loss at the planned stop exceeds 3 USDT at final
+leverage. Keep the stop outside its verified anchor. Do not invent sizing or
+submit orders from the model decision.
 
 Trailing is always enabled for automatically opened entries. For ENTER provide positive
 `trailing_profit` (activation percentage) and `trailing_deviation` (giveback
