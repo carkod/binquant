@@ -136,11 +136,11 @@ take profit. This disables trailing and saves the setting; binbot places the
 exchange limit order. There is no model call and no panic close, and a bot that
 already has a fixed take profit is left alone. A separate streaming age-based
 panic-close rule must be coordinated in that service.
-Entry messages contain a linked symbol, direction, score, prices, margin, leverage and
-protection parameters, an explicit dashboard link and brief gate-analysis bullets,
-with available USDT funds above the score. They have no action buttons. Trailing is always on for new entry bots,
-and its activation/deviation percentages come from the skill decision, not global
-autotrade defaults. Scores below 20 are held without a Telegram message. Eligible
+Entry messages show the score beneath the linked symbol and direction, followed
+by bullets for available funds, prices, margin, leverage and protection. They
+include a dashboard link and an expandable scoring breakdown. Trailing is always
+on for new entry bots, with activation and deviation percentages from the skill
+decision. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
 61–80 gives 3x and 81–100 gives 5x. The worker checks available funds again, creates and activates an `agent` futures
 bot using the displayed size and settings, then reports the result. Auto-approval

@@ -88,11 +88,12 @@ and mover rankings, breadth, positions and other evidence still come from Binbot
 must not be treated as zero or fabricated. The [human usage guide]
 (../README.md) lists the skill commands; never expose credentials. `prepare`
 writes local entry state only. `decide` sends a compact notice when
-`autotrade_settings.telegram_signals` is not explicitly `false`, with a linked
-symbol, direction, score, entry, invalidation,
-USDT margin, leverage, stop/trailing parameters and an explicit Open dashboard
-link. An expandable Telegram section shows points earned and possible for
-each scoring factor, with brief supporting observations. Full reasoning remains in SQLite.
+`autotrade_settings.telegram_signals` is not explicitly `false`. The score
+appears beneath the linked symbol and direction. Bullets list available funds,
+entry, invalidation, USDT margin, leverage and stop/trailing parameters, with
+an explicit Open dashboard link below. An expandable section shows points earned
+and possible for each scoring factor, with brief supporting observations. Full
+reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking, even with
 insufficient or unavailable funds, to preserve ranking continuity. Before candidate
 market preparation and each background model call, check that available

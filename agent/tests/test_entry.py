@@ -1589,8 +1589,8 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     message = telegram.send_message.await_args.kwargs
     assert config.bot_dashboard_url(api.open_entry.return_value.id) in message["text"]
     assert "AUTO-APPROVED" in message["text"]
-    assert "<b>available funds</b>: 100 USDT" in message["text"]
-    assert message["text"].index("available funds") < message["text"].index("Score")
+    assert "• <b>Available funds</b>: 100 USDT" in message["text"]
+    assert message["text"].index("Score") < message["text"].index("Available funds")
     assert message["text"].startswith("<b>✅ AUTO-APPROVED · bot activated</b>")
     assert f">{SYMBOL}</a> · LONG</b>" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]

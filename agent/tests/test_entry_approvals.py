@@ -406,10 +406,11 @@ async def test_compact_entry_message_has_terms_without_action_buttons(
     await send_entry_notice(telegram, config, entry_proposal)
     message = telegram.send_message.await_args.kwargs
     assert message["text"] == (
-        '<b>🔔 <a href="https://production.example/bots/futures/new/XBTUSDTM">XBTUSDTM</a> · LONG</b>\n\n'
-        "<b>available funds</b>: 100 USDT\n<b>Score</b>: 58/100\n<b>Entry</b>: 100\n<b>Invalidation</b>: 97\n"
-        "<b>Margin</b>: 10 USDT · <b>2x</b>\n<b>Trailing</b>: on\n<b>stop_loss</b>: 3%\n"
-        "<b>trailing_profit</b>: 3.6%\n<b>trailing_deviation</b>: 1.2%\n"
+        '<b>🔔 <a href="https://production.example/bots/futures/new/XBTUSDTM">XBTUSDTM</a> · LONG</b>\n'
+        "<b>Score</b>: 58/100\n\n"
+        "• <b>Available funds</b>: 100 USDT\n• <b>Entry</b>: 100\n• <b>Invalidation</b>: 97\n"
+        "• <b>Margin</b>: 10 USDT · <b>2x</b>\n• <b>Trailing</b>: on\n• <b>stop_loss</b>: 3%\n"
+        "• <b>trailing_profit</b>: 3.6%\n• <b>trailing_deviation</b>: 1.2%\n"
         '<a href="https://production.example/bots/futures/new/XBTUSDTM">Open dashboard</a>'
     )
     assert message["reply_markup"] is None
@@ -426,9 +427,9 @@ async def test_insufficient_funds_message_has_no_approval_buttons(
     await send_entry_notice(telegram, config, proposal)
 
     message = telegram.send_message.await_args.kwargs
-    assert "<b>available funds</b>: 9 USDT" in message["text"]
+    assert "• <b>Available funds</b>: 9 USDT" in message["text"]
     assert "<b>Score</b>" in message["text"]
-    assert message["text"].index("available funds") < message["text"].index("Score")
+    assert message["text"].index("Score") < message["text"].index("Available funds")
     assert "exceeds available funds; auto-approval skipped" in message["text"]
     assert message["reply_markup"] is None
     assert not store.awaiting_response(proposal.symbol, time())
@@ -602,7 +603,8 @@ async def test_recommendation_description_lists_each_gate_as_a_bullet(
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
     await send_entry_notice(telegram, config, proposal)
     text = telegram.send_message.await_args.kwargs["text"]
-    bullets = [line for line in text.splitlines() if line.startswith("• ")]
+    gate_lines = text.split("Open dashboard</a>", 1)[1].splitlines()
+    bullets = [line for line in gate_lines if line.startswith("• ")]
     assert len(bullets) == len(proposal.gate_analysis)
     for gate in (
         "Book pressure",
