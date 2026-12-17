@@ -164,9 +164,9 @@ points. `prepare` remains read-only against production and returns the
 rejection reason.
 
 Entry momentum comes from the latest contiguous hour of completed 15m
-candles. The worker uses its 30m fallback when 15m history is unavailable or
-insufficient. It requires 85% recent coverage and two consecutive completed
-30m candles for the latest hour.
+candles ending at the latest 15m close. The worker uses its 30m fallback when
+the 15m sequence is unavailable or incomplete. The fallback requires 85%
+recent coverage and two consecutive candles ending at the latest 30m close.
 
 A stretched entry (5m or 15m RSI at its directional extreme, or a quote more
 than half a 5m volatility range past the last close) waits for a closed 5m

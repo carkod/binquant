@@ -86,6 +86,14 @@ def _minimum_candle_coverage(entry_30m: bool) -> float:
     return ENTRY_30M_MIN_CANDLE_COVERAGE if entry_30m else 0.90
 
 
+def _has_current_entry_momentum(
+    minutes: int, now: float, last_closed_at: float, momentum: str | None
+) -> bool:
+    interval_seconds = minutes * 60
+    latest_boundary = int(now) // interval_seconds * interval_seconds
+    return momentum is not None and last_closed_at == latest_boundary
+
+
 def has_recent_candles(
     market: FuturesMarketSnapshot, minutes: int, now: float, *, for_entry: bool = False
 ) -> bool:
@@ -105,9 +113,12 @@ def has_recent_candles(
         return False
     recent = rows[-96:]
     coverage = len(recent) / ((recent[-1][0] - recent[0][0]) / interval_ms + 1)
-    entry_30m = for_entry and minutes == 30
-    return coverage >= _minimum_candle_coverage(entry_30m) and (
-        not entry_30m or short_momentum(rows, minutes) is not None
+    entry_context = for_entry and minutes in (15, 30)
+    return coverage >= _minimum_candle_coverage(entry_context and minutes == 30) and (
+        not entry_context
+        or _has_current_entry_momentum(
+            minutes, now, latest_closed_at, short_momentum(rows, minutes)
+        )
     )
 
 
@@ -393,7 +404,12 @@ async def build_market_context(
             not context
             or context["bars"] < 100
             or context["recent_coverage"] < _minimum_candle_coverage(entry_30m)
-            or (entry_30m and context["short_momentum"] is None)
+            or (
+                bot is None
+                and not _has_current_entry_momentum(
+                    minutes, now, context["last_closed_at"], context["short_momentum"]
+                )
+            )
             or now - context["last_closed_at"] > minutes * 60 + 60
         ):
             if bot is None:

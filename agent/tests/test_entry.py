@@ -393,12 +393,12 @@ def test_native_short_momentum_uses_a_complete_one_hour_window():
 
 
 @pytest.mark.parametrize("position,side", [("long", "rising"), ("short", "falling")])
-def test_new_selected_top_five_member_is_an_entry_candidate(position, side):
+def test_new_selected_top_ten_member_is_an_entry_candidate(position, side):
     current = snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
     previous = snapshot(NOW - timedelta(minutes=15), **{side: ("OTHERUSDTM",)})
     counts = entry_breadth(breadth(30, 20) if position == "long" else breadth(), STAMP)
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
-    assert rows[0]["soft_gates"] == ["Already in the previous top five"]
+    assert rows[0]["soft_gates"] == ["Already in the previous top ten"]
     assert rows[1]["soft_gates"] == []
     assert rows[1]["rank"] == 2
     assert rows[1]["position"] == position
@@ -417,6 +417,26 @@ def test_entry_assesses_the_top_ten_movers_on_both_sides():
 
     assert [row["symbol"] for row in rows] == [*rising[:10], *falling[:10]]
     assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
+
+
+@pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
+def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, points):
+    falling = tuple(f"FALL{i}USDTM" for i in range(1, 11))
+    previous = falling if returning else (*falling[:7], "OTHERUSDTM", *falling[8:])
+    candidates = ranked_candidates(
+        snapshot(falling=falling),
+        snapshot(NOW - timedelta(minutes=15), falling=previous),
+        [leader()],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )
+    reward_evidence["candidate"] = candidates[7]
+
+    assert candidates[7]["rank"] == 8
+    assert (
+        entry_score_breakdown(reward_evidence)["Fresh one-hour mover"]["earned"]
+        == points
+    )
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from agent.entry import worker
 from agent.entry.proposals import gate_description
 from agent.entry.rules import price_crossing_quality
 from agent.shared import decision_runner
+from agent.shared.context import has_recent_candles
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
 from agent.tests.test_agent_runtime import (
@@ -222,21 +223,25 @@ async def test_15m_fallback_can_block_entry_without_replacing_context(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "missing,latest_gap,ready",
-    [(13, False, True), (18, False, False), (13, True, False)],
+    "missing,gap,ready",
+    [(13, None, True), (18, None, False), (13, -2, False), (13, -1, False)],
 )
 async def test_30m_entry_fallback_uses_lower_coverage_with_a_contiguous_hour(
-    tmp_path, monkeypatch, missing, latest_gap, ready
+    tmp_path, monkeypatch, missing, gap, ready
 ):
     api, store = preparation(tmp_path, monkeypatch, {})
+    now = STAMP + 30
+    monkeypatch.setattr(worker, "time", lambda: now)
+    monkeypatch.setattr("agent.shared.context.time", lambda: now)
     market = api.market_snapshot.return_value
     primary = market.sources["candles_15"]
     del primary.data[-35:-22]
     fallback = candle_rows(STAMP, 30)
     del fallback[-35 : -35 + missing]
-    if latest_gap:
-        del fallback[-2]
+    if gap is not None:
+        del fallback[gap]
     market.sources["candles_30"] = primary.model_copy(update={"data": fallback})
+    assert has_recent_candles(market, 30, now, for_entry=True) == ready
 
     result = await worker.prepare_entries(api, store)
 
@@ -252,6 +257,40 @@ async def test_30m_entry_fallback_uses_lower_coverage_with_a_contiguous_hour(
         assert (
             "Recent, sufficiently complete 15m or 30m candles are required"
             in result[0]["reason"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("momentum_15m", ["gap", "flat", "opposed"])
+async def test_30m_fallback_requires_missing_15m_momentum(
+    tmp_path, monkeypatch, momentum_15m
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    api.market_candle_fallbacks.return_value = {}
+    market = api.market_snapshot.return_value
+    primary = market.sources["candles_15"]
+    market.sources["candles_30"] = primary.model_copy(
+        update={"data": candle_rows(STAMP, 30)}
+    )
+    if momentum_15m == "gap":
+        del primary.data[-2]
+    else:
+        first_open = primary.data[-4][1]
+        primary.data[-1][4] = first_open if momentum_15m == "flat" else first_open - 0.1
+
+    result = await worker.prepare_entries(api, store)
+
+    if momentum_15m == "gap":
+        assert 15 in api.market_candle_fallbacks.call_args.args[1]
+        assert result[0]["status"] == "ready"
+        evidence = saved_evidence()
+        assert evidence["candles"]["15"]["recent_coverage"] > 0.90
+        assert evidence["entry_context_interval"] == 30
+        assert evidence["entry_confirmation"]["trend_aligned"]
+    else:
+        assert result[0]["status"] == "held"
+        assert any(
+            "completed 15m candle sequence" in reason for reason in result[0]["reason"]
         )
 
 

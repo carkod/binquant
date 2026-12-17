@@ -36,6 +36,7 @@ ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_LIMIT = 10
+PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
 PRICE_CROSSING_LIMIT = 4
 PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
@@ -357,9 +358,7 @@ def ranked_candidates(
         short = position == Position.short
         movers = current.losers if short else current.gainers
         old_movers = previous.losers if short else previous.gainers
-        old_members = {
-            row.symbol for row in old_movers[: FastestMoverStrategy.RANK_LIMIT]
-        }
+        old_members = {row.symbol for row in old_movers[:ENTRY_CANDIDATE_LIMIT]}
         leaders = {
             row.symbol: rank
             for rank, row in enumerate(
@@ -372,7 +371,7 @@ def ranked_candidates(
             mover_evidence = mover.model_dump(mode="json")
             mover_evidence.pop("price_change_3h_percent", None)
             if mover.symbol in old_members:
-                soft_gates.append("Already in the previous top five")
+                soft_gates.append(PREVIOUS_TOP_MOVERS_FLAG)
             if (
                 not isfinite(mover.price_change_1h_percent)
                 or mover.price_change_1h_percent * direction <= 0
@@ -871,8 +870,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             award(2, aligned_mover)
             + award(
                 1,
-                aligned_mover
-                and "Already in the previous top five" not in previous_flags,
+                aligned_mover and PREVIOUS_TOP_MOVERS_FLAG not in previous_flags,
             ),
             3,
         ),
