@@ -172,16 +172,19 @@ Telegram shows earned and possible points in an expandable section.
 | Fresh weekly research report support for longs | 2 |
 
 Entry requires aligned momentum from the completed 15m sequence (30m fallback)
-and agreement from at least two of
-book pressure, recent tape, symbol CVD, open interest and relative turnover.
+and agreement from at least two of book pressure, recent tape and symbol CVD.
+Open interest and relative turnover contribute to the score.
 The score checks estimated risk before the model chooses a stop, awarding
 points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
 move can leave points unearned. Historical Rising/Falling membership is only
 available for locally observed snapshots. These rules apply to the local agent.
 
-The worker uses the live executable quote for entry timing. Initial stops use
-confirmed, intact swings in 3m, 5m, 15m, then 30m order. A recent range of five
-completed candles can supply an anchor when no swing fits.
+Stretched entries wait for a completed 5m pullback and a resumption close
+while the executable quote stays near the trigger. An intact 5m swing inside
+confirmed 15m structure can support continuation near the latest 5m close.
+Initial stops use confirmed, intact swings in 3m, 5m, 15m, then 30m order,
+including the buffered 5m pullback or continuation stop when available. A recent
+range of five completed candles can supply an anchor when no swing fits.
 The local worker uses the configured base order size as margin,
 estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin

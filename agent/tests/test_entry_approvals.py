@@ -72,24 +72,28 @@ def test_entry_that_fits_exactly_one_lot_is_accepted(risk_api, bot):
         estimate_entry_risk(risk_api, too_small, 100, 1900)
 
 
-def test_quote_crossing_the_stop_prevents_creation(risk_api, entry_proposal):
-    risk_api.entry_executable_quote.return_value = 94
-    proposal = entry_proposal.model_copy(update={"risk_stop": 95})
-    with pytest.raises(EntryRiskHold, match="crossed the planned stop"):
+def test_quote_leaving_pullback_range_prevents_creation(risk_api, entry_proposal):
+    risk_api.entry_executable_quote.return_value = 102
+    proposal = entry_proposal.model_copy(
+        update={"risk_stop": 95, "trigger": 100, "max_chase": 1}
+    )
+    with pytest.raises(EntryRiskHold, match="left the 5m pullback"):
         risk_api.open_entry(
-            proposal.parameters,
-            proposal.expires_at,
+            entry_proposal.parameters,
+            entry_proposal.expires_at,
             Mock(),
             validate_risk=lambda: recheck_entry_price(risk_api, proposal),
         )
     risk_api.client.create_bot.assert_not_called()
 
 
-def test_quote_crossing_the_stop_after_creation_prevents_activation(
+def test_quote_leaving_pullback_range_after_creation_prevents_activation(
     risk_api, entry_proposal
 ):
-    risk_api.entry_executable_quote.side_effect = [100, 94]
-    proposal = entry_proposal.model_copy(update={"risk_stop": 95})
+    risk_api.entry_executable_quote.side_effect = [100, 102]
+    proposal = entry_proposal.model_copy(
+        update={"risk_stop": 95, "trigger": 100, "max_chase": 1}
+    )
     pinned = Mock()
     with pytest.raises(UnconfirmedWriteError, match="Entry is unconfirmed"):
         risk_api.open_entry(
@@ -99,6 +103,53 @@ def test_quote_crossing_the_stop_after_creation_prevents_activation(
             validate_risk=lambda: recheck_entry_price(risk_api, proposal),
         )
     pinned.assert_called_once()
+    risk_api.client.create_bot.assert_called_once()
+    risk_api.client.activate_bot.assert_not_called()
+
+
+def test_proposed_entry_stays_inside_the_5m_range(risk_api, entry_proposal):
+    parameters = entry_proposal.parameters.model_copy(update={"entry_price": 102})
+    with pytest.raises(EntryRiskHold, match="Proposed entry is outside"):
+        estimate_entry_risk(risk_api, parameters, 100, 95, trigger=99, max_chase=2)
+
+
+@pytest.mark.parametrize(
+    ("position", "quote", "limit"), [("long", 101, 100.5), ("short", 99, 99.5)]
+)
+def test_unconfirmed_entry_rejects_a_quote_past_the_stretch_limit(
+    risk_api, entry_proposal, position, quote, limit
+):
+    risk_api.entry_executable_quote.return_value = quote
+    parameters = entry_proposal.parameters.model_copy(
+        update={"position": position, "entry_price": 100}
+    )
+    with pytest.raises(EntryRiskHold, match="past the 5m stretch limit"):
+        estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=limit)
+
+
+def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
+    risk_api, entry_proposal
+):
+    parameters = entry_proposal.parameters.model_copy(update={"entry_price": 101})
+    with pytest.raises(EntryRiskHold, match="Proposed entry is past"):
+        estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=100.5)
+
+
+def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
+    risk_api, entry_proposal
+):
+    risk_api.entry_executable_quote.side_effect = [100, 101]
+    proposal = entry_proposal.model_copy(
+        update={"risk_stop": 95, "stretch_limit": 100.5}
+    )
+    pinned = Mock()
+    with pytest.raises(UnconfirmedWriteError, match="Entry is unconfirmed"):
+        risk_api.open_entry(
+            proposal.parameters,
+            proposal.expires_at,
+            pinned,
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
     risk_api.client.create_bot.assert_called_once()
     risk_api.client.activate_bot.assert_not_called()
 
@@ -526,27 +577,12 @@ async def test_recommendation_description_lists_each_gate_as_a_bullet(
             "trend_aligned": True,
             "agreeing": 2,
             "required": 2,
-            "votes": {
-                "book_pressure": False,
-                "recent_tape": False,
-                "symbol_cvd": False,
-                "open_interest": True,
-                "relative_turnover": True,
-            },
+            "votes": {"book_pressure": False, "recent_tape": True, "symbol_cvd": True},
             "observations": {
                 "book_pressure": -0.2,
-                "recent_tape": -0.5,
-                "symbol_cvd": -100,
+                "recent_tape": 0.5,
+                "symbol_cvd": 100,
             },
-        },
-        "market_activity": {
-            "candle_price_change": 1,
-            "oi_window": "15m",
-            "oi_growth": 2,
-            "oi_acceleration": 1,
-            "open_interest_agrees": True,
-            "relative_turnover": 1.2,
-            "turnover_agrees": True,
         },
         "entry_structure": None,
         "trend_quality": {"directional_efficiency_1h": 0.7, "wick_share_1h": 0.3},
@@ -572,9 +608,7 @@ async def test_recommendation_description_lists_each_gate_as_a_bullet(
         "Book pressure",
         "Recent tape",
         "Symbol CVD",
-        "Flow agreement: 2/5 (2 required)",
-        "Open interest (15m): supports LONG",
-        "Relative turnover: supports LONG",
+        "Flow agreement",
         "Tape sample",
         "Liquidity",
         "Swing structure",

@@ -15,8 +15,12 @@ def check_entry_price(
     api: ProductionApi,
     parameters: BotBase,
     stop: float,
+    *,
+    trigger: float | None,
+    max_chase: float | None,
+    stretch_limit: float | None,
 ) -> float:
-    """Return a fresh executable quote that has not crossed the planned stop."""
+    """Return a fresh executable quote that is still inside the entry plan."""
     quote = api.entry_executable_quote(parameters.pair, parameters.position)
     entry = parameters.entry_price
     if (
@@ -27,6 +31,18 @@ def check_entry_price(
     ):
         raise EntryRiskHold("A fresh executable quote is required for the entry")
     direction = position_direction(parameters.position)
+    if trigger is not None and (
+        max_chase is None or not 0 <= (quote - trigger) * direction <= max_chase
+    ):
+        raise EntryRiskHold("Live price left the 5m pullback entry range")
+    if trigger is not None and (
+        max_chase is None or not 0 <= (entry - trigger) * direction <= max_chase
+    ):
+        raise EntryRiskHold("Proposed entry is outside the 5m entry range")
+    if stretch_limit is not None and (quote - stretch_limit) * direction > 0:
+        raise EntryRiskHold("Live price moved past the 5m stretch limit")
+    if stretch_limit is not None and (entry - stretch_limit) * direction > 0:
+        raise EntryRiskHold("Proposed entry is past the 5m stretch limit")
     initial_stop = entry * (1 - direction * parameters.stop_loss / 100)
     if (quote - initial_stop) * direction <= 0 or (quote - stop) * direction <= 0:
         raise EntryRiskHold("Live price crossed the planned stop")
@@ -38,6 +54,10 @@ def estimate_entry_risk(
     parameters: BotBase,
     available: float,
     stop: float,
+    *,
+    trigger: float | None = None,
+    max_chase: float | None = None,
+    stretch_limit: float | None = None,
 ) -> float:
     """Check funding and minimum lot size, then estimate gross risk at full margin."""
     margin = parameters.fiat_order_size
@@ -45,7 +65,14 @@ def estimate_entry_risk(
         raise EntryRiskHold("Entry margin must be positive and finite")
     if not isfinite(available) or available < margin:
         raise EntryRiskHold("Available USDT funds are below the required entry margin")
-    quote = check_entry_price(api, parameters, stop)
+    quote = check_entry_price(
+        api,
+        parameters,
+        stop,
+        trigger=trigger,
+        max_chase=max_chase,
+        stretch_limit=stretch_limit,
+    )
     assert parameters.entry_price is not None
     entry = parameters.entry_price
     risk_pct = (entry - stop) * position_direction(parameters.position) / entry
@@ -71,6 +98,13 @@ def estimate_entry_risk(
 
 
 def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
-    """Reject activation once the live price reaches the planned stop."""
+    """Reject activation once the live price leaves the proposal's entry plan."""
     assert proposal.risk_stop is not None
-    check_entry_price(api, proposal.parameters, proposal.risk_stop)
+    check_entry_price(
+        api,
+        proposal.parameters,
+        proposal.risk_stop,
+        trigger=proposal.trigger,
+        max_chase=proposal.max_chase,
+        stretch_limit=proposal.stretch_limit,
+    )

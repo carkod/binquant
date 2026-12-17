@@ -645,6 +645,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
                         "symbol": symbol,
                         "captured_at": clock[0],
                         "price_crossings": {"blocked": False},
+                        "entry_pullback": {"hold": False},
                         "candles": {
                             "5": {
                                 "recent_candles": [[anchor_at, 100, 102, 96, 101, 100]]

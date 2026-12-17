@@ -39,6 +39,7 @@ PRICE_CROSSING_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
 ENTRY_5M_INDICATOR_MIN_BARS = 20
 ENTRY_5M_INDICATOR_WINDOW_BARS = 25
+PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 MARKET_ACTIVITY_MAX_AGE_SECONDS = 20 * 60
 MARKET_ACTIVITY_CLOCK_SKEW_SECONDS = 10
@@ -184,7 +185,7 @@ def market_activity_evidence(
 
 
 def entry_confirmation(evidence: dict, position: str) -> dict:
-    """Count agreement across the five directional flow signals."""
+    """Require two distinct flow observations to support completed-candle trend."""
     direction = position_direction(position)
     cvd = evidence.get("symbol_cvd") or {}
     cvd_value = None
@@ -209,9 +210,6 @@ def entry_confirmation(evidence: dict, position: str) -> dict:
         name: value is not None and value * direction > 0
         for name, value in observations.items()
     }
-    activity = evidence.get("market_activity") or {}
-    votes["open_interest"] = activity.get("open_interest_agrees", False)
-    votes["relative_turnover"] = activity.get("turnover_agrees", False)
     trend_interval = evidence.get("entry_context_interval", 15)
     momentum = evidence["candles"].get(str(trend_interval), {}).get("short_momentum")
     return {
@@ -257,19 +255,6 @@ def entry_eligibility_deadline(evidence: dict) -> float:
     ]
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)
-    confirmation = evidence.get("entry_confirmation") or {}
-    votes = confirmation.get("votes") or {}
-    activity_votes = sum(
-        votes.get(name, False) for name in ("open_interest", "relative_turnover")
-    )
-    if (
-        activity_votes
-        and confirmation["agreeing"] - activity_votes < confirmation["required"]
-    ):
-        activity_at = timestamp_sort_key(evidence["market_activity"]["as_of"])
-        if activity_at is None:
-            raise ValueError("Entry market activity observation time unavailable")
-        deadlines.append(activity_at + MARKET_ACTIVITY_MAX_AGE_SECONDS)
     if not all(isfinite(value) for value in deadlines):
         raise ValueError("Entry source times must be finite")
     return min(deadlines)
@@ -580,6 +565,123 @@ def entry_quote_proximity(
     }
 
 
+def entry_pullback(evidence: dict, position: Position, now: float) -> dict:
+    """Use a completed 5m pullback and resumption for stretched entries."""
+    candles = evidence["candles"]
+    five_minute = candles.get("5", {})
+    direction = position_direction(position)
+    book = evidence["liquidity"]["book"]
+    quote = book.get("bid" if direction < 0 else "ask")
+    atr_pct = (five_minute.get("atr_pct") or {}).get("14")
+    rows = five_minute.get("recent_candles", [])[-15:]
+    if len(rows) >= 4:
+        ranges = [
+            max(row[2] - row[3], abs(row[2] - prior[4]), abs(row[3] - prior[4]))
+            for prior, row in pairwise(rows)
+        ]
+        typical_range = median(ranges)
+    else:
+        typical_range = 0
+    rsi_values = (
+        (candles.get(interval, {}).get("indicators") or {}).get("rsi")
+        for interval in ("5", "15")
+    )
+    stretched = any(
+        isinstance(rsi, (int, float)) and (rsi >= 70 if direction > 0 else rsi <= 30)
+        for rsi in rsi_values
+    )
+    if not quote or typical_range <= 0 or len(rows) < 4:
+        return {"hold": stretched, "stretched": stretched}
+    median_range = typical_range
+    if isinstance(atr_pct, (int, float)) and atr_pct > 0:
+        typical_range = max(typical_range, quote * atr_pct / 100)
+    stretched = stretched or (quote - rows[-1][4]) * direction > typical_range / 2
+    prior, pullback, resumed = rows[-3:]
+    trigger = pullback[2 if direction > 0 else 3]
+    has_resumed = (
+        0 <= now - (resumed[0] / 1000 + 300) < PULLBACK_CONFIRMATION_SECONDS
+        and resumed[0] - pullback[0] == pullback[0] - prior[0] == 300_000
+        and (pullback[4] - prior[4]) * direction < 0
+        and (resumed[4] - trigger) * direction > 0
+        and 0 <= (quote - trigger) * direction <= typical_range / 2
+    )
+    result: dict = {
+        "hold": stretched and not has_resumed,
+        "stretched": stretched,
+        "buffer": typical_range / 4,
+    }
+    swing = (evidence.get("entry_structure") or {}).get("second_swing_price")
+    if has_resumed:
+        wick_index = 3 if direction > 0 else 2
+        wick_candle = min(
+            (pullback, resumed), key=lambda row: row[wick_index] * direction
+        )
+        wick = wick_candle[wick_index]
+        result.update(
+            {
+                "trigger": trigger,
+                "max_chase": typical_range / 2,
+                "initial_stop": wick - direction * typical_range / 4,
+                "anchor_open_time_ms": wick_candle[0],
+                "confirmed_at": resumed[0] / 1000 + 300,
+            }
+        )
+        if swing:
+            result["hold"] = (wick - swing) * direction <= 0
+        return result
+    # A continuation can enter close to the latest closed bar when its 5m
+    # swing is confirmed inside intact 15m structure.
+    expected_momentum = "UP" if direction > 0 else "DOWN"
+    last_close_at = resumed[0] / 1000 + 300
+    if (
+        swing
+        and five_minute.get("short_momentum") == expected_momentum
+        and candles.get("15", {}).get("short_momentum") == expected_momentum
+        and 0 <= now - last_close_at < PULLBACK_CONFIRMATION_SECONDS
+        and abs(quote - resumed[4]) <= typical_range / 2
+    ):
+        values = [row[3 if direction > 0 else 2] for row in rows]
+        pivots = fractal_indices(values, highs=direction < 0)
+        if pivots:
+            last = pivots[-1]
+            wick = values[last]
+            if (
+                (wick - swing) * direction > 0
+                and (quote - wick) * direction > 0
+                and all((value - wick) * direction > 0 for value in values[last + 1 :])
+                and all(
+                    right[0] - left[0] == 300_000
+                    for left, right in pairwise(rows[last - FRACTAL_WING :])
+                )
+            ):
+                result.update(
+                    {
+                        "hold": False,
+                        "initial_stop": wick - direction * typical_range / 4,
+                        "anchor_open_time_ms": rows[last][0],
+                        "trigger": resumed[4] - direction * typical_range / 2,
+                        "max_chase": typical_range,
+                        "confirmed_at": last_close_at,
+                    }
+                )
+    if "trigger" not in result:
+        # Unconfirmed setups pass only while unstretched. Persist the boundary
+        # as a price so sizing and the final recheck can enforce it on a fresh
+        # quote. The ATR range scales with the quote, so solve the stretch rule
+        # for the quote rather than fixing the preparation quote's range.
+        close = rows[-1][4]
+        stretch_limit = close + direction * median_range / 2
+        if isinstance(atr_pct, (int, float)) and 0 < atr_pct < 200:
+            atr_limit = close / (1 - direction * atr_pct / 200)
+            stretch_limit = (
+                max(stretch_limit, atr_limit)
+                if direction > 0
+                else min(stretch_limit, atr_limit)
+            )
+        result["stretch_limit"] = stretch_limit
+    return result
+
+
 def _buffered_anchor_issue(
     evidence: dict,
     position: Position,
@@ -615,10 +717,24 @@ def _buffered_anchor_issue(
 def stop_anchor_issue(
     evidence: dict, position: Position, decision: EntryDecision
 ) -> str | None:
-    """Validate the initial stop against its prepared candle anchor."""
+    """Validate the prepared 5m setup and the selected initial stop independently."""
+    pullback = evidence.get("entry_pullback") or {}
+    prepared_stop = pullback.get("initial_stop")
+    if "initial_stop" in pullback:
+        if issue := _buffered_anchor_issue(
+            evidence, position, 5, pullback.get("anchor_open_time_ms"), prepared_stop
+        ):
+            return f"The prepared 5m entry setup is invalid. {issue}"
+
     anchor = decision.stop_anchor
     if anchor is None:
-        return "The entry requires a verifiable stop anchor"
+        if prepared_stop is None:
+            return "The entry requires a verifiable stop anchor"
+        if decision.invalidation_price is None or not isclose(
+            decision.invalidation_price, prepared_stop, rel_tol=1e-10
+        ):
+            return "The invalidation price must match the prepared 5m stop"
+        return None
 
     if issue := _buffered_anchor_issue(
         evidence,
@@ -701,6 +817,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             risk_atr = buffered_distance / atr
 
     report = evidence.get("weekly_report") or {}
+    activity = evidence.get("market_activity") or {}
     report_asset = report.get("asset")
     report_points = (
         (2 if report_asset.get("category") == "stronger_candidate" else 1)
@@ -727,8 +844,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             4,
         ),
         "Symbol CVD": (award(4, votes["symbol_cvd"]), 4),
-        "Open interest": (award(4, votes["open_interest"]), 4),
-        "Relative turnover": (award(4, votes["relative_turnover"]), 4),
+        "Open interest": (award(4, activity.get("open_interest_agrees", False)), 4),
+        "Relative turnover": (award(4, activity.get("turnover_agrees", False)), 4),
         "Completed candle trend": (award(6, confirmation["trend_aligned"]), 6),
         "Confirmed swing": (award(4, pattern is not None), 4),
         "One-hour trend quality": (

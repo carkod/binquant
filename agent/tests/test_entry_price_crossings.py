@@ -88,6 +88,7 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=(), public_fallback=Fal
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     monkeypatch.setattr("agent.shared.context.time", lambda: STAMP)
+    monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
     monkeypatch.setattr(worker, "stop_anchor_issue", lambda *_: None)
     api = Mock(spec=worker.ProductionApi) if public_fallback else Mock()
     api.client = Mock()

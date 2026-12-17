@@ -76,8 +76,8 @@ snapshot (contract, order book, trade tape and completed candles) comes from
 KuCoin's public futures API through pybinbot's `KucoinFutures`, and its candles
 are primary. Each candidate preparation fetches a trade tape directly from
 KuCoin. The order-book timestamp and newest trade may be up to five minutes
-old when the entry is assessed or submitted. If a symbol's 1m,
-3m, 5m, 15m, 30m or 1h candles are missing, stale or incomplete, `prepare` fills
+old when the entry is assessed or submitted. If a symbol's 1m, 3m, 5m, 15m, 30m
+or 1h candles are missing, stale or incomplete, `prepare` fills
 those intervals from KuCoin's public UTA futures Kline endpoint using native
 bars. It does not aggregate or reconstruct candles. The evidence records the
 source interval and fetch time, and freshness, bar-count and coverage checks
@@ -113,17 +113,16 @@ Each cycle also reads the latest weekly research report from Binbot's public
 listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
 earns no points. Scores start at zero. The six-hour 15m crossing count can earn
-17 points, breadth 14, and flow 20. Aligned live price can earn six points.
+17 points, breadth 14, and flow 12. Aligned live price can earn six points.
 Each preparation shares one read of authenticated Binbot
 `/charts/futures-market-activity`. A sample up to 20 minutes old can earn four
 points for rising and accelerating open interest (15m preferred, 1h fallback)
 and four for relative turnover above its 24h baseline. Each award requires
-the sampled 15m price move to agree with the candidate direction. Entry
-requires two votes across book pressure, recent tape, symbol CVD, open interest
-and relative turnover. Missing or stale activity gives zero votes. If entry
-depends on activity votes, the evidence expires when the activity sample does.
-Other points come from trend, liquidity, ranking and entry quality. See the
-[decision policy](prompt.md).
+the sampled 15m price move to agree with the candidate direction. The
+mandatory flow agreement still uses book pressure, tape and CVD.
+Other points
+come from trend, liquidity,
+ranking and entry quality. See the [decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is
 within 25 bps or one tick of the executable quote, whichever is larger. The
 worker maps final eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
@@ -140,7 +139,7 @@ pybinbot's `round_numbers`. It then displays, persists and verifies those
 parameters through creation and activation; the decision rules for those values
 are in `prompt.md`.
 The worker builds the parameters and proposal before it records an ENTER. If
-the margin, lot size or live stop check fails, record HOLD. If building
+the margin, lot size or live pullback entry range fails, record HOLD. If building
 fails for other reasons, it records `ENTRY_NOT_EXECUTED` with the reason, returns
 `not-executed`, and creates no bot and sends no message. Report the reason.
 The worker rechecks flat exposure and duplicate bots before creation, pins the
@@ -149,6 +148,7 @@ Failed or uncertain sends are recorded; inspect before requesting another
 delivery.
 
 Initial stop reviews check confirmed, intact swings in 3m, 5m, 15m and 30m order.
+The completed 5m pullback or continuation stop remains a 5m candidate when prepared.
 If no swing supports the setup, consider the intact extreme of the latest five
 consecutive completed candles in the same timeframe order. The worker checks
 the selected wick against later completed closes before submission. It uses
@@ -160,8 +160,15 @@ for it. Missing, stale or gappy history earns no crossing points for that
 interval. `prepare` remains read-only against production and returns the
 rejection reason.
 
-Entry direction must agree with the latest contiguous one-hour sequence of
-completed 15m candles. The worker uses the prepared 30m context as a fallback
-when 15m history is unavailable or insufficient. Short-interval RSI still
-informs the score. Entry timing uses the live executable quote and requires
-no pullback or resumption pattern.
+Entry momentum comes from the latest contiguous hour of completed 15m
+candles. The worker uses its 30m fallback when 15m history is unavailable or
+insufficient.
+
+A stretched entry (5m or 15m RSI at its directional extreme, or a quote more
+than half a 5m volatility range past the last close) waits for a closed 5m
+pullback followed by a close past that candle's high for a long or low for a
+short. The executable quote must remain within half a 5m volatility range of
+that trigger. A continuation can proceed near the latest 5m close when the
+confirmed 5m swing sits inside intact 15m structure and both intervals agree
+on direction. Use the buffered 5m wick for the initial stop when these setups
+provide one.

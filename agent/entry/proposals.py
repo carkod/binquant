@@ -29,6 +29,9 @@ class EntryProposal(BaseModel):
     risk_stop: float | None = Field(default=None, gt=0)
     risk_budget: float | None = Field(default=None, gt=0)
     estimated_risk: float | None = Field(default=None, gt=0)
+    trigger: float | None = Field(default=None, gt=0)
+    max_chase: float | None = Field(default=None, gt=0)
+    stretch_limit: float | None = Field(default=None, gt=0)
     created_at: float = Field(default_factory=time)
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -83,28 +86,21 @@ def gate_description(evidence: dict) -> list[str]:
         detail = f" ({value:+.3g})" if value is not None else ""
         lines.append(f"{label}: {result} {direction}{detail}")
     agreeing = _number(confirmation.get("agreeing"))
-    required = _number(confirmation.get("required"))
-    if agreeing is not None and required is not None and votes:
-        lines.append(
-            f"Flow agreement: {agreeing:g}/{len(votes)} ({required:g} required)"
-        )
+    if agreeing is not None:
+        lines.append(f"Flow agreement: {agreeing:g}/3 (2 required)")
     activity = _mapping(evidence.get("market_activity"))
     change = _number(activity.get("candle_price_change"))
     growth = _number(activity.get("oi_growth"))
     acceleration = _number(activity.get("oi_acceleration"))
     if change is not None and growth is not None and acceleration is not None:
-        agreement = (
-            "supports" if activity.get("open_interest_agrees") else "opposes/neutral"
-        )
         lines.append(
-            f"Open interest ({activity.get('oi_window')}): {agreement} {direction}, {growth:+.2f}% growth, "
+            f"Open interest ({activity.get('oi_window')}): {growth:+.2f}% growth, "
             f"{acceleration:+.2f} pp acceleration, 15m price {change:+.2f}%"
         )
     turnover = _number(activity.get("relative_turnover"))
     if change is not None and turnover is not None:
-        agreement = "supports" if activity.get("turnover_agrees") else "opposes/neutral"
         lines.append(
-            f"Relative turnover: {agreement} {direction}, {turnover:.2f}× baseline, 15m price {change:+.2f}%"
+            f"Relative turnover: {turnover:.2f}× baseline, 15m price {change:+.2f}%"
         )
     liquidity = _mapping(evidence.get("liquidity"))
     tape = _mapping(liquidity.get("tape"))
