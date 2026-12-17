@@ -6,6 +6,7 @@ from html import escape
 from time import time
 from uuid import UUID
 
+from pybinbot import Position
 from telegram import Bot
 from telegram.error import TelegramError
 
@@ -26,30 +27,40 @@ async def send_auto_approval_notice(
     config: Config,
     proposal: ExitProposal,
     *,
+    position: Position,
     success: bool,
     error: str | None = None,
 ) -> None:
     """Report the result of an automatic update."""
     link = config.bot_dashboard_url(proposal.bot_id)
     status = (
-        "✅ <b>AUTO-APPROVED · parameters updated</b>"
+        "<b>✅ AUTO-APPROVED · parameters updated</b>"
         if success
-        else "⚠️ <b>AUTO-APPROVAL FAILED · inspect before retrying</b>"
+        else "<b>⚠️ AUTO-APPROVAL FAILED · inspect before retrying</b>"
     )
     lines = [
-        f'<b><a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a></b>',
         status,
-        "Action: trailing parameters; saved and activated"
+        f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a> · {position.value.upper()}</b>',
+        "",
+        "• <b>Action</b>: trailing parameters saved and activated"
         if success
-        else "Action: trailing parameters; update failed or unconfirmed",
+        else "• <b>Action</b>: trailing parameter update failed or unconfirmed",
         *[
-            f"<b>{key}</b>: {getattr(proposal.before, key):g} → <b>{value:g}</b>"
+            f"• <b>{key}</b>: {getattr(proposal.before, key):g}% → <b>{value:g}%</b>"
             for key, value in proposal.changes.items()
         ],
-        *([f"Assessment: {escape(proposal.reason[:650])}"] if proposal.reason else []),
-        *([f"Error: {escape(error)}"] if error else []),
+        *([f"• <b>Error</b>: {escape(error)}"] if error else []),
         f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>',
     ]
+    if proposal.reason:
+        lines.extend(
+            [
+                "",
+                "<blockquote expandable><b>Assessment</b>",
+                escape(proposal.reason[:650]),
+                "</blockquote>",
+            ]
+        )
     await send_html_message(bot, config.chat_id, "\n".join(lines), None)
 
 

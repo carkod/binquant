@@ -170,6 +170,9 @@ first-30-minute deal age, snapshot freshness, settings/position identity and fee
 again under the shared configuration lock. No notifier means no model write.
 Report saved/activated versus failed/uncertain accurately; preserve safe backend
 error details in Telegram and inspect uncertain operations before release.
+Telegram parameter update notices show the outcome and linked symbol with
+direction. Changes and errors appear in visible bullets, with the assessment
+in an expandable section.
 
 Configuration comes from binquant's `.env` and optional `.env.local` through
 `agent/shared/config.py`. Never expose credentials. Binbot supplies private
