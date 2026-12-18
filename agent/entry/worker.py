@@ -39,6 +39,7 @@ from agent.entry.rules import (
     entry_structure,
     entry_score_breakdown,
     market_activity_evidence,
+    open_interest_evidence,
     price_action_quality,
     price_crossing_quality,
     ranked_candidates,
@@ -578,6 +579,12 @@ async def prepare_entries(
                     evidence["price_action_quality"] = price_action_quality(
                         evidence, candidate["position"], time()
                     )
+                    evidence["open_interest"] = open_interest_evidence(
+                        market.sources.get("open_interest"),
+                        evidence,
+                        candidate["position"],
+                        time(),
+                    )
                     confirmation = entry_confirmation(evidence, candidate["position"])
                     evidence["entry_confirmation"] = confirmation
                     if not confirmation["trend_aligned"]:
@@ -587,7 +594,7 @@ async def prepare_entries(
                         )
                     if confirmation["agreeing"] < confirmation["required"]:
                         blockers.append(
-                            "At least two of book pressure, recent tape and symbol CVD must agree with entry direction"
+                            "At least two of book pressure, recent tape, symbol CVD and open interest must agree with entry direction"
                         )
                     evidence["weekly_report"] = weekly_report_evidence(
                         pair, weekly_report, time()

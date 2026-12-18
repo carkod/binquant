@@ -13,6 +13,7 @@ from pybinbot import (
     FastestMoversSnapshot,
     GainersLosersSnapshot,
     MarketBreadthSeries,
+    OpenInterestHistoryPoint,
     Position,
     BotBase,
 )
@@ -23,6 +24,7 @@ from agent.entry import worker
 from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.sizing import estimate_entry_risk
+from agent.shared.models import MarketObservation
 from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
     SPIKE_FADE_PCT,
@@ -33,6 +35,7 @@ from agent.entry.rules import (
     entry_structure,
     entry_score_breakdown,
     market_activity_evidence,
+    open_interest_evidence,
     tape_sample_quality,
     weekly_report_evidence,
     price_action_quality,
@@ -243,6 +246,18 @@ async def test_ranking_failure_does_not_hide_funds_hold(
     api.client.get_market_breadth.assert_not_called()
     api.market_snapshot.assert_not_called()
     assert store.observe(snapshot(NOW)) == last_valid
+
+
+def open_interest_source(market, now, values=(100, 101, 110)):
+    """5m history ending at the last completed 5m candle, oldest value first."""
+    last_open = market.sources["candles_5"].data[-1][0]
+    points = [
+        OpenInterestHistoryPoint(
+            timestamp=last_open + 300_000 - step * 300_000, open_interest=value
+        )
+        for step, value in enumerate(reversed(values))
+    ]
+    return MarketObservation(observed_at=now, data=points)
 
 
 def snapshot(at=NOW, rising=(), falling=()):
@@ -1927,18 +1942,21 @@ def test_tape_sample_quality(flow_evidence, seconds, count, representative):
 @pytest.mark.parametrize(
     "support",
     [
-        (True, True, False),
-        (True, False, True),
-        (False, True, True),
-        (True, False, False),
-        (True, True, True),
+        (True, True, False, False),
+        (True, False, True, False),
+        (False, True, True, False),
+        (True, False, False, True),
+        (False, False, True, True),
+        (True, False, False, False),
+        (False, False, False, True),
+        (True, True, True, True),
     ],
 )
-def test_two_of_three_entry_confirmations_count_distinct_sources(
+def test_two_of_four_entry_confirmations_count_distinct_sources(
     flow_evidence, position, support
 ):
     direction = 1 if position == Position.long else -1
-    values = [direction if matches else -direction for matches in support]
+    values = [direction if matches else -direction for matches in support[:3]]
     flow_evidence["liquidity"]["book"]["depth"]["50"]["imbalance"] = values[0]
     flow_evidence["liquidity"]["tape"]["imbalance"] = values[1]
     flow_evidence["symbol_cvd"]["windows"]["15"] = {
@@ -1948,12 +1966,15 @@ def test_two_of_three_entry_confirmations_count_distinct_sources(
     flow_evidence["candles"]["15"]["short_momentum"] = (
         "UP" if position == Position.long else "DOWN"
     )
-    flow_evidence["market_activity"] = {
-        "open_interest_agrees": True,
-        "turnover_agrees": True,
-    }
+    flow_evidence["market_activity"] = {"turnover_agrees": True}
+    flow_evidence["open_interest"] = {"agrees": support[3], "oi_growth_5m": 1.5}
     result = entry_confirmation(flow_evidence, position)
-    assert set(result["votes"]) == {"book_pressure", "recent_tape", "symbol_cvd"}
+    assert set(result["votes"]) == {
+        "book_pressure",
+        "recent_tape",
+        "symbol_cvd",
+        "open_interest",
+    }
     assert result["agreeing"] == sum(support)
     assert result["required"] == 2
     assert result["trend_aligned"] is True
@@ -2057,6 +2078,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     set_exchange_position(api, SYMBOL, 0)
     api.weekly_report.return_value = weekly_report()
     market.sources["contract"].data["openInterest"] = 125
+    market.sources["open_interest"] = open_interest_source(market, STAMP)
     api.futures_market_activity.return_value = {
         "as_of": NOW.isoformat(),
         "symbols": [
@@ -2064,8 +2086,6 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
                 "symbol": SYMBOL,
                 "open_interest": 123,
                 "candle_price_change": 1 if position == Position.long else -1,
-                "oi_growth_15m": 2,
-                "oi_acceleration_15m": 1,
                 "relative_turnover": 1.2,
             }
         ],
@@ -2084,6 +2104,8 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
             for r in source.data
         ]
     elif failed_gate == "votes":
+        # Book, tape and open interest all fail to support the entry.
+        del market.sources["open_interest"]
         market.sources["book"].data.update(bids=[[109.9, 110.1]], asks=[[110.1, 109.9]])
         for trade in market.sources["trades"].data:
             trade["side"] = "sell" if position == Position.long else "buy"
@@ -2124,7 +2146,8 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert sum(item["possible"] for item in breakdown.values()) == 98
     assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
     assert breakdown["Relative turnover"] == {"earned": 4, "possible": 4}
-    assert "open_interest" not in evidence["market_activity"]
+    assert evidence["open_interest"]["agrees"] is True
+    assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
     assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
@@ -2383,7 +2406,7 @@ def reward_evidence(flow_evidence):
         "entry_confirmation": {
             "trend_aligned": True,
             "votes": dict.fromkeys(
-                ("book_pressure", "recent_tape", "symbol_cvd"), True
+                ("book_pressure", "recent_tape", "symbol_cvd", "open_interest"), True
             ),
         },
         "price_crossings": {"counts": {"15": 0, "5": 1, "3": 2}},
@@ -2412,11 +2435,11 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_89_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_93_before_the_entry_quote_bonus(
     reward_evidence,
 ):
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 89
+    assert sum(row["earned"] for row in score.values()) == 93
     assert sum(row["possible"] for row in score.values()) == 98
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
@@ -2426,22 +2449,21 @@ def test_supported_setup_factors_earn_89_before_the_entry_quote_bonus(
 
 
 @pytest.mark.parametrize(
-    "position,age,price,turnover,oi_15m,points",
+    "position,age,price,turnover,points",
     [
-        ("long", 0, 1, 1.2, (2, 1), (4, 4)),
-        ("short", 0, -1, 1.2, (2, 1), (4, 4)),
-        ("short", 0, 1, 1.2, (2, 1), (0, 0)),
-        ("long", 0, 1, 1, (2, 0), (0, 0)),
-        ("long", 0, 1, None, (None, None), (4, 0)),
-        ("long", 0, 1, 1.2, (-2, 1), (0, 4)),
-        ("long", 1201, 1, 1.2, (2, 1), (0, 0)),
-        ("long", -10, 1, 1.2, (2, 1), (4, 4)),
-        ("long", -11, 1, 1.2, (2, 1), (0, 0)),
-        ("long", 0, None, 1.2, (2, 1), (0, 0)),
+        ("long", 0, 1, 1.2, 4),
+        ("short", 0, -1, 1.2, 4),
+        ("short", 0, 1, 1.2, 0),
+        ("long", 0, 1, 1, 0),
+        ("long", 0, 1, None, 0),
+        ("long", 1201, 1, 1.2, 0),
+        ("long", -10, 1, 1.2, 4),
+        ("long", -11, 1, 1.2, 0),
+        ("long", 0, None, 1.2, 0),
     ],
 )
-def test_activity_scores_only_fresh_directional_support(
-    reward_evidence, position, age, price, turnover, oi_15m, points
+def test_turnover_scores_only_fresh_directional_support(
+    reward_evidence, position, age, price, turnover, points
 ):
     snapshot = {
         "as_of": (NOW - timedelta(seconds=age)).isoformat(),
@@ -2450,10 +2472,6 @@ def test_activity_scores_only_fresh_directional_support(
                 "symbol": SYMBOL,
                 "candle_price_change": price,
                 "relative_turnover": turnover,
-                "oi_growth_15m": oi_15m[0],
-                "oi_acceleration_15m": oi_15m[1],
-                "oi_growth_1h": 3,
-                "oi_acceleration_1h": 2,
             }
         ],
     }
@@ -2463,10 +2481,7 @@ def test_activity_scores_only_fresh_directional_support(
 
     score = entry_score_breakdown(reward_evidence)
 
-    assert (
-        score["Open interest"]["earned"],
-        score["Relative turnover"]["earned"],
-    ) == points
+    assert score["Relative turnover"]["earned"] == points
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):
@@ -2503,3 +2518,86 @@ def test_live_price_alignment_requires_supportive_drift(reward_evidence, drift, 
     reward_evidence["price_action_quality"]["drift_vs_last_close_pct"] = drift
     score = entry_score_breakdown(reward_evidence)
     assert score["Live price alignment"]["earned"] == points
+
+
+def open_interest_inputs(market, position, live=125, aligned=True):
+    """Evidence whose last 5m candle moves with (or against) the position."""
+    last = market.sources["candles_5"].data[-1]
+    move = 1 if (position == Position.long) == aligned else -1
+    candle = [last[0], last[1], last[2], last[3], last[1] * (1 + 0.01 * move)]
+    return {
+        "contract": {"openInterest": live},
+        "candles": {"5": {"recent_candles": [candle]}},
+    }
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+@pytest.mark.parametrize(
+    "values,live,aligned,agrees",
+    [
+        ((100, 101, 110), 125, True, True),
+        ((100, 101, 110), 110, True, True),
+        ((100, 101, 110), 109, True, False),  # growth already given back live
+        ((100, 110, 111), 125, True, False),  # growth slowing, not accelerating
+        ((100, 101, 100), 125, True, False),  # open interest falling
+        ((100, 101, 110), 125, False, False),  # same 5m candle against the trade
+    ],
+)
+def test_open_interest_agrees_when_growth_accelerates_with_the_trade(
+    position, values, live, aligned, agrees
+):
+    market = market_snapshot(STAMP)
+    source = open_interest_source(market, STAMP, values)
+    evidence = open_interest_inputs(market, position, live, aligned)
+
+    result = open_interest_evidence(source, evidence, position, STAMP)
+
+    assert result["status"] == "fresh"
+    assert result["agrees"] is agrees
+
+
+@pytest.mark.parametrize(
+    "mutate,status",
+    [
+        (
+            lambda src: MarketObservation(observed_at=STAMP, error="Timeout"),
+            "unavailable",
+        ),
+        (lambda src: None, "unavailable"),
+        (
+            lambda src: MarketObservation(observed_at=STAMP, data=src.data[:2]),
+            "unavailable",
+        ),
+        (
+            lambda src: MarketObservation(
+                observed_at=STAMP,
+                data=[
+                    src.data[0],
+                    src.data[1],
+                    src.data[2].model_copy(update={"timestamp": 5}),
+                ],
+            ),
+            "unavailable",
+        ),
+        (
+            lambda src: MarketObservation(
+                observed_at=STAMP,
+                data=[
+                    p.model_copy(update={"timestamp": p.timestamp - 3_600_000})
+                    for p in src.data
+                ],
+            ),
+            "stale",
+        ),
+    ],
+)
+def test_open_interest_gives_no_vote_without_fresh_consecutive_5m_history(
+    mutate, status
+):
+    market = market_snapshot(STAMP)
+    source = open_interest_source(market, STAMP)
+    evidence = open_interest_inputs(market, Position.long)
+
+    result = open_interest_evidence(mutate(source), evidence, Position.long, STAMP)
+
+    assert result == {"status": status}

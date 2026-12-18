@@ -161,7 +161,7 @@ Telegram shows earned and possible points in an expandable section.
 | Aligned live price versus the last completed candle | 6 |
 | Market breadth | 14 |
 | Book pressure, recent tape and symbol CVD | 12 |
-| Rising and accelerating open interest with aligned 15m price | 4 |
+| Rising and accelerating 5m open interest with aligned 5m price | 4 |
 | Relative turnover above its 24h baseline with aligned 15m price | 4 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
@@ -172,10 +172,10 @@ Telegram shows earned and possible points in an expandable section.
 | Fresh weekly research report support for longs | 2 |
 
 Entry requires aligned momentum from the completed 15m sequence and agreement
-from at least two of book pressure, recent tape and symbol CVD. The 30m fallback
+from at least two of book pressure, recent tape, symbol CVD and 5m open interest. The 30m fallback
 requires 85% recent coverage and two consecutive completed candles for the
 latest hour.
-Open interest and relative turnover contribute to the score.
+Relative turnover contributes to the score only.
 The score checks estimated risk before the model chooses a stop, awarding
 points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
 move can leave points unearned. Historical Rising/Falling membership is only
