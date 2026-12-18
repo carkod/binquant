@@ -1395,6 +1395,40 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agrees,expires", [(True, STAMP + 10), (False, STAMP + 100)])
+async def test_open_interest_vote_expires_with_its_exchange_point(
+    config, prepared, monkeypatch, agrees, expires
+):
+    api, store, evidence = prepared
+    # Every other source stays valid for 100 seconds after the preparation.
+    for name in ("contract", "book", "trades"):
+        evidence["source_times"][name] = STAMP - 80
+    evidence["candidate"]["snapshot_recorded_at"] = STAMP - 800
+    evidence["entry_breadth"]["observed_at"] = STAMP - 1100
+    evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=-100)).isoformat()
+    evidence["liquidity"]["book"]["exchange_at"] = STAMP
+    evidence["liquidity"]["tape"]["newest_at"] = STAMP
+    evidence["candles"].pop("60", None)
+    baseline = entry_eligibility_deadline(evidence)
+    # A delayed exchange point 590 seconds old, fetched moments ago.
+    evidence["open_interest"] = {
+        "status": "fresh",
+        "agrees": agrees,
+        "observed_at": STAMP,
+        "latest_point_at": (STAMP - 590) * 1000,
+    }
+    assert entry_eligibility_deadline(evidence) == min(baseline, expires)
+    evidence["eligible_until"] = entry_eligibility_deadline(evidence)
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    monkeypatch.setattr(worker, "time", lambda: STAMP + 11)
+    if agrees:
+        with pytest.raises(ValueError, match="blocked or stale"):
+            await worker.submit_entry(config, api, store, None, SYMBOL, decision())
+    else:
+        assert evidence["eligible_until"] > STAMP + 11
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("minutes", [15, 30])
 @pytest.mark.parametrize("submit_offset", [-1, 0, 20])
 async def test_entry_expires_at_the_next_selected_momentum_close(

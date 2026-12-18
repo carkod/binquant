@@ -311,8 +311,14 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         evidence["liquidity"]["tape"]["newest_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
         entry_momentum_deadline(evidence),
     ]
-    if (evidence.get("open_interest") or {}).get("status") == "fresh":
-        deadlines.append(evidence["open_interest"]["observed_at"] + 180)
+    open_interest = evidence.get("open_interest") or {}
+    if open_interest.get("status") == "fresh":
+        deadlines.append(open_interest["observed_at"] + 180)
+        # A vote must not outlive the exchange point it rests on.
+        if open_interest["agrees"]:
+            deadlines.append(
+                open_interest["latest_point_at"] / 1000 + OPEN_INTEREST_MAX_AGE_SECONDS
+            )
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)
     if not all(isfinite(value) for value in deadlines):
