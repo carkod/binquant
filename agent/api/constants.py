@@ -29,3 +29,6 @@ SLOW_READ_SECONDS = 5.0
 KUCOIN_FUTURES_URL = "https://api-futures.kucoin.com"
 # Completed candle windows in each market snapshot: minutes -> bars.
 MARKET_CANDLE_WINDOWS = {3: 120, 5: 120, 15: 672, 60: 168, 1440: 100}
+# KuCoin's finest open-interest history is 5 minutes; three points give two
+# consecutive changes, and one spare covers a point that is not yet published.
+OPEN_INTEREST_HISTORY_POINTS = 4

@@ -116,12 +116,16 @@ listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
 earns no points. Scores start at zero. The six-hour 15m crossing count can earn
 17 points, breadth 14, and flow 12. Aligned live price can earn six points.
-Each preparation shares one read of authenticated Binbot
+Open interest is read directly from KuCoin's 5m history in each candidate's
+market snapshot, with the live level from the contract. It is the fourth flow
+vote and earns four points when the latest 5m change is positive and faster
+than the one before, the same 5m candle moved in the entry direction, and the
+live level has not fallen below the latest point. The mandatory flow agreement
+needs two of four votes: book pressure, tape, CVD and open interest.
+Each preparation also shares one read of authenticated Binbot
 `/charts/futures-market-activity`. A sample up to 20 minutes old can earn four
-points for rising and accelerating open interest (15m preferred, 1h fallback)
-and four for relative turnover above its 24h baseline. Each award requires
-the sampled 15m price move to agree with the candidate direction. The
-mandatory flow agreement still uses book pressure, tape and CVD.
+points for relative turnover above its 24h baseline when the sampled 15m
+price move agrees with the candidate direction.
 Other points
 come from trend, liquidity,
 ranking and entry quality. See the [decision policy](prompt.md).

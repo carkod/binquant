@@ -6,7 +6,7 @@ observations, balances, position sizes or filled orders.
 
 Rising selects Moonshot/long; Falling selects Skyfall/short. The mandatory gates
 are fresh usable core data, aligned momentum across the latest contiguous hour
-of completed 15m candles, no existing bot/exposure, and two of three
+of completed 15m candles, no existing bot/exposure, and two of four
 confirmations in `entry_confirmation.votes`. Use completed 30m candles for
 momentum if the worker selected them as the fallback for unavailable or
 insufficient 15m history. The 30m fallback requires at least 85% recent
@@ -25,20 +25,21 @@ Live-price alignment earns six points when price holds the intended direction
 from the last completed candle used in the one-hour path.
 
 Positive values support longs and negative values support shorts. Zero or
-unknown has no vote. Book pressure and tape are distinct observations. Use
+unknown has no vote. Book pressure, tape and open interest are distinct observations. Use
 only the selected covered CVD window. Tape spans the returned trades, so
 report its actual duration. A short but fresh sample can vote and earn partial
 credit.
 
-`market_activity` contains optional scoring evidence from Binbot's latest
-stored 15m boundary and supplies open-interest growth and acceleration. Read
-the live open-interest level from the contract. The worker awards four points
-for positive open-interest growth and acceleration (15m preferred, 1h when
-the 15m pair is incomplete)
-when the 15m candle's price move agrees with the trade. It awards four points
-for turnover above its 24h baseline when the same price move agrees.
-Use the supplied values and score. Missing or stale activity earns zero
-points. Entry still requires two votes from book pressure, tape and CVD.
+`open_interest` is read directly from KuCoin's 5m open-interest history. Its
+vote and four points need a positive latest 5m change that is faster than the
+one before it, a 5m candle over the same interval that moved in the trade
+direction, and a live contract level that has not fallen below the latest
+point. Missing or stale history gives no vote. `market_activity` contains
+optional scoring evidence from Binbot's latest stored 15m boundary. The worker
+awards four points for turnover above its 24h baseline when the 15m candle's
+price move agrees with the trade. Use the supplied values and score. Missing
+or stale activity earns zero points. Entry requires two votes from book
+pressure, tape, CVD and open interest.
 
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,

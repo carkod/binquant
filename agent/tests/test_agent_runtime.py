@@ -727,6 +727,8 @@ def test_market_snapshot_reads_kucoin_public_data_through_pybinbot(config, monke
     candles = Mock(side_effect=lambda symbol, minutes, count, now_ms: [[minutes]])
     monkeypatch.setattr(api.kucoin_futures, "public_get", public_get)
     monkeypatch.setattr(api.kucoin_futures, "get_completed_klines", candles)
+    open_interest = Mock(return_value=["5m points"])
+    monkeypatch.setattr(api.kucoin_futures, "get_open_interest_history", open_interest)
     before = time()
 
     snapshot = api.market_snapshot("XBTUSDTM")
@@ -735,6 +737,8 @@ def test_market_snapshot_reads_kucoin_public_data_through_pybinbot(config, monke
     assert snapshot.sources["contract"].data == {"symbol": "XBTUSDTM"}
     assert snapshot.sources["book"].data == ["book"]
     assert snapshot.sources["trades"].data == ["trades"]
+    open_interest.assert_called_once_with("XBTUSDTM", "5min", 4)
+    assert snapshot.sources["open_interest"].data == ["5m points"]
     assert sorted(gets) == [
         (
             "https://api-futures.kucoin.com/api/v1/contracts/XBTUSDTM",

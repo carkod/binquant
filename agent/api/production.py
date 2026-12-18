@@ -45,6 +45,7 @@ from agent.api.constants import (
     MANAGED_MANUAL_BOT_NAMES,
     MARKET_ACTIVITY_REQUEST_TIMEOUT,
     MARKET_CANDLE_WINDOWS,
+    OPEN_INTEREST_HISTORY_POINTS,
     PERCENT_DECIMALS,
     WEEKLY_REPORT_REQUEST_TIMEOUT,
 )
@@ -188,7 +189,7 @@ class ProductionApi:
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
         """
-        Contract, order book, trade tape and completed candles for one futures
+        Contract, order book, trade tape, 5m open interest and completed candles for one futures
         symbol, read from KuCoin's public API through pybinbot, so every read
         passes its rate-limit check. Each source keeps its own observation
         time; a failed source records its error type and the others are still
@@ -213,6 +214,12 @@ class ProductionApi:
             ),
             "trades": partial(
                 public_data, "trades", "/api/v1/trade/history", {"symbol": symbol}
+            ),
+            "open_interest": partial(
+                self.kucoin_futures.get_open_interest_history,
+                symbol,
+                "5min",
+                OPEN_INTEREST_HISTORY_POINTS,
             ),
             **{
                 f"candles_{minutes}": partial(

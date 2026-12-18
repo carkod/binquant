@@ -20,6 +20,7 @@ from pybinbot import (
 
 from agent.api.constants import ENTRY_EXCHANGE_MAX_AGE_SECONDS
 from agent.shared.context import completed_candles
+from agent.shared.models import MarketObservation
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.entry.decisions import EntryDecision
 from shared.fastest_mover_strategy import FastestMoverStrategy
@@ -47,6 +48,10 @@ PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 MARKET_ACTIVITY_MAX_AGE_SECONDS = 20 * 60
 MARKET_ACTIVITY_CLOCK_SKEW_SECONDS = 10
+OPEN_INTEREST_BUCKET_MS = 5 * 60_000
+# A 5m point is written at its boundary, so the newest is up to 5 minutes old;
+# the rest is publishing delay.
+OPEN_INTEREST_MAX_AGE_SECONDS = 10 * 60
 # Report fields the decision model may cite; prices and market caps are omitted
 # because they are snapshots from the report date, not live data.
 WEEKLY_REPORT_ASSET_FIELDS = (
@@ -138,7 +143,7 @@ def entry_leverage_for_score(score: int) -> int:
 def market_activity_evidence(
     symbol: str, position: str, snapshot: dict | None, now: float
 ) -> dict:
-    """Score expanding activity only in the direction of the sampled candle."""
+    """Score above-baseline turnover only in the direction of the sampled candle."""
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("symbols"), list):
         return {"status": "unavailable"}
     as_of = snapshot.get("as_of")
@@ -166,30 +171,73 @@ def market_activity_evidence(
     aligned = (
         price_change is not None and price_change * position_direction(position) > 0
     )
-    result: dict[str, Any] = {
+    return {
         "status": "fresh",
         "as_of": as_of,
         "candle_price_change": price_change,
         "relative_turnover": turnover,
         "turnover_agrees": aligned and turnover is not None and turnover > 1,
-        "open_interest_agrees": False,
     }
-    for window in ("15m", "1h"):
-        growth = coerce_number(row.get(f"oi_growth_{window}"))
-        acceleration = coerce_number(row.get(f"oi_acceleration_{window}"))
-        if growth is not None and acceleration is not None:
-            result.update(
-                oi_window=window,
-                oi_growth=growth,
-                oi_acceleration=acceleration,
-                open_interest_agrees=aligned and growth > 0 and acceleration > 0,
-            )
-            break
-    return result
+
+
+def open_interest_evidence(
+    source: MarketObservation | None, evidence: dict, position: str, now: float
+) -> dict:
+    """
+    Open interest agrees when the latest completed 5m change is positive and
+    faster than the one before it, the same 5m candle moved in the entry
+    direction, and the live contract has not given the growth back. The three
+    history points must be consecutive 5m boundaries.
+    """
+    if source is None or source.error or not isinstance(source.data, list):
+        return {"status": "unavailable"}
+    points = sorted(source.data, key=lambda point: point.timestamp, reverse=True)[:3]
+    if (
+        len(points) < 3
+        or any(
+            newer.timestamp - older.timestamp != OPEN_INTEREST_BUCKET_MS
+            for newer, older in pairwise(points)
+        )
+        or min(point.open_interest for point in points) <= 0
+    ):
+        return {"status": "unavailable"}
+    latest, previous, before = points
+    if not -10 <= now - latest.timestamp / 1000 <= OPEN_INTEREST_MAX_AGE_SECONDS:
+        return {"status": "stale"}
+    growth = (latest.open_interest / previous.open_interest - 1) * 100
+    acceleration = growth - (previous.open_interest / before.open_interest - 1) * 100
+    live = coerce_number(evidence["contract"].get("openInterest"))
+    # The candle that spans the same interval as the latest OI change.
+    candle = next(
+        (
+            row
+            for row in evidence["candles"].get("5", {}).get("recent_candles", [])
+            if row[0] == previous.timestamp
+        ),
+        None,
+    )
+    if candle is None or live is None or candle[1] <= 0:
+        return {"status": "unavailable"}
+    price_change = (candle[4] / candle[1] - 1) * 100
+    return {
+        "status": "fresh",
+        "observed_at": source.observed_at,
+        "latest_point_at": latest.timestamp,
+        "oi_growth_5m": growth,
+        "oi_acceleration_5m": acceleration,
+        "live_open_interest": live,
+        "candle_price_change_5m": price_change,
+        "agrees": (
+            price_change * position_direction(position) > 0
+            and growth > 0
+            and acceleration > 0
+            and live >= latest.open_interest
+        ),
+    }
 
 
 def entry_confirmation(evidence: dict, position: str) -> dict:
-    """Require two distinct flow observations to support completed-candle trend."""
+    """Require two of four distinct flow observations to support completed-candle trend."""
     direction = position_direction(position)
     cvd = evidence.get("symbol_cvd") or {}
     cvd_value = None
@@ -214,6 +262,9 @@ def entry_confirmation(evidence: dict, position: str) -> dict:
         name: value is not None and value * direction > 0
         for name, value in observations.items()
     }
+    open_interest = evidence.get("open_interest") or {}
+    observations["open_interest"] = open_interest.get("oi_growth_5m")
+    votes["open_interest"] = bool(open_interest.get("agrees"))
     trend_interval = evidence.get("entry_context_interval", 15)
     momentum = evidence["candles"].get(str(trend_interval), {}).get("short_momentum")
     return {
@@ -260,6 +311,14 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         evidence["liquidity"]["tape"]["newest_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
         entry_momentum_deadline(evidence),
     ]
+    open_interest = evidence.get("open_interest") or {}
+    if open_interest.get("status") == "fresh":
+        deadlines.append(open_interest["observed_at"] + 180)
+        # A vote must not outlive the exchange point it rests on.
+        if open_interest["agrees"]:
+            deadlines.append(
+                open_interest["latest_point_at"] / 1000 + OPEN_INTEREST_MAX_AGE_SECONDS
+            )
     if hourly := evidence["candles"].get("60"):
         deadlines.append(hourly["last_closed_at"] + 3720)
     if not all(isfinite(value) for value in deadlines):
@@ -847,7 +906,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             4,
         ),
         "Symbol CVD": (award(4, votes["symbol_cvd"]), 4),
-        "Open interest": (award(4, activity.get("open_interest_agrees", False)), 4),
+        "Open interest": (award(4, votes["open_interest"]), 4),
         "Relative turnover": (award(4, activity.get("turnover_agrees", False)), 4),
         "Completed candle trend": (award(6, confirmation["trend_aligned"]), 6),
         "Confirmed swing": (award(4, pattern is not None), 4),
