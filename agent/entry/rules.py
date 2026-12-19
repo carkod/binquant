@@ -412,6 +412,15 @@ def top_turnover_ranks(
     return ranks, observed_at
 
 
+def directional_rank_climb(
+    previous_rank: int | None, current_rank: int | None
+) -> int | None:
+    """Return places gained on the same leaderboard when both ranks are known."""
+    if previous_rank is None or current_rank is None:
+        return None
+    return previous_rank - current_rank
+
+
 def ranked_candidates(
     current: FastestMoversSnapshot,
     previous: FastestMoversSnapshot | None,
@@ -526,11 +535,6 @@ def ranked_candidates(
                 soft_gates.append("Aligned 1h move required")
             leader_rank = leaders.get(symbol)
             previous_leader_rank = previous_leaders.get(symbol)
-            leader_rank_climb = (
-                previous_leader_rank - leader_rank
-                if previous_leader_rank is not None and leader_rank is not None
-                else None
-            )
             turnover = turnover_ranks.get(symbol)
             turnover_only = mover is None
             candidate = {
@@ -550,7 +554,9 @@ def ranked_candidates(
                 "leader_ranking_recorded_at": stamp,
                 "leader_rank": leader_rank,
                 "previous_leader_rank": previous_leader_rank,
-                "leader_rank_climb": leader_rank_climb,
+                "leader_rank_climb": directional_rank_climb(
+                    previous_leader_rank, leader_rank
+                ),
                 "mover": mover_evidence,
                 "soft_gates": soft_gates,
                 **({"turnover_rank": turnover[0]} if turnover is not None else {}),
