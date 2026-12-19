@@ -34,7 +34,6 @@ from agent.entry.rules import (
     entry_leverage_for_score,
     entry_structure,
     entry_score_breakdown,
-    market_activity_evidence,
     open_interest_evidence,
     tape_sample_quality,
     weekly_report_evidence,
@@ -2147,7 +2146,10 @@ def test_two_of_four_entry_confirmations_count_distinct_sources(
     flow_evidence["candles"]["15"]["short_momentum"] = (
         "UP" if position == Position.long else "DOWN"
     )
-    flow_evidence["market_activity"] = {"turnover_agrees": True}
+    flow_evidence["market_activity"] = {
+        "relative_turnover": 2,
+        "candle_price_change": 1,
+    }
     flow_evidence["open_interest"] = {"agrees": support[3], "oi_growth_5m": 1.5}
     result = entry_confirmation(flow_evidence, position)
     assert set(result["votes"]) == {
@@ -2326,7 +2328,8 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     breakdown = evidence["score_breakdown"]
     assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
-    assert breakdown["Relative turnover"] == {"earned": 4, "possible": 4}
+    assert evidence["market_activity"]["relative_turnover"] == 1.2
+    assert "Relative turnover" not in breakdown
     assert evidence["open_interest"]["agrees"] is True
     assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
@@ -2339,7 +2342,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     if opposing_flow_and_thin_book:
         assert breakdown["Symbol CVD"]["earned"] == 0
         assert breakdown["Displayed depth"]["earned"] == 0
-        assert breakdown["Book pressure"]["earned"] == 4
+        assert breakdown["Book pressure"]["earned"] == 7
     assert evidence["entry_confirmation"]["agreeing"] >= 2
     assert evidence["trend_quality"]["window_minutes"] == 60
     assert evidence["trend_quality"]["directional_efficiency_1h"] == 1
@@ -2616,53 +2619,38 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_93_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     reward_evidence,
 ):
+    reward_evidence["candidate"]["leader_rank_climb"] = 3
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 93
+    assert sum(row["earned"] for row in score.values()) == 99
     assert sum(row["possible"] for row in score.values()) == 100
-    flow = sum(
-        score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
-    )
-    crossings = score["15m crossings"]["earned"]
-    assert crossings > flow and score["Market breadth"]["earned"] > flow
+    assert score["15m crossings"] == {"earned": 15, "possible": 15}
+    assert score["Book pressure"] == {"earned": 7, "possible": 7}
+    assert score["Flow agreement"] == {"earned": 3, "possible": 3}
 
 
-@pytest.mark.parametrize(
-    "position,age,price,turnover,points",
-    [
-        ("long", 0, 1, 1.2, 4),
-        ("short", 0, -1, 1.2, 4),
-        ("short", 0, 1, 1.2, 0),
-        ("long", 0, 1, 1, 0),
-        ("long", 0, 1, None, 0),
-        ("long", 1201, 1, 1.2, 0),
-        ("long", -10, 1, 1.2, 4),
-        ("long", -11, 1, 1.2, 0),
-        ("long", 0, None, 1.2, 0),
-    ],
-)
-def test_turnover_scores_only_fresh_directional_support(
-    reward_evidence, position, age, price, turnover, points
+@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 2), (4, 3)])
+def test_flow_agreement_points_follow_the_number_of_supporting_votes(
+    reward_evidence, votes, points
 ):
-    snapshot = {
-        "as_of": (NOW - timedelta(seconds=age)).isoformat(),
-        "symbols": [
-            {
-                "symbol": SYMBOL,
-                "candle_price_change": price,
-                "relative_turnover": turnover,
-            }
-        ],
-    }
-    reward_evidence["market_activity"] = market_activity_evidence(
-        SYMBOL, position, snapshot, STAMP
-    )
-
+    flow_votes = reward_evidence["entry_confirmation"]["votes"]
+    for index, name in enumerate(flow_votes):
+        flow_votes[name] = index < votes
     score = entry_score_breakdown(reward_evidence)
+    assert score["Flow agreement"] == {"earned": points, "possible": 3}
 
-    assert score["Relative turnover"]["earned"] == points
+
+def test_relative_turnover_does_not_change_the_score(reward_evidence):
+    score = entry_score_breakdown(reward_evidence)
+    reward_evidence["market_activity"] = {
+        "status": "fresh",
+        "candle_price_change": 1,
+        "relative_turnover": 5,
+    }
+    assert entry_score_breakdown(reward_evidence) == score
+    assert "Relative turnover" not in score
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):

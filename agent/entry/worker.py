@@ -602,7 +602,7 @@ async def prepare_entries(
                         pair, weekly_report, time()
                     )
                     evidence["market_activity"] = market_activity_evidence(
-                        pair, candidate["position"], activity, time()
+                        pair, activity, time()
                     )
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown
