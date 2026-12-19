@@ -161,12 +161,13 @@ Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
-| Clean six-hour price crossings on 15m candles | 17 |
+| Clean six-hour price crossings on 15m candles | 15 |
 | Aligned live price versus the last completed candle | 6 |
 | Market breadth | 14 |
-| Book pressure, recent tape and symbol CVD | 12 |
+| Flow agreement (one point at two supporting votes, plus one per additional vote) | 3 |
+| Book pressure | 7 |
+| Recent tape and symbol CVD | 8 |
 | Rising and accelerating 5m open interest with aligned 5m price | 4 |
-| Relative turnover above its 24h baseline with aligned 15m price | 4 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
