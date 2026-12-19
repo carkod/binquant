@@ -387,8 +387,13 @@ def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
         )
 
 
-def top_turnover_ranks(snapshot: dict) -> dict[str, tuple[int, float | None]]:
-    """Rank unique symbols by turnover above baseline."""
+def top_turnover_ranks(
+    snapshot: dict | None, now: float
+) -> tuple[dict[str, tuple[int, float | None]], float | None]:
+    """Rank unique symbols by turnover above baseline in a fresh snapshot."""
+    observed_at = market_activity_timestamp(snapshot, now)
+    if snapshot is None or observed_at is None:
+        return {}, None
     rows: dict[str, tuple[float, float | None]] = {}
     for row in snapshot["symbols"]:
         if not isinstance(row, dict):
@@ -400,10 +405,11 @@ def top_turnover_ranks(snapshot: dict) -> dict[str, tuple[int, float | None]]:
         if symbol not in rows or ratio > rows[symbol][0]:
             rows[symbol] = ratio, coerce_number(row.get("candle_price_change"))
     ordered = sorted(rows, key=lambda symbol: (-rows[symbol][0], symbol))
-    return {
+    ranks = {
         symbol: (rank, rows[symbol][1])
         for rank, symbol in enumerate(ordered[:TURNOVER_CANDIDATE_LIMIT], 1)
     }
+    return ranks, observed_at
 
 
 def ranked_candidates(
@@ -456,12 +462,7 @@ def ranked_candidates(
         key=lambda item: item[0],
         default=None,
     )
-    turnover_at = market_activity_timestamp(activity, now)
-    turnover_ranks = (
-        top_turnover_ranks(activity)
-        if activity is not None and turnover_at is not None
-        else {}
-    )
+    turnover_ranks, turnover_at = top_turnover_ranks(activity, now)
     mover_symbols = {
         mover.symbol
         for movers in (current.gainers, current.losers)
@@ -477,6 +478,7 @@ def ranked_candidates(
     )
     for position in positions:
         short = position == Position.short
+        side = "Falling" if short else "Rising"
         movers = current.losers if short else current.gainers
         old_movers = previous.losers if short else previous.gainers
         old_members = {row.symbol for row in old_movers[:ENTRY_CANDIDATE_LIMIT]}
@@ -529,11 +531,13 @@ def ranked_candidates(
                 if previous_leader_rank is not None and leader_rank is not None
                 else None
             )
+            turnover = turnover_ranks.get(symbol)
+            turnover_only = mover is None
             candidate = {
                 "symbol": symbol,
                 "position": position,
                 "strategy": "skyfall" if short else "moonshot",
-                "side": "Falling" if short else "Rising",
+                "side": "Relative turnover" if turnover_only else side,
                 "breadth_alignment": "neutral"
                 if breadth["position"] is None
                 else ("aligned" if position == breadth["position"] else "opposed"),
@@ -549,12 +553,10 @@ def ranked_candidates(
                 "leader_rank_climb": leader_rank_climb,
                 "mover": mover_evidence,
                 "soft_gates": soft_gates,
+                **({"turnover_rank": turnover[0]} if turnover is not None else {}),
+                **({"turnover_observed_at": turnover_at} if turnover_only else {}),
             }
-            if symbol in turnover_ranks:
-                candidate["turnover_rank"] = turnover_ranks[symbol][0]
-            if mover is None:
-                candidate["side"] = "Relative turnover"
-                candidate["turnover_observed_at"] = turnover_at
+            if turnover_only:
                 turnover_candidates.append(candidate)
             else:
                 candidates.append(candidate)
