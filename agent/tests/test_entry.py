@@ -434,6 +434,90 @@ def test_entry_assesses_the_top_ten_movers_on_both_sides():
     assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
 
 
+@pytest.mark.parametrize("age", [0, 1201])
+def test_ranked_candidates_include_fresh_top_five_turnover(age):
+    rising = "RISEUSDTM"
+    activity = {
+        "as_of": (NOW - timedelta(seconds=age)).isoformat(),
+        "symbols": [
+            {"symbol": symbol, "relative_turnover": ratio, "candle_price_change": move}
+            for symbol, ratio, move in [
+                ("SIXTHUSDTM", 1.5, 1),
+                ("LONGUSDTM", 4, 1),
+                ("LONGUSDTM", 3.5, -1),
+                ("SHORTUSDTM", 5, -1),
+                (rising, 6, -1),
+                ("FLATUSDTM", 3, 0),
+                ("FIFTHUSDTM", 2, 1),
+                ("BASEUSDTM", 1, -1),
+                ("INVALIDUSDTM", "NaN", -1),
+            ]
+        ],
+    }
+    rows = ranked_candidates(
+        snapshot(rising=(rising,)),
+        snapshot(NOW - timedelta(minutes=15)),
+        [leader()],
+        entry_breadth(breadth(30, 20), STAMP),
+        STAMP,
+        activity=activity,
+    )
+
+    assert rows[0]["symbol"] == rising
+    assert rows[0]["position"] == "long"
+    assert rows[0]["side"] == "Rising"
+    if age:
+        assert len(rows) == 1
+        assert "turnover_rank" not in rows[0]
+        return
+    assert rows[0]["turnover_rank"] == 1
+    assert [(row["symbol"], row["rank"], row["position"]) for row in rows[1:]] == [
+        ("SHORTUSDTM", 2, "short"),
+        ("LONGUSDTM", 3, "long"),
+        ("FIFTHUSDTM", 5, "long"),
+    ]
+    assert all(row["side"] == "Relative turnover" for row in rows[1:])
+    assert all(row["mover"] is None for row in rows[1:])
+
+
+@pytest.mark.asyncio
+async def test_prepare_checks_turnover_only_symbols_against_active_bots(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    api = Mock()
+    bot = SimpleNamespace(pair=SYMBOL)
+    mock_production(api, STAMP, bot)
+    api.active_futures_bots.return_value = [bot]
+    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
+        breadth()
+    )
+    api.client.get_gainers_losers_series.return_value = [
+        GainersLosersSnapshot.model_validate(leader())
+    ]
+    api.futures_market_activity.return_value = {
+        "as_of": NOW.isoformat(),
+        "symbols": [
+            {"symbol": SYMBOL, "relative_turnover": 2, "candle_price_change": -1}
+        ],
+    }
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15)))
+
+    result = await worker.prepare_entries(api, store, symbol=SYMBOL)
+
+    assert result == [
+        {
+            "symbol": SYMBOL,
+            "status": "held",
+            "reason": ["An active futures bot already uses this symbol"],
+        }
+    ]
+    api.futures_market_activity.assert_called_once_with()
+    api.market_snapshot.assert_not_called()
+
+
 @pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
 def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, points):
     falling = tuple(f"FALL{i}USDTM" for i in range(1, 11))

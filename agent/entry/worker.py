@@ -378,7 +378,9 @@ async def prepare_entries(
         breadth = entry_breadth(series.model_dump(mode="json"), time())
         history = [row.model_dump(mode="json") for row in history_rows]
     try:
-        candidates = ranked_candidates(current, previous, history, breadth, time())
+        candidates = ranked_candidates(
+            current, previous, history, breadth, time(), activity=activity
+        )
     except ValueError as error:
         return [{"status": "held", "reason": str(error), "breadth": breadth}]
     if symbol:
@@ -387,7 +389,7 @@ async def prepare_entries(
         return [
             {
                 "status": "held",
-                "reason": "No candidates in Rising or Falling",
+                "reason": "No candidates in Rising, Falling or relative turnover",
                 "breadth": breadth,
             }
         ]
