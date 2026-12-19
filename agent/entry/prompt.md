@@ -36,12 +36,12 @@ credit.
 vote and four points need a positive latest 5m change that is faster than the
 one before it, a 5m candle over the same interval that moved in the trade
 direction, and a live contract level that has not fallen below the latest
-point. Missing or stale history gives no vote. `market_activity` contains
-optional scoring evidence from Binbot's latest stored 15m boundary. The worker
-awards four points for turnover above its 24h baseline when the 15m candle's
-price move agrees with the trade. Use the supplied values and score. Missing
-or stale activity earns zero points. Entry requires two votes from book
-pressure, tape, CVD and open interest.
+point. Missing or stale history gives no vote. `market_activity` reports
+relative turnover and price change from Binbot's latest stored 15m boundary
+for candidate selection and context. Entry requires two votes from book
+pressure, tape, CVD and open interest. Flow agreement earns one point at two
+votes and one point for each additional vote, up to three points. Supporting
+book pressure earns seven points.
 
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,

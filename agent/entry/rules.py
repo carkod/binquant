@@ -156,10 +156,8 @@ def market_activity_timestamp(snapshot: dict | None, now: float) -> float | None
     return None
 
 
-def market_activity_evidence(
-    symbol: str, position: str, snapshot: dict | None, now: float
-) -> dict:
-    """Score above-baseline turnover only in the direction of the sampled candle."""
+def market_activity_evidence(symbol: str, snapshot: dict | None, now: float) -> dict:
+    """Report the sampled turnover and price change for a candidate."""
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("symbols"), list):
         return {"status": "unavailable"}
     as_of = snapshot.get("as_of")
@@ -178,17 +176,11 @@ def market_activity_evidence(
     )
     if row is None:
         return {"status": "unavailable", "as_of": as_of}
-    price_change = coerce_number(row.get("candle_price_change"))
-    turnover = coerce_number(row.get("relative_turnover"))
-    aligned = (
-        price_change is not None and price_change * position_direction(position) > 0
-    )
     return {
         "status": "fresh",
         "as_of": as_of,
-        "candle_price_change": price_change,
-        "relative_turnover": turnover,
-        "turnover_agrees": aligned and turnover is not None and turnover > 1,
+        "candle_price_change": coerce_number(row.get("candle_price_change")),
+        "relative_turnover": coerce_number(row.get("relative_turnover")),
     }
 
 
@@ -961,9 +953,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     previous_flags = candidate.get("soft_gates", [])
     leader_rank = candidate.get("leader_rank")
     leader_rank_climb = candidate.get("leader_rank_climb")
-    climb_points = 0
-    if isinstance(leader_rank_climb, int) and leader_rank_climb > 0:
-        climb_points = 2 if leader_rank_climb >= 3 else 1
+    places_gained = leader_rank_climb if isinstance(leader_rank_climb, int) else 0
     rsi_values = [
         rsi
         for minutes in ("3", "5", "15")
@@ -988,7 +978,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             risk_atr = buffered_distance / atr
 
     report = evidence.get("weekly_report") or {}
-    activity = evidence.get("market_activity") or {}
     report_asset = report.get("asset")
     report_points = (
         (2 if report_asset.get("category") == "stronger_candidate" else 1)
@@ -998,8 +987,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
 
     awards = {
         "15m crossings": (
-            award(17, counts.get("15") in range(PRICE_CROSSING_REWARD_LIMIT)),
-            17,
+            award(15, counts.get("15") in range(PRICE_CROSSING_REWARD_LIMIT)),
+            15,
         ),
         "Live price alignment": (
             award(
@@ -1009,14 +998,14 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             6,
         ),
         "Market breadth": (award(14, breadth.get("position") == position), 14),
-        "Book pressure": (award(4, votes["book_pressure"]), 4),
+        "Flow agreement": (max(0, sum(votes.values()) - 1), 3),
+        "Book pressure": (award(7, votes["book_pressure"]), 7),
         "Recent tape": (
             award(4 if flow["tape_representative"] else 2, votes["recent_tape"]),
             4,
         ),
         "Symbol CVD": (award(4, votes["symbol_cvd"]), 4),
         "Open interest": (award(4, votes["open_interest"]), 4),
-        "Relative turnover": (award(4, activity.get("turnover_agrees", False)), 4),
         "Completed candle trend": (award(6, confirmation["trend_aligned"]), 6),
         "Confirmed swing": (award(4, pattern is not None), 4),
         "One-hour trend quality": (
@@ -1045,7 +1034,10 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             3,
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
-        "Directional rank climb": (climb_points, 2),
+        "Directional rank climb": (
+            award(1, places_gained >= 1) + award(1, places_gained >= 3),
+            2,
+        ),
         "Limited retreat from hourly extreme": (
             award(
                 2, action.get("retreat_from_one_hour_extreme_pct", inf) < SPIKE_FADE_PCT
