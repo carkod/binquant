@@ -135,6 +135,10 @@ def gate_description(evidence: dict) -> list[str]:
         )
     if leader_context := candidate.get("leader_score_context"):
         lines.append(str(leader_context))
+    previous_rank = _number(candidate.get("previous_leader_rank"))
+    current_rank = _number(candidate.get("leader_rank"))
+    if previous_rank is not None and current_rank is not None:
+        lines.append(f"Directional leaderboard: #{previous_rank:g} → #{current_rank:g}")
     if market_context := evidence.get("market_trend_context"):
         lines.append(str(market_context))
     if report_context := _mapping(evidence.get("weekly_report")).get("context"):

@@ -434,6 +434,90 @@ def test_entry_assesses_the_top_ten_movers_on_both_sides():
     assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
 
 
+@pytest.mark.parametrize("age", [0, 1201])
+def test_ranked_candidates_include_fresh_top_five_turnover(age):
+    rising = "RISEUSDTM"
+    activity = {
+        "as_of": (NOW - timedelta(seconds=age)).isoformat(),
+        "symbols": [
+            {"symbol": symbol, "relative_turnover": ratio, "candle_price_change": move}
+            for symbol, ratio, move in [
+                ("SIXTHUSDTM", 1.5, 1),
+                ("LONGUSDTM", 4, 1),
+                ("LONGUSDTM", 3.5, -1),
+                ("SHORTUSDTM", 5, -1),
+                (rising, 6, -1),
+                ("FLATUSDTM", 3, 0),
+                ("FIFTHUSDTM", 2, 1),
+                ("BASEUSDTM", 1, -1),
+                ("INVALIDUSDTM", "NaN", -1),
+            ]
+        ],
+    }
+    rows = ranked_candidates(
+        snapshot(rising=(rising,)),
+        snapshot(NOW - timedelta(minutes=15)),
+        [leader()],
+        entry_breadth(breadth(30, 20), STAMP),
+        STAMP,
+        activity=activity,
+    )
+
+    assert rows[0]["symbol"] == rising
+    assert rows[0]["position"] == "long"
+    assert rows[0]["side"] == "Rising"
+    if age:
+        assert len(rows) == 1
+        assert "turnover_rank" not in rows[0]
+        return
+    assert rows[0]["turnover_rank"] == 1
+    assert [(row["symbol"], row["rank"], row["position"]) for row in rows[1:]] == [
+        ("SHORTUSDTM", 2, "short"),
+        ("LONGUSDTM", 3, "long"),
+        ("FIFTHUSDTM", 5, "long"),
+    ]
+    assert all(row["side"] == "Relative turnover" for row in rows[1:])
+    assert all(row["mover"] is None for row in rows[1:])
+
+
+@pytest.mark.asyncio
+async def test_prepare_checks_turnover_only_symbols_against_active_bots(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: STAMP)
+    api = Mock()
+    bot = SimpleNamespace(pair=SYMBOL)
+    mock_production(api, STAMP, bot)
+    api.active_futures_bots.return_value = [bot]
+    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
+        breadth()
+    )
+    api.client.get_gainers_losers_series.return_value = [
+        GainersLosersSnapshot.model_validate(leader())
+    ]
+    api.futures_market_activity.return_value = {
+        "as_of": NOW.isoformat(),
+        "symbols": [
+            {"symbol": SYMBOL, "relative_turnover": 2, "candle_price_change": -1}
+        ],
+    }
+    store = WorkflowStore(tmp_path / "entry.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15)))
+
+    result = await worker.prepare_entries(api, store, symbol=SYMBOL)
+
+    assert result == [
+        {
+            "symbol": SYMBOL,
+            "status": "held",
+            "reason": ["An active futures bot already uses this symbol"],
+        }
+    ]
+    api.futures_market_activity.assert_called_once_with()
+    api.market_snapshot.assert_not_called()
+
+
 @pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
 def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, points):
     falling = tuple(f"FALL{i}USDTM" for i in range(1, 11))
@@ -485,6 +569,69 @@ def test_directional_leaderboard_rank(position, side, leader_field, leader_rank)
 
     assert candidate["position"] == position
     assert candidate["leader_rank"] == leader_rank
+
+
+@pytest.mark.parametrize(
+    "side,leader_field,opposite_field",
+    [("rising", "gainers", "losers"), ("falling", "losers", "gainers")],
+)
+@pytest.mark.parametrize(
+    "old_rank,new_rank,gap_minutes,climb,points",
+    [
+        (8, 7, 30, 1, 1),
+        (8, 6, 30, 2, 1),
+        (8, 5, 30, 3, 2),
+        (8, 1, 30, 7, 2),
+        (8, 8, 30, 0, 0),
+        (8, 9, 30, -1, 0),
+        (None, 5, 30, None, 0),
+        (8, None, 30, None, 0),
+        (8, 5, 60, None, 0),
+    ],
+)
+def test_directional_rank_climb(
+    reward_evidence,
+    side,
+    leader_field,
+    opposite_field,
+    old_rank,
+    new_rank,
+    gap_minutes,
+    climb,
+    points,
+):
+    def symbols_at_rank(rank):
+        if rank is None:
+            return ()
+        return tuple(f"OTHER{i}USDTM" for i in range(1, rank)) + (SYMBOL,)
+
+    latest = leader(**{leader_field: symbols_at_rank(new_rank)})
+    older = leader(
+        NOW - timedelta(minutes=gap_minutes),
+        **{
+            leader_field: symbols_at_rank(old_rank),
+            opposite_field: (SYMBOL,) if old_rank is None else (),
+        },
+    )
+    candidate = ranked_candidates(
+        snapshot(**{side: (SYMBOL,)}),
+        snapshot(NOW - timedelta(minutes=15)),
+        [latest, older, latest],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )[0]
+    reward_evidence["candidate"] = candidate
+
+    assert candidate["leader_rank_climb"] == climb
+    assert entry_score_breakdown(reward_evidence)["Directional rank climb"] == {
+        "earned": points,
+        "possible": 2,
+    }
+    if climb is not None:
+        assert (
+            f"Directional leaderboard: #{old_rank} → #{new_rank}"
+            in gate_description(reward_evidence)
+        )
 
 
 def weekly_report(report_date="2026-11-29", **asset):
@@ -2177,7 +2324,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["blockers"] == []
     breakdown = evidence["score_breakdown"]
-    assert sum(item["possible"] for item in breakdown.values()) == 98
+    assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
     assert breakdown["Relative turnover"] == {"earned": 4, "possible": 4}
     assert evidence["open_interest"]["agrees"] is True
@@ -2474,7 +2621,7 @@ def test_supported_setup_factors_earn_93_before_the_entry_quote_bonus(
 ):
     score = entry_score_breakdown(reward_evidence)
     assert sum(row["earned"] for row in score.values()) == 93
-    assert sum(row["possible"] for row in score.values()) == 98
+    assert sum(row["possible"] for row in score.values()) == 100
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
     )

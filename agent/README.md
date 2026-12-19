@@ -150,9 +150,13 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts. Eligible
-candidates start at zero and earn up to 98 points for observed evidence.
-Shorts can earn up to 96 because the weekly report contributes to longs only.
+Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts
+and includes the top five symbols with relative turnover strictly above 1×
+their 24h baseline when the activity snapshot is fresh. A turnover-only
+candidate follows the sampled 15m price move and requires a nonzero change.
+Symbols already selected by a mover rank keep their direction. Eligible
+candidates start at zero and earn up to 100 points for observed evidence.
+Shorts can earn up to 98 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
@@ -166,6 +170,7 @@ Telegram shows earned and possible points in an expandable section.
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
+| Climb on the 24h directional leaderboard (+1 for 1–2 places, +2 for 3 or more) | 2 |
 | Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
 | Proposed entry near the executable quote | 1 |
 | Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
@@ -175,7 +180,6 @@ Entry requires aligned momentum from the completed 15m sequence and agreement
 from at least two of book pressure, recent tape, symbol CVD and 5m open interest. The 30m fallback
 requires 85% recent coverage and two consecutive completed candles for the
 latest hour.
-Relative turnover contributes to the score only.
 The score checks estimated risk before the model chooses a stop, awarding
 points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
 move can leave points unearned. Historical Rising/Falling membership is only
@@ -222,7 +226,7 @@ bid for a short. An unavailable quote earns zero. The entry decision policy is i
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6.2-sol` with low reasoning for scheduled and
+The shared runner uses `gpt-6-luna` with high reasoning for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence
