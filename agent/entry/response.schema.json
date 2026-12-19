@@ -62,6 +62,21 @@
       "title": "Score",
       "type": "integer"
     },
+    "entry_mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "immediate",
+            "conditional_limit"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Entry Mode"
+    },
     "entry_price": {
       "anyOf": [
         {
@@ -129,6 +144,7 @@
     "reason",
     "action",
     "score",
+    "entry_mode",
     "entry_price",
     "invalidation_price",
     "stop_anchor",

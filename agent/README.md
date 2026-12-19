@@ -88,6 +88,14 @@ then every 15 minutes until you ask to stop that skill. An explicit symbol or bo
 filter is retained. Ask "stop entry-strategies", "stop exit-params", or "stop both
 skills" to stop the corresponding schedules. Stopping the exit schedule also stops the age fallback and status checks.
 
+Entry decisions choose between immediate execution and a specific-price
+conditional limit. Immediate entries send no entry price to Binbot; the fresh
+quote is only a reference for sizing and the stop percentage. Conditional limits
+can wait for a pullback and use Binbot's default 15-minute entry expiry.
+The assessment must still be fresh when submitted.
+Telegram shows the mode, limit or quote reference, and estimated stop. Both
+modes calculate the final stop from the actual fill and saved stop percentage.
+
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
 installed Codex CLI logged in with `codex login`, and this computer awake and
 online. Linux timers can continue after logout when user lingering is enabled,

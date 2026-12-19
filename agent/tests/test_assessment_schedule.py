@@ -321,6 +321,7 @@ def hold(workflow):
     if workflow == "entry":
         return EntryDecision(
             action="HOLD",
+            entry_mode=None,
             score=80,
             entry_price=None,
             invalidation_price=None,
@@ -602,7 +603,8 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
         lambda symbol, position, entry, invalidation, **protection: BotBase(
             pair=symbol,
             position=position,
-            entry_price=entry,
+            entry_mode=protection.get("entry_mode", "conditional_limit"),
+            entry_price=entry if protection.get("entry_mode") != "immediate" else None,
             market_type="FUTURES",
             fiat="USDT",
             quote_asset="USDT",
@@ -673,6 +675,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
         rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
         decisions[symbol] = EntryDecision(
             action=action,
+            entry_mode="conditional_limit" if action == "ENTER" else None,
             score=score,
             entry_price=100 if action == "ENTER" else None,
             invalidation_price=95 if action == "ENTER" else None,
@@ -716,7 +719,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     assert sent_before_decision == [0, 0, 0, 1, 2, 3]
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
     assert all(
-        message.startswith("<b>✅ AUTO-APPROVED · bot activated</b>")
+        message.startswith("<b>✅ AUTO-APPROVED · conditional limit submitted</b>")
         for message in messages
     )
     assert [message.split("</a>")[0].rsplit(">", 1)[-1] for message in messages] == [
@@ -766,6 +769,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
         rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
         decisions[symbol] = EntryDecision(
             action="HOLD",
+            entry_mode=None,
             score=decision_score,
             entry_price=None,
             invalidation_price=None,

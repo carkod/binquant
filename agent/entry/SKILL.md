@@ -12,6 +12,16 @@ evidence. This skill is separate from
 bots. Eligible notified assessments create and activate bots automatically after
 production checks. Evidence and proposal freshness deadlines still apply.
 
+Each ENTER decision chooses `entry_mode`: use `immediate` with a null
+`entry_price` when the setup is actionable now, or `conditional_limit` with a
+specific price when execution should wait for a pullback. Respect the prepared
+`entry_modes` and `entry_pullback` evidence. A resting limit cannot wait for
+future candle confirmation; HOLD when confirmation is still required. Immediate
+requests omit the price sent to Binbot. Submission must precede the evidence
+deadline; submitted conditional orders use Binbot's default 15-minute expiry.
+Both modes save a stop percentage calculated
+from the limit or fresh quote reference; Binbot measures it from the actual fill.
+
 ## Start, inspect and stop recurring assessments
 
 A normal invocation starts an immediate background assessment and repeats every

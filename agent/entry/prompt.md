@@ -52,17 +52,34 @@ available before the model sets the actual invalidation.
 The 5m RSI and ATR contribute points only with at least 20 completed candles
 in the latest 25 slots. A thinner sample earns no points from these indicators.
 
-When the mandatory gates pass, return ENTER with concrete prices if the
+When the mandatory gates pass, return ENTER with an entry mode and concrete invalidation if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors
 in the score and risk discussion. Do not recalculate the score, impose
-additional gates. The worker holds stretched entries until a completed 5m
-pullback resumes near the live quote. An unbroken 5m swing within confirmed
+additional gates. Stretched entries may wait for a pullback using a resting
+conditional limit. Immediate entry requires a completed 5m pullback/resumption
+or an unstretched actionable setup. An unbroken 5m swing within confirmed
 15m structure can support continuation when both intervals align and the
 quote remains close to the latest 5m close.
 Previous HOLD decisions do not veto a fresh signal. Briefly cite material point awards, any meaningful
 unsupported observations, the 15m crossing count and main risks.
 
-Choose a current actionable entry using fresh ask for longs or bid for shorts.
+Choose `entry_mode` from the supplied `entry_modes`:
+- `immediate`: the setup is actionable now without waiting for a better price.
+  Set `entry_price` to null. The worker uses a fresh ask for longs or bid for
+  shorts only as a sizing and stop reference; Binbot chooses the execution price.
+- `conditional_limit`: a specific price is required, particularly when waiting
+  for a pullback. Set a positive `entry_price` supported by completed structure.
+  When `entry_pullback.hold` is true, immediate entry is unavailable: choose a
+  resting buy limit below the fresh ask or a sell limit above the fresh bid,
+  within `stretch_limit`, or HOLD if no valid price/stop exists. This is a plain
+  resting limit, not a breakout trigger or a future candle confirmation. If the
+  setup needs confirmation that has not happened, HOLD. A broken prepared 5m
+  setup still blocks both modes.
+When `trigger` and `max_chase` are supplied, keep the limit within that confirmed
+entry range too. An immediate quote must remain within all supplied price bounds.
+Binbot owns order placement, expiry, and fill reconciliation. Fresh prepared
+evidence is required to submit; a submitted conditional order uses Binbot's
+normal 15-minute entry lifetime. Do not invent a longer lifetime.
 After you propose the entry, the worker can add one point for proximity to
 a refreshed KuCoin quote. Return the prepared score without this point.
 Choose the initial stop using `stop_anchors` in 3m, 5m, 15m, then 30m order. A
@@ -90,7 +107,8 @@ completed candles and still need a volatility buffer. Explain any fallback
 and report the chosen wick, buffer and stop. HOLD when no timeframe supports
 an intact stop.
 
-Long invalidation must be below entry; short invalidation above it. A distant
+Long invalidation must be below the limit or immediate quote reference; short
+invalidation above it. A distant
 invalidation lowers conviction. Never fabricate structure or use forming
 candles. The worker applies eligible entries automatically after its production
 and freshness checks.
@@ -107,12 +125,14 @@ the available short intervals, allowing normal asset volatility. Explain the
 chosen values in a brief bullet. These are unleveraged price-move percentages;
 do not multiply by leverage or copy global autotrade trailing defaults. Your
 exact values will be displayed in Telegram and sent to the bot. Stop loss is
-derived from your entry/invalidation distance. Account settings supply size;
+derived from the limit or fresh quote reference and your invalidation. Both
+modes measure that saved stop percentage from the actual fill, so the final
+stop price can differ from the reference invalidation. Account settings supply size;
 the worker derives leverage from the final score.
 
 HOLD only for a failed mandatory gate, a score below 20, stale evidence, or
 inability to derive valid prices from the supplied data. HOLD must use null
-entry/invalidation, stop anchor and trailing parameters, and name that
+entry mode, entry/invalidation, stop anchor and trailing parameters, and name that
 precise failure. Write the reason as
 brief bullet points, never a long prose paragraph. Use at most 8 methods, 4 timeframe labels and 2000
 characters for the reason. Native KuCoin candles may fill gaps; never reconstruct

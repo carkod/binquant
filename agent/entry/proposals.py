@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from pybinbot import BotBase, Position
+from pybinbot import BotBase, EntryMode, Position
 from telegram import Bot
 from telegram.error import TelegramError
 
@@ -32,6 +32,7 @@ class EntryProposal(BaseModel):
     trigger: float | None = Field(default=None, gt=0)
     max_chase: float | None = Field(default=None, gt=0)
     stretch_limit: float | None = Field(default=None, gt=0)
+    requires_pullback: bool = False
     created_at: float = Field(default_factory=time)
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -222,8 +223,13 @@ def entry_message_text(
             and p.fiat_order_size > proposal.available_funds
             else []
         ),
-        f"• <b>Entry</b>: {proposal.entry_price:g}",
-        f"• <b>Invalidation</b>: {proposal.invalidation_price:g}",
+        f"• <b>Entry mode</b>: {p.entry_mode}",
+        (
+            f"• <b>Entry limit</b>: {proposal.entry_price:g}"
+            if p.entry_mode == EntryMode.conditional_limit
+            else f"• <b>Entry reference</b>: {proposal.entry_price:g} (immediate)"
+        ),
+        f"• <b>Estimated stop</b>: {proposal.invalidation_price:g} (fill-relative)",
         f"• <b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
         *(
             [

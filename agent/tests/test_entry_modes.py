@@ -1,0 +1,216 @@
+"""Entry execution follows the skill's immediate or pullback-limit decision."""
+
+import json
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from pydantic import ValidationError
+from pybinbot import EntryMode
+
+from agent.api.exceptions import EntryRiskHold, UnconfirmedWriteError
+from agent.entry import worker
+from agent.entry.decisions import EntryDecision
+from agent.entry.sizing import estimate_entry_risk
+from agent.tests.test_agent import config as config
+from agent.tests.test_entry import SYMBOL, decision, prepared as prepared
+from agent.tests.test_entry_approvals import (
+    entry_api as entry_api,
+    risk_api as risk_api,
+)
+from agent.tests.test_agent import bot as bot
+
+
+@pytest.mark.parametrize(
+    "mode,price,valid",
+    [
+        ("immediate", None, True),
+        ("conditional_limit", 100, True),
+        ("immediate", 100, False),
+        ("conditional_limit", None, False),
+        (None, None, False),
+    ],
+)
+def test_enter_requires_a_price_only_for_a_conditional_limit(mode, price, valid):
+    payload = decision().model_dump()
+    payload.update(entry_mode=mode, entry_price=price)
+    if valid:
+        assert EntryDecision.model_validate(payload).entry_mode == mode
+    else:
+        with pytest.raises(ValidationError):
+            EntryDecision.model_validate(payload)
+
+
+def test_hold_clears_execution_mode():
+    payload = decision("HOLD", None, None).model_dump()
+    payload["entry_mode"] = "immediate"
+    with pytest.raises(ValidationError, match="HOLD must use null entry mode"):
+        EntryDecision.model_validate(payload)
+
+
+@pytest.mark.parametrize("position,stop", [("long", 97), ("short", 103)])
+def test_immediate_payload_omits_the_quote_reference(entry_api, position, stop):
+    parameters = entry_api.entry_parameters(
+        SYMBOL,
+        position,
+        100,
+        stop,
+        entry_mode=EntryMode.immediate,
+        trailing_profit=4,
+        trailing_deviation=1,
+    )
+    payload = parameters.model_dump(mode="json", exclude_unset=True)
+    assert payload["entry_mode"] == "immediate"
+    assert "entry_price" not in payload
+    assert parameters.stop_loss == 3
+    assert parameters.entry_expires_at - parameters.created_at == 900_000
+
+
+@pytest.mark.parametrize(
+    "position,price,stop,expected",
+    [("long", 100.129, 97, 100.12), ("short", 100.121, 103, 100.13)],
+)
+def test_conditional_payload_preserves_the_price_limit_and_native_expiry(
+    entry_api, position, price, stop, expected
+):
+    parameters = entry_api.entry_parameters(
+        SYMBOL,
+        position,
+        price,
+        stop,
+        entry_mode=EntryMode.conditional_limit,
+        trailing_profit=4,
+        trailing_deviation=1,
+    )
+    payload = parameters.model_dump(mode="json", exclude_unset=True)
+    assert payload["entry_mode"] == "conditional_limit"
+    assert payload["entry_price"] == expected
+    assert parameters.entry_expires_at - parameters.created_at == 900_000
+
+
+@pytest.mark.parametrize(
+    "position,price,stop", [("long", 100.09, 100.01), ("short", 100.01, 100.09)]
+)
+def test_conditional_tick_rounding_cannot_remove_the_stop_distance(
+    entry_api, position, price, stop
+):
+    entry_api.client.get_single_symbol.return_value.price_precision = 1
+    with pytest.raises(ValueError, match="coincide after tick rounding"):
+        entry_api.entry_parameters(
+            SYMBOL, position, price, stop, trailing_profit=4, trailing_deviation=1
+        )
+
+
+@pytest.mark.asyncio
+async def test_actionable_immediate_decision_uses_a_quote_without_sending_a_price(
+    config, prepared
+):
+    api, store, _ = prepared
+    api.entry_executable_quote.return_value = 100
+    telegram = Mock(send_message=AsyncMock())
+    choice = decision(entry=None, mode="immediate")
+
+    result = await worker.submit_entry(config, api, store, telegram, SYMBOL, choice)
+
+    assert result["action"] == "ENTER"
+    parameters = api.open_entry.call_args.args[0]
+    assert parameters.entry_mode == "immediate"
+    assert parameters.entry_price is None
+    assert api.entry_parameters.call_args.args[2] == 100
+    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    text = telegram.send_message.await_args.kwargs["text"]
+    assert "Entry reference</b>: 100 (immediate)" in text
+
+
+@pytest.mark.asyncio
+async def test_stretched_setup_requires_a_conditional_limit(prepared):
+    api, _, evidence = prepared
+    evidence["entry_pullback"] = {"hold": True, "stretch_limit": 100}
+    with pytest.raises(EntryRiskHold, match="choose a conditional limit"):
+        await worker.build_entry_proposal(
+            api, SYMBOL, "long", decision(entry=None, mode="immediate"), evidence
+        )
+    api.entry_parameters.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_waiting_pullback_submits_a_limit_with_native_expiry(config, prepared):
+    api, store, evidence = prepared
+    evidence["entry_pullback"] = {"hold": True, "stretch_limit": 100}
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+    telegram = Mock(send_message=AsyncMock())
+
+    result = await worker.submit_entry(
+        config, api, store, telegram, SYMBOL, decision(entry=99)
+    )
+
+    assert result["action"] == "ENTER"
+    parameters = api.open_entry.call_args.args[0]
+    assert parameters.entry_mode == "conditional_limit"
+    assert parameters.entry_price == 99
+    assert parameters.entry_expires_at - parameters.created_at == 900_000
+    assert api.open_entry.call_args.args[1] == evidence["eligible_until"]
+    assert "Entry limit</b>: 99" in telegram.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.parametrize(
+    "position,quote,target,stop,stretch_limit",
+    [("long", 103, 99, 95, 100), ("short", 97, 101, 105, 100)],
+)
+def test_resting_pullback_limit_can_wait_while_the_live_quote_is_stretched(
+    risk_api, position, quote, target, stop, stretch_limit
+):
+    risk_api.entry_executable_quote.return_value = quote
+    parameters = risk_api.entry_parameters(
+        SYMBOL,
+        position,
+        target,
+        stop,
+        trailing_profit=4,
+        trailing_deviation=1,
+    )
+    risk_api.kucoin_futures.get_symbol_info.return_value.symbol = SYMBOL
+    loss = estimate_entry_risk(
+        risk_api,
+        parameters,
+        100,
+        stop,
+        stretch_limit=stretch_limit,
+        requires_pullback=True,
+    )
+    assert loss == pytest.approx(10 * 2 * parameters.stop_loss / 100)
+    # A quote already at or through the target would no longer wait for a pullback.
+    risk_api.entry_executable_quote.return_value = target
+    with pytest.raises(EntryRiskHold, match="resting limit better"):
+        estimate_entry_risk(
+            risk_api,
+            parameters,
+            100,
+            stop,
+            stretch_limit=stretch_limit,
+            requires_pullback=True,
+        )
+
+
+@pytest.mark.parametrize("position,stop", [("long", 95), ("short", 105)])
+def test_immediate_risk_uses_the_fill_relative_percentage(risk_api, position, stop):
+    parameters = risk_api.entry_parameters(
+        SYMBOL,
+        position,
+        100,
+        stop,
+        entry_mode=EntryMode.immediate,
+        trailing_profit=4,
+        trailing_deviation=1,
+    )
+    risk_api.kucoin_futures.get_symbol_info.return_value.symbol = SYMBOL
+    assert estimate_entry_risk(risk_api, parameters, 100, stop) == pytest.approx(1)
+
+
+def test_creation_must_preserve_the_selected_mode(entry_api):
+    parameters = entry_api.client.create_bot.return_value.data
+    entry_api.client.create_bot.return_value.data = parameters.model_copy(
+        update={"entry_mode": "immediate"}
+    )
+    with pytest.raises(UnconfirmedWriteError, match="terms differ"):
+        entry_api.open_entry(parameters, 2_000_000_000, Mock())
+    entry_api.client.activate_bot.assert_not_called()
