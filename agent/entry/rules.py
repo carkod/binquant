@@ -39,6 +39,7 @@ ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_LIMIT = 10
 PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
+LEADER_RANK_CLIMB_MAX_GAP_SECONDS = 45 * 60
 PRICE_CROSSING_LIMIT = 4
 PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
@@ -410,6 +411,16 @@ def ranked_candidates(
         or not 0 <= now - stamp <= FastestMoverStrategy.MAX_LEADER_RANKING_AGE_SECONDS
     ):
         raise ValueError("Established leader ranking is stale or future-dated")
+    previous_leader = max(
+        (
+            (older_stamp, row)
+            for older_stamp, row in timed
+            if older_stamp is not None
+            and 0 < stamp - older_stamp <= LEADER_RANK_CLIMB_MAX_GAP_SECONDS
+        ),
+        key=lambda item: item[0],
+        default=None,
+    )
     candidates = []
     # Breadth determines assessment order, not an exclusive trade direction.
     positions = (
@@ -428,6 +439,18 @@ def ranked_candidates(
                 ranking.top_losers if short else ranking.top_gainers, 1
             )
         }
+        previous_leaders = {}
+        if previous_leader is not None:
+            _, previous_ranking = previous_leader
+            previous_leaders = {
+                row.symbol: rank
+                for rank, row in enumerate(
+                    previous_ranking.top_losers
+                    if short
+                    else previous_ranking.top_gainers,
+                    1,
+                )
+            }
         direction = position_direction(position)
         for rank, mover in enumerate(movers[:ENTRY_CANDIDATE_LIMIT], 1):
             soft_gates = []
@@ -440,6 +463,13 @@ def ranked_candidates(
                 or mover.price_change_1h_percent * direction <= 0
             ):
                 soft_gates.append("Aligned 1h move required")
+            leader_rank = leaders.get(mover.symbol)
+            previous_leader_rank = previous_leaders.get(mover.symbol)
+            leader_rank_climb = (
+                previous_leader_rank - leader_rank
+                if previous_leader_rank is not None and leader_rank is not None
+                else None
+            )
             candidates.append(
                 {
                     "symbol": mover.symbol,
@@ -456,7 +486,9 @@ def ranked_candidates(
                     else None,
                     "previous_snapshot_recorded_at": previous.recorded_at.timestamp(),
                     "leader_ranking_recorded_at": stamp,
-                    "leader_rank": leaders.get(mover.symbol),
+                    "leader_rank": leader_rank,
+                    "previous_leader_rank": previous_leader_rank,
+                    "leader_rank_climb": leader_rank_climb,
                     "mover": mover_evidence,
                     "soft_gates": soft_gates,
                 }
@@ -855,6 +887,10 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     )
     previous_flags = candidate.get("soft_gates", [])
     leader_rank = candidate.get("leader_rank")
+    leader_rank_climb = candidate.get("leader_rank_climb")
+    climb_points = 0
+    if isinstance(leader_rank_climb, int) and leader_rank_climb > 0:
+        climb_points = 2 if leader_rank_climb >= 3 else 1
     rsi_values = [
         rsi
         for minutes in ("3", "5", "15")
@@ -936,6 +972,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             3,
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
+        "Directional rank climb": (climb_points, 2),
         "Limited retreat from hourly extreme": (
             award(
                 2, action.get("retreat_from_one_hour_extreme_pct", inf) < SPIKE_FADE_PCT

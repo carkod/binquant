@@ -487,6 +487,69 @@ def test_directional_leaderboard_rank(position, side, leader_field, leader_rank)
     assert candidate["leader_rank"] == leader_rank
 
 
+@pytest.mark.parametrize(
+    "side,leader_field,opposite_field",
+    [("rising", "gainers", "losers"), ("falling", "losers", "gainers")],
+)
+@pytest.mark.parametrize(
+    "old_rank,new_rank,gap_minutes,climb,points",
+    [
+        (8, 7, 30, 1, 1),
+        (8, 6, 30, 2, 1),
+        (8, 5, 30, 3, 2),
+        (8, 1, 30, 7, 2),
+        (8, 8, 30, 0, 0),
+        (8, 9, 30, -1, 0),
+        (None, 5, 30, None, 0),
+        (8, None, 30, None, 0),
+        (8, 5, 60, None, 0),
+    ],
+)
+def test_directional_rank_climb(
+    reward_evidence,
+    side,
+    leader_field,
+    opposite_field,
+    old_rank,
+    new_rank,
+    gap_minutes,
+    climb,
+    points,
+):
+    def symbols_at_rank(rank):
+        if rank is None:
+            return ()
+        return tuple(f"OTHER{i}USDTM" for i in range(1, rank)) + (SYMBOL,)
+
+    latest = leader(**{leader_field: symbols_at_rank(new_rank)})
+    older = leader(
+        NOW - timedelta(minutes=gap_minutes),
+        **{
+            leader_field: symbols_at_rank(old_rank),
+            opposite_field: (SYMBOL,) if old_rank is None else (),
+        },
+    )
+    candidate = ranked_candidates(
+        snapshot(**{side: (SYMBOL,)}),
+        snapshot(NOW - timedelta(minutes=15)),
+        [latest, older, latest],
+        entry_breadth(breadth(), STAMP),
+        STAMP,
+    )[0]
+    reward_evidence["candidate"] = candidate
+
+    assert candidate["leader_rank_climb"] == climb
+    assert entry_score_breakdown(reward_evidence)["Directional rank climb"] == {
+        "earned": points,
+        "possible": 2,
+    }
+    if climb is not None:
+        assert (
+            f"Directional leaderboard: #{old_rank} → #{new_rank}"
+            in gate_description(reward_evidence)
+        )
+
+
 def weekly_report(report_date="2026-11-29", **asset):
     return {
         "report_date": report_date,
@@ -2177,7 +2240,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["blockers"] == []
     breakdown = evidence["score_breakdown"]
-    assert sum(item["possible"] for item in breakdown.values()) == 98
+    assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
     assert breakdown["Relative turnover"] == {"earned": 4, "possible": 4}
     assert evidence["open_interest"]["agrees"] is True
@@ -2474,7 +2537,7 @@ def test_supported_setup_factors_earn_93_before_the_entry_quote_bonus(
 ):
     score = entry_score_breakdown(reward_evidence)
     assert sum(row["earned"] for row in score.values()) == 93
-    assert sum(row["possible"] for row in score.values()) == 98
+    assert sum(row["possible"] for row in score.values()) == 100
     flow = sum(
         score[key]["earned"] for key in ("Book pressure", "Recent tape", "Symbol CVD")
     )

@@ -151,8 +151,8 @@ live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
 Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts. Eligible
-candidates start at zero and earn up to 98 points for observed evidence.
-Shorts can earn up to 96 because the weekly report contributes to longs only.
+candidates start at zero and earn up to 100 points for observed evidence.
+Shorts can earn up to 98 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
@@ -166,6 +166,7 @@ Telegram shows earned and possible points in an expandable section.
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
+| Climb on the 24h directional leaderboard (+1 for 1–2 places, +2 for 3 or more) | 2 |
 | Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
 | Proposed entry near the executable quote | 1 |
 | Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
@@ -222,7 +223,7 @@ bid for a short. An unavailable quote earns zero. The entry decision policy is i
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6.2-sol` with low reasoning for scheduled and
+The shared runner uses `gpt-6-luna` with high reasoning for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence

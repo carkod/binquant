@@ -126,9 +126,12 @@ Each preparation also shares one read of authenticated Binbot
 `/charts/futures-market-activity`. A sample up to 20 minutes old can earn four
 points for relative turnover above its 24h baseline when the sampled 15m
 price move agrees with the candidate direction.
-Other points
-come from trend, liquidity,
-ranking and entry quality. See the [decision policy](prompt.md).
+The worker compares ranks on the same side of the 24h futures leaderboard
+across its latest two distinct snapshots, up to 45 minutes apart. A climb of
+one or two places earns one point and a climb of three or more earns two.
+A symbol needs a rank in both snapshots to earn this bonus.
+Other points come from trend, liquidity, ranking and entry quality. See the
+[decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is
 within 25 bps or one tick of the executable quote, whichever is larger. The
 worker maps final eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
