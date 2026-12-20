@@ -29,7 +29,7 @@ from the last completed candle used in the one-hour path.
 Positive values support longs and negative values support shorts. Zero or
 unknown has no vote. Book pressure, tape and open interest are distinct observations. Use
 only the selected covered CVD window. Tape spans the returned trades, so
-report its actual duration. Supporting tape earns five points with at least
+report its actual duration. Supporting tape earns six points with at least
 20 trades over at least 60 seconds, or two points for a thinner sample.
 Supporting symbol CVD earns three points.
 
@@ -42,7 +42,7 @@ relative turnover and price change from Binbot's latest stored 15m boundary
 for candidate selection and context. Entry requires two votes from book
 pressure, tape, CVD and open interest. Flow agreement earns one point at two
 votes and one point for each additional vote, up to three points. Supporting
-book pressure earns eight points.
+book pressure earns nine points.
 
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,
