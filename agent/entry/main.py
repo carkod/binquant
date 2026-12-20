@@ -2,19 +2,16 @@
 
 import asyncio
 import json
-from sqlite3 import Error as SQLiteError
 from pathlib import Path
 from argparse import ArgumentParser, Namespace
 from telegram import Bot
 from telegram.error import TelegramError
 
 from agent.entry.decisions import EntryDecision
-from agent.entry.score_analysis import analyze_scores, utc_datetime
 from agent.entry.worker import evidence_path, prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
 from agent.shared.decision_runner import decide_from_evidence
 from agent.api.production import ProductionApi
-from agent.api.utils import production_errors
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
@@ -61,21 +58,6 @@ def main() -> None:
     )
     commands.add_parser("stop", help="Stop recurring entry assessments")
     commands.add_parser("status", help="Inspect recurring entry assessments")
-    analyze = commands.add_parser(
-        "analyze-scores", help="Compare entry scores on completed trades (read-only)"
-    )
-    analyze.add_argument(
-        "--start", required=True, type=utc_datetime, help="Inclusive UTC closing time"
-    )
-    analyze.add_argument(
-        "--end", required=True, type=utc_datetime, help="Exclusive UTC closing time"
-    )
-    analyze.add_argument(
-        "--database",
-        type=Path,
-        default=ENTRY_DATABASE_PATH,
-        help="Saved entry SQLite history",
-    )
     release = commands.add_parser(
         "release",
         help="Release a symbol's unconfirmed entry after inspecting it in production",
@@ -98,18 +80,6 @@ def main() -> None:
         help="Legacy compatibility; delivery follows Binbot autotrade settings",
     )
     args = parser.parse_args()
-    if args.command == "analyze-scores":
-        if args.start >= args.end:
-            analyze.error("--start must be earlier than --end")
-        config = Config()
-        with production_errors("client initialization"):
-            api = ProductionApi(config)
-        try:
-            report = analyze_scores(api, args.database, args.start, args.end)
-        except SQLiteError as error:
-            raise SystemExit(f"Cannot read entry history: {error}") from None
-        print(json.dumps(report, indent=2, allow_nan=False))
-        return
     if args.command == "watch":
         print(
             json.dumps(

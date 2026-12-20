@@ -159,25 +159,6 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-### Compare entry scores on completed trades
-
-```sh
-uv run python -m agent.entry.main analyze-scores \
-  --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
-```
-
-The command uses an inclusive start and exclusive end based on the recorded
-closing fill time. It reads `agent/entry.sqlite3` by default. Use `--database`
-to select a saved copy. Assessments older than seven days can be pruned.
-Score comparisons require saved evidence for all four flow votes, including
-open interest, which some older assessments lack.
-
-The JSON report compares score eligibility before the quote bonus and leverage
-after the recorded quote award. It evaluates the breadth flag independently and
-reports matched trades and unmatched bots separately. Estimated gross USDT P&L
-uses recorded fill prices, closing quantity and the saved contract multiplier.
-The summaries include and exclude the largest known loss among matched trades.
-
 Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts
 and includes the top five symbols with relative turnover strictly above 1×
 their 24h baseline when the activity snapshot is fresh. A turnover-only
@@ -190,9 +171,9 @@ Telegram shows earned and possible points in an expandable section.
 | Evidence | Maximum points |
 | --- | ---: |
 | Clean six-hour price crossings on 15m candles | 13 |
-| Aligned live price versus the last completed candle | 6 |
+| Aligned live price versus the last completed candle | 5 |
 | Market breadth | 12 |
-| Flow agreement (one point at two supporting votes, plus one per additional vote) | 3 |
+| Flow agreement (one point at two supporting votes, four points at three or four) | 4 |
 | Book pressure | 9 |
 | Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
 | Symbol CVD | 3 |
