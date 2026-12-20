@@ -19,8 +19,9 @@ specific price when execution should wait for a pullback. Respect the prepared
 future candle confirmation; HOLD when confirmation is still required. Immediate
 requests omit the price sent to Binbot. Submission must precede the evidence
 deadline. Conditional orders can specify `entry_expires_at` in Unix milliseconds
-when the setup calls for a specific deadline. A null decision value leaves the
-field unset in the request so Binbot applies its default.
+when the setup calls for a specific deadline. An omitted or null value uses
+the shared default in the decision and leaves the request field unset so
+Binbot applies its default when it creates the bot.
 Both modes save a stop percentage calculated
 from the limit or fresh quote reference; Binbot measures it from the actual fill.
 

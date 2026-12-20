@@ -1991,10 +1991,12 @@ def test_decision_prices_must_be_finite_and_match_action():
 def test_published_entry_schema_matches_validation_contract():
     from agent.shared.config import AGENT_DIR
 
-    assert (
-        json.loads((AGENT_DIR / "entry/response.schema.json").read_text())
-        == EntryDecision.model_json_schema()
+    schema = EntryDecision.model_json_schema()
+    # Codex's structured output requires every key, including nullable fields.
+    schema["required"].insert(
+        schema["required"].index("entry_price") + 1, "entry_expires_at"
     )
+    assert json.loads((AGENT_DIR / "entry/response.schema.json").read_text()) == schema
 
 
 @pytest.mark.asyncio

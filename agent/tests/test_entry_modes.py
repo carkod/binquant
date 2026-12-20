@@ -1,14 +1,17 @@
 """Entry execution follows the skill's immediate or pullback-limit decision."""
 
 import json
+from argparse import Namespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
 from pybinbot import EntryMode
+from pybinbot.models.bot_base import DEFAULT_ENTRY_EXPIRY_MS
 
 from agent.api.exceptions import EntryRiskHold, UnconfirmedWriteError
 from agent.entry import worker
+from agent.entry import main as entry_cli
 from agent.entry.decisions import EntryDecision
 from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.tests.test_agent import config as config
@@ -32,7 +35,7 @@ from agent.tests.test_agent import bot as bot
     ],
 )
 def test_enter_requires_a_price_only_for_a_conditional_limit(mode, price, valid):
-    payload = decision().model_dump()
+    payload = decision().model_dump(exclude_unset=True)
     payload.update(entry_mode=mode, entry_price=price)
     if valid:
         assert EntryDecision.model_validate(payload).entry_mode == mode
@@ -46,6 +49,57 @@ def test_hold_clears_execution_mode():
     payload["entry_mode"] = "immediate"
     with pytest.raises(ValidationError, match="HOLD must use null entry mode"):
         EntryDecision.model_validate(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["conditional_limit", "immediate", None])
+async def test_decide_accepts_a_file_without_an_expiry(
+    config, prepared, tmp_path, monkeypatch, mode
+):
+    api, store, _ = prepared
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(entry_cli, "Config", lambda: config)
+    monkeypatch.setattr(entry_cli, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(entry_cli, "WorkflowStore", lambda _: store)
+    monkeypatch.setattr("agent.entry.decisions.timestamp", lambda: int(STAMP * 1000))
+    if mode is None:
+        choice = decision("HOLD", None, None)
+    else:
+        choice = decision(entry=100 if mode == "conditional_limit" else None, mode=mode)
+    payload = choice.model_dump()
+    del payload["entry_expires_at"]
+    path = tmp_path / "decision.json"
+    path.write_text(json.dumps(payload))
+
+    await entry_cli.run(Namespace(command="decide", symbol=SYMBOL, decision_file=path))
+
+    recorded = store.previous_decision(SYMBOL)
+    assert recorded["action"] == choice.action
+    expected = (
+        int(STAMP * 1000) + DEFAULT_ENTRY_EXPIRY_MS
+        if mode == "conditional_limit"
+        else None
+    )
+    assert recorded["entry_expires_at"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("notify", [False, True])
+async def test_expired_conditional_decision_is_held_regardless_of_telegram(
+    config, prepared, notify
+):
+    api, store, _ = prepared
+    payload = decision().model_dump()
+    payload["entry_expires_at"] = int(STAMP * 1000) - 1
+    telegram = Mock(send_message=AsyncMock()) if notify else None
+    result = await worker.submit_entry(
+        config, api, store, telegram, SYMBOL, EntryDecision.model_validate(payload)
+    )
+    assert result["action"] == "HOLD"
+    assert "conditional entry deadline has passed" in result["reason"]
+    assert store.previous_decision(SYMBOL)["action"] == "HOLD"
+    api.entry_parameters.assert_not_called()
+    api.open_entry.assert_not_called()
 
 
 @pytest.mark.parametrize("position,stop", [("long", 97), ("short", 103)])
@@ -181,6 +235,7 @@ async def test_waiting_pullback_submits_a_limit_before_the_evidence_deadline(
     assert parameters.entry_mode == "conditional_limit"
     assert parameters.entry_price == 99
     assert api.open_entry.call_args.args[1] == evidence["eligible_until"]
+    assert api.entry_parameters.call_args.kwargs["entry_expires_at"] is None
     assert "Entry limit</b>: 99" in telegram.send_message.await_args.kwargs["text"]
 
 

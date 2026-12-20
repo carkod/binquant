@@ -779,7 +779,11 @@ async def build_entry_proposal(
         reference_price,
         initial_stop,
         entry_mode=EntryMode(decision.entry_mode),
-        entry_expires_at=decision.entry_expires_at,
+        entry_expires_at=(
+            decision.entry_expires_at
+            if "entry_expires_at" in decision.model_fields_set
+            else None
+        ),
         trailing_profit=decision.trailing_profit,
         trailing_deviation=decision.trailing_deviation,
         futures_leverage=entry_leverage_for_score(decision.score),
@@ -975,6 +979,12 @@ async def submit_entry(
         # Build everything that can fail before ENTER is persisted, so a
         # decision that cannot be executed is never recorded as an entry.
         try:
+            if (
+                "entry_expires_at" in decision.model_fields_set
+                and decision.entry_expires_at is not None
+                and decision.entry_expires_at <= time() * 1000
+            ):
+                raise EntryRiskHold("The conditional entry deadline has passed")
             if issue := stop_anchor_issue(
                 evidence, Position(candidate["position"]), decision
             ):

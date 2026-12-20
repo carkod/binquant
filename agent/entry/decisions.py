@@ -1,8 +1,10 @@
 """Agent entry recommendations; no bot creation or trading calls."""
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pybinbot import timestamp
+from pybinbot.models.bot_base import DEFAULT_ENTRY_EXPIRY_MS
 
 from agent.shared.models import DecisionRationale
 
@@ -22,12 +24,30 @@ class EntryDecision(DecisionRationale):
     entry_mode: Literal["immediate", "conditional_limit"] | None
     entry_price: float | None = Field(gt=0)
     entry_expires_at: int | None = Field(
-        gt=0, description="Optional conditional limit deadline in Unix milliseconds"
+        default_factory=lambda data: (
+            timestamp() + DEFAULT_ENTRY_EXPIRY_MS
+            if data.get("entry_mode") == "conditional_limit"
+            else None
+        ),
+        gt=0,
+        description="Optional conditional limit deadline in Unix milliseconds",
     )
     invalidation_price: float | None = Field(gt=0)
     stop_anchor: StopAnchor | None
     trailing_profit: float | None = Field(gt=0, le=100)
     trailing_deviation: float | None = Field(gt=0, le=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def use_default_expiry(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and data.get("entry_expires_at") is None
+            and "entry_expires_at" in data
+        ):
+            data = {**data}
+            del data["entry_expires_at"]
+        return data
 
     @model_validator(mode="after")
     def validate_prices(self) -> Self:
