@@ -89,6 +89,19 @@
       ],
       "title": "Entry Price"
     },
+    "entry_expires_at": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional conditional limit deadline in Unix milliseconds",
+      "title": "Entry Expires At"
+    },
     "invalidation_price": {
       "anyOf": [
         {
@@ -146,6 +159,7 @@
     "score",
     "entry_mode",
     "entry_price",
+    "entry_expires_at",
     "invalidation_price",
     "stop_anchor",
     "trailing_profit",

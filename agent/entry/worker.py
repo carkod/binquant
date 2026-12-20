@@ -213,6 +213,7 @@ async def auto_approve_entry(
             proposal,
             status_line=f"✅ AUTO-APPROVED · {outcome}",
             bot_id=str(opened.id),
+            entry_expires_at=opened.entry_expires_at,
         )
     except Exception as error:
         logger.warning(
@@ -778,6 +779,7 @@ async def build_entry_proposal(
         reference_price,
         initial_stop,
         entry_mode=EntryMode(decision.entry_mode),
+        entry_expires_at=decision.entry_expires_at,
         trailing_profit=decision.trailing_profit,
         trailing_deviation=decision.trailing_deviation,
         futures_leverage=entry_leverage_for_score(decision.score),
@@ -906,6 +908,7 @@ async def submit_entry(
                 "action": "HOLD",
                 "entry_mode": None,
                 "entry_price": None,
+                "entry_expires_at": None,
                 "invalidation_price": None,
                 "stop_anchor": None,
                 "trailing_profit": None,

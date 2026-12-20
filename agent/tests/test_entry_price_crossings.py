@@ -98,7 +98,9 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=(), public_fallback=Fal
     api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
     mock_entry_parameters(api, monkeypatch)
-    api.open_entry.return_value = SimpleNamespace(id="bot")
+    api.open_entry.return_value = SimpleNamespace(
+        id="bot", entry_expires_at=(STAMP + 900) * 1000
+    )
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
     market.sources["contract"].data["symbol"] = SYMBOL
     # Keep the 100-bar preparation minimum and replace the final six hours.

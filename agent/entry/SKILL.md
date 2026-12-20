@@ -18,7 +18,9 @@ specific price when execution should wait for a pullback. Respect the prepared
 `entry_modes` and `entry_pullback` evidence. A resting limit cannot wait for
 future candle confirmation; HOLD when confirmation is still required. Immediate
 requests omit the price sent to Binbot. Submission must precede the evidence
-deadline; submitted conditional orders use Binbot's default 15-minute expiry.
+deadline. Conditional orders can specify `entry_expires_at` in Unix milliseconds
+when the setup calls for a specific deadline. A null decision value leaves the
+field unset in the request so Binbot applies its default.
 Both modes save a stop percentage calculated
 from the limit or fresh quote reference; Binbot measures it from the actual fill.
 

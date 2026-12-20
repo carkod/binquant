@@ -1,5 +1,6 @@
 """Compact entry notices and validated entry parameters."""
 
+from datetime import UTC, datetime
 from html import escape
 from math import isfinite
 from time import time
@@ -195,6 +196,7 @@ def entry_message_text(
     *,
     status_line: str | None = None,
     bot_id: str | None = None,
+    entry_expires_at: float | None = None,
 ) -> str:
     p = proposal.parameters
     link = (
@@ -225,11 +227,22 @@ def entry_message_text(
             and p.fiat_order_size > proposal.available_funds
             else []
         ),
-        f"• <b>Entry mode</b>: {p.entry_mode}",
+        f"• <b>Entry mode</b>: {EntryMode(p.entry_mode).value}",
         (
             f"• <b>Entry limit</b>: {proposal.entry_price:g}"
             if p.entry_mode == EntryMode.conditional_limit
             else f"• <b>Entry reference</b>: {proposal.entry_price:g} (immediate)"
+        ),
+        *(
+            [
+                "• <b>Entry expires</b>: "
+                + datetime.fromtimestamp(entry_expires_at / 1000, UTC).strftime(
+                    "%Y-%m-%d %H:%M:%S UTC"
+                )
+            ]
+            if p.entry_mode == EntryMode.conditional_limit
+            and entry_expires_at is not None
+            else []
         ),
         f"• <b>Estimated stop</b>: {proposal.invalidation_price:g} (fill-relative)",
         f"• <b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
@@ -281,10 +294,17 @@ async def send_auto_entry_notice(
     *,
     status_line: str,
     bot_id: str | None = None,
+    entry_expires_at: float | None = None,
 ) -> None:
     await send_html_message(
         bot,
         config.chat_id,
-        entry_message_text(config, proposal, status_line=status_line, bot_id=bot_id),
+        entry_message_text(
+            config,
+            proposal,
+            status_line=status_line,
+            bot_id=bot_id,
+            entry_expires_at=entry_expires_at,
+        ),
         None,
     )

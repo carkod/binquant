@@ -324,6 +324,7 @@ def hold(workflow):
             entry_mode=None,
             score=80,
             entry_price=None,
+            entry_expires_at=None,
             invalidation_price=None,
             stop_anchor=None,
             trailing_profit=None,
@@ -598,6 +599,9 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     api.available_funds.return_value = 100
     api.active_futures_bots.return_value = []
     api.telegram_delivery_enabled.return_value = True
+    api.open_entry.return_value = SimpleNamespace(
+        id="bot", entry_expires_at=(clock[0] + 900) * 1000
+    )
     api.available_funds.return_value = 100
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
@@ -678,6 +682,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
             entry_mode="conditional_limit" if action == "ENTER" else None,
             score=score,
             entry_price=100 if action == "ENTER" else None,
+            entry_expires_at=None,
             invalidation_price=95 if action == "ENTER" else None,
             stop_anchor=StopAnchor(interval_minutes=5, open_time_ms=anchor_at)
             if action == "ENTER"
@@ -772,6 +777,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
             entry_mode=None,
             score=decision_score,
             entry_price=None,
+            entry_expires_at=None,
             invalidation_price=None,
             stop_anchor=None,
             trailing_profit=None,

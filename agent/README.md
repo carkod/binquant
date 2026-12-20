@@ -91,8 +91,9 @@ skills" to stop the corresponding schedules. Stopping the exit schedule also sto
 Entry decisions choose between immediate execution and a specific-price
 conditional limit. Immediate entries send no entry price to Binbot; the fresh
 quote is only a reference for sizing and the stop percentage. Conditional limits
-can wait for a pullback and use Binbot's default 15-minute entry expiry.
-The assessment must still be fresh when submitted.
+can wait for a pullback and optionally specify an expiry deadline. When the
+deadline is omitted, Binbot uses its default. The assessment must still be
+fresh when submitted. Telegram shows the saved expiry for submitted limits.
 Telegram shows the mode, limit or quote reference, and estimated stop. Both
 modes calculate the final stop from the actual fill and saved stop percentage.
 

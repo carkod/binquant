@@ -78,8 +78,10 @@ Choose `entry_mode` from the supplied `entry_modes`:
 When `trigger` and `max_chase` are supplied, keep the limit within that confirmed
 entry range too. An immediate quote must remain within all supplied price bounds.
 Binbot owns order placement, expiry, and fill reconciliation. Fresh prepared
-evidence is required to submit; a submitted conditional order uses Binbot's
-normal 15-minute entry lifetime. Do not invent a longer lifetime.
+evidence is required to submit. Set `entry_expires_at` to null to use Binbot's
+default. For a conditional limit with a specific deadline supported by the
+setup, give that future deadline in Unix milliseconds. Use null for immediate
+entries and HOLD.
 After you propose the entry, the worker can add one point for proximity to
 a refreshed KuCoin quote. Return the prepared score without this point.
 Choose the initial stop using `stop_anchors` in 3m, 5m, 15m, then 30m order. A

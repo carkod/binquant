@@ -21,6 +21,9 @@ class EntryDecision(DecisionRationale):
     score: int = Field(ge=0, le=100)
     entry_mode: Literal["immediate", "conditional_limit"] | None
     entry_price: float | None = Field(gt=0)
+    entry_expires_at: int | None = Field(
+        gt=0, description="Optional conditional limit deadline in Unix milliseconds"
+    )
     invalidation_price: float | None = Field(gt=0)
     stop_anchor: StopAnchor | None
     trailing_profit: float | None = Field(gt=0, le=100)
@@ -28,6 +31,8 @@ class EntryDecision(DecisionRationale):
 
     @model_validator(mode="after")
     def validate_prices(self) -> Self:
+        if self.entry_expires_at is not None and self.entry_mode != "conditional_limit":
+            raise ValueError("Only conditional limits can specify an entry expiry")
         if self.action == "ENTER":
             if self.entry_mode is None or self.invalidation_price is None:
                 raise ValueError("An entry needs a mode and invalidation price")

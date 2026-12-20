@@ -254,6 +254,7 @@ class ProductionApi:
         invalidation: float,
         *,
         entry_mode: EntryMode = EntryMode.conditional_limit,
+        entry_expires_at: int | None = None,
         futures_leverage: int | None = None,
         trailing_profit: float,
         trailing_deviation: float,
@@ -286,6 +287,11 @@ class ProductionApi:
             raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0 or invalidation <= 0:
             raise ValueError("Entry margin and price must be positive")
+        if entry_expires_at is not None:
+            if entry_mode != EntryMode.conditional_limit:
+                raise ValueError("Only conditional limits can specify an entry expiry")
+            if entry_expires_at <= time() * 1000:
+                raise EntryRiskHold("The conditional entry deadline has passed")
         direction = position_direction(position)
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry invalidation is on the wrong side")
@@ -309,10 +315,7 @@ class ProductionApi:
                 * 100
             ).quantize(Decimal(1).scaleb(-PERCENT_DECIMALS), rounding=ROUND_CEILING)
         )
-        entry_fields: dict[str, Any] = {"entry_mode": entry_mode}
-        if entry_mode == EntryMode.conditional_limit:
-            entry_fields["entry_price"] = entry
-        return BotBase(
+        bot = BotBase(
             pair=symbol,
             name=ENTRY_BOT_NAME,
             mode="autotrade",
@@ -329,8 +332,13 @@ class ProductionApi:
             trailing_deviation=trailing_deviation,
             close_condition=settings.close_condition,
             dynamic_trailing=True,
-            **entry_fields,
         )
+        if entry_mode == EntryMode.conditional_limit:
+            bot.entry_price = entry
+            if entry_expires_at is not None:
+                bot.entry_expires_at = entry_expires_at
+        bot.entry_mode = entry_mode
+        return bot
 
     def entry_required_margin(self) -> float:
         """Read the same unleveraged margin used by entry_parameters."""
@@ -382,6 +390,8 @@ class ProductionApi:
         validate_risk: Callable[[], None] | None = None,
     ) -> BotModel:
         """Create then activate the validated payload once through BinbotApi."""
+        if "entry_expires_at" in parameters.model_fields_set:
+            expires_at = min(expires_at, parameters.entry_expires_at / 1000)
         if (
             parameters.name != ENTRY_BOT_NAME
             or parameters.market_type != MarketType.FUTURES
@@ -427,6 +437,13 @@ class ProductionApi:
                 raise ProductionApiError("Created bot identity could not be confirmed")
             bot_id = response.data.id
             on_created(bot_id)
+            if (
+                "entry_expires_at" in parameters.model_fields_set
+                and response.data.entry_expires_at != parameters.entry_expires_at
+            ):
+                raise ProductionApiError(
+                    "Created bot expiry differs from the decision; inactive bot retained for inspection"
+                )
             for field in (
                 "pair",
                 "position",

@@ -1142,7 +1142,9 @@ def prepared(tmp_path, monkeypatch):
     api = Mock()
     api.active_futures_bots.return_value = []
     mock_entry_parameters(api, monkeypatch)
-    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
     store = WorkflowStore(tmp_path / "state.sqlite3")
     return api, store, evidence
 
@@ -1153,6 +1155,7 @@ def decision(action="ENTER", entry=100, invalidation=95, mode="conditional_limit
         score=80,
         entry_mode=mode if action == "ENTER" else None,
         entry_price=entry,
+        entry_expires_at=None,
         invalidation_price=invalidation,
         stop_anchor=StopAnchor(interval_minutes=5, open_time_ms=ANCHOR_OPEN_MS)
         if action == "ENTER"
@@ -1706,7 +1709,9 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
     config, prepared, monkeypatch
 ):
     api, store, evidence = prepared
-    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     parameters = api.entry_parameters(
         SYMBOL,
@@ -1737,6 +1742,7 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
     assert api.open_entry.call_args.args[1] == STAMP + 120
     message = telegram.send_message.await_args.kwargs
     assert "AUTO-APPROVED · conditional limit submitted" in message["text"]
+    assert "• <b>Entry expires</b>: 2026-12-02 12:15:00 UTC" in message["text"]
     assert message["reply_markup"] is None
     assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
 
@@ -1744,7 +1750,7 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
 @pytest.mark.asyncio
 async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, prepared):
     api, store, evidence = prepared
-    opened = SimpleNamespace(id=uuid4())
+    opened = SimpleNamespace(id=uuid4(), entry_expires_at=(STAMP + 900) * 1000)
 
     def slow_open(*_args):
         sleep(0.05)
@@ -2374,7 +2380,9 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["eligible_until"] == STAMP + 90
     mock_entry_parameters(api, monkeypatch)
-    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
     submitted = await worker.submit_entry(

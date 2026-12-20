@@ -12,7 +12,7 @@ from agent.entry import worker
 from agent.entry.decisions import EntryDecision
 from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.tests.test_agent import config as config
-from agent.tests.test_entry import SYMBOL, decision, prepared as prepared
+from agent.tests.test_entry import STAMP, SYMBOL, decision, prepared as prepared
 from agent.tests.test_entry_approvals import (
     entry_api as entry_api,
     entry_proposal as entry_proposal,
@@ -63,14 +63,13 @@ def test_immediate_payload_omits_the_quote_reference(entry_api, position, stop):
     assert payload["entry_mode"] == "immediate"
     assert "entry_price" not in payload
     assert parameters.stop_loss == 3
-    assert parameters.entry_expires_at - parameters.created_at == 900_000
 
 
 @pytest.mark.parametrize(
     "position,price,stop,expected",
     [("long", 100.129, 97, 100.12), ("short", 100.121, 103, 100.13)],
 )
-def test_conditional_payload_preserves_the_price_limit_and_native_expiry(
+def test_conditional_payload_preserves_the_price_and_leaves_expiry_to_binbot(
     entry_api, position, price, stop, expected
 ):
     parameters = entry_api.entry_parameters(
@@ -85,7 +84,37 @@ def test_conditional_payload_preserves_the_price_limit_and_native_expiry(
     payload = parameters.model_dump(mode="json", exclude_unset=True)
     assert payload["entry_mode"] == "conditional_limit"
     assert payload["entry_price"] == expected
-    assert parameters.entry_expires_at - parameters.created_at == 900_000
+    assert "entry_expires_at" not in payload
+
+
+def test_conditional_payload_sends_an_explicit_expiry(entry_api, monkeypatch):
+    monkeypatch.setattr("agent.api.production.time", lambda: STAMP)
+    expiry = int((STAMP + 600) * 1000)
+    parameters = entry_api.entry_parameters(
+        SYMBOL,
+        "long",
+        100,
+        97,
+        entry_expires_at=expiry,
+        trailing_profit=4,
+        trailing_deviation=1,
+    )
+    assert (
+        parameters.model_dump(mode="json", exclude_unset=True)["entry_expires_at"]
+        == expiry
+    )
+
+
+@pytest.mark.asyncio
+async def test_conditional_proposal_forwards_the_selected_expiry(prepared):
+    api, _, evidence = prepared
+    payload = decision().model_dump()
+    expiry = int((STAMP + 600) * 1000)
+    payload["entry_expires_at"] = expiry
+    await worker.build_entry_proposal(
+        api, SYMBOL, "long", EntryDecision.model_validate(payload), evidence
+    )
+    assert api.entry_parameters.call_args.kwargs["entry_expires_at"] == expiry
 
 
 @pytest.mark.parametrize(
@@ -120,6 +149,7 @@ async def test_actionable_immediate_decision_uses_a_quote_without_sending_a_pric
     assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
     text = telegram.send_message.await_args.kwargs["text"]
     assert "Entry reference</b>: 100 (immediate)" in text
+    assert "Entry expires" not in text
 
 
 @pytest.mark.asyncio
@@ -134,7 +164,9 @@ async def test_stretched_setup_requires_a_conditional_limit(prepared):
 
 
 @pytest.mark.asyncio
-async def test_waiting_pullback_submits_a_limit_with_native_expiry(config, prepared):
+async def test_waiting_pullback_submits_a_limit_before_the_evidence_deadline(
+    config, prepared
+):
     api, store, evidence = prepared
     evidence["entry_pullback"] = {"hold": True, "stretch_limit": 100}
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
@@ -148,7 +180,6 @@ async def test_waiting_pullback_submits_a_limit_with_native_expiry(config, prepa
     parameters = api.open_entry.call_args.args[0]
     assert parameters.entry_mode == "conditional_limit"
     assert parameters.entry_price == 99
-    assert parameters.entry_expires_at - parameters.created_at == 900_000
     assert api.open_entry.call_args.args[1] == evidence["eligible_until"]
     assert "Entry limit</b>: 99" in telegram.send_message.await_args.kwargs["text"]
 
