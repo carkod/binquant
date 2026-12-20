@@ -2357,7 +2357,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert sum(item["possible"] for item in breakdown.values()) == 100
-    assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
+    assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert evidence["market_activity"]["relative_turnover"] == 1.2
     assert "Relative turnover" not in breakdown
     assert evidence["open_interest"]["agrees"] is True
@@ -2372,7 +2372,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     if opposing_flow_and_thin_book:
         assert breakdown["Symbol CVD"]["earned"] == 0
         assert breakdown["Displayed depth"]["earned"] == 0
-        assert breakdown["Book pressure"]["earned"] == 7
+        assert breakdown["Book pressure"]["earned"] == 8
     assert evidence["entry_confirmation"]["agreeing"] >= 2
     assert evidence["trend_quality"]["window_minutes"] == 60
     assert evidence["trend_quality"]["directional_efficiency_1h"] == 1
@@ -2659,7 +2659,10 @@ def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     assert sum(row["earned"] for row in score.values()) == 99
     assert sum(row["possible"] for row in score.values()) == 100
     assert score["15m crossings"] == {"earned": 15, "possible": 15}
-    assert score["Book pressure"] == {"earned": 7, "possible": 7}
+    assert score["Book pressure"] == {"earned": 8, "possible": 8}
+    assert score["Recent tape"] == {"earned": 5, "possible": 5}
+    assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
+    assert score["Open interest"] == {"earned": 3, "possible": 3}
     assert score["Flow agreement"] == {"earned": 3, "possible": 3}
 
 

@@ -999,13 +999,13 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Market breadth": (award(14, breadth.get("position") == position), 14),
         "Flow agreement": (max(0, sum(votes.values()) - 1), 3),
-        "Book pressure": (award(7, votes["book_pressure"]), 7),
+        "Book pressure": (award(8, votes["book_pressure"]), 8),
         "Recent tape": (
-            award(4 if flow["tape_representative"] else 2, votes["recent_tape"]),
-            4,
+            award(5 if flow["tape_representative"] else 2, votes["recent_tape"]),
+            5,
         ),
-        "Symbol CVD": (award(4, votes["symbol_cvd"]), 4),
-        "Open interest": (award(4, votes["open_interest"]), 4),
+        "Symbol CVD": (award(3, votes["symbol_cvd"]), 3),
+        "Open interest": (award(3, votes["open_interest"]), 3),
         "Completed candle trend": (award(6, confirmation["trend_aligned"]), 6),
         "Confirmed swing": (award(4, pattern is not None), 4),
         "One-hour trend quality": (

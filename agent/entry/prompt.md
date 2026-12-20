@@ -29,11 +29,12 @@ from the last completed candle used in the one-hour path.
 Positive values support longs and negative values support shorts. Zero or
 unknown has no vote. Book pressure, tape and open interest are distinct observations. Use
 only the selected covered CVD window. Tape spans the returned trades, so
-report its actual duration. A short but fresh sample can vote and earn partial
-credit.
+report its actual duration. Supporting tape earns five points with at least
+20 trades over at least 60 seconds, or two points for a thinner sample.
+Supporting symbol CVD earns three points.
 
 `open_interest` is read directly from KuCoin's 5m open-interest history. Its
-vote and four points need a positive latest 5m change that is faster than the
+vote and three points need a positive latest 5m change that is faster than the
 one before it, a 5m candle over the same interval that moved in the trade
 direction, and a live contract level that has not fallen below the latest
 point. Missing or stale history gives no vote. `market_activity` reports
@@ -41,7 +42,7 @@ relative turnover and price change from Binbot's latest stored 15m boundary
 for candidate selection and context. Entry requires two votes from book
 pressure, tape, CVD and open interest. Flow agreement earns one point at two
 votes and one point for each additional vote, up to three points. Supporting
-book pressure earns seven points.
+book pressure earns eight points.
 
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,

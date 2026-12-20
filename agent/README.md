@@ -174,9 +174,10 @@ Telegram shows earned and possible points in an expandable section.
 | Aligned live price versus the last completed candle | 6 |
 | Market breadth | 14 |
 | Flow agreement (one point at two supporting votes, plus one per additional vote) | 3 |
-| Book pressure | 7 |
-| Recent tape and symbol CVD | 8 |
-| Rising and accelerating 5m open interest with aligned 5m price | 4 |
+| Book pressure | 8 |
+| Recent tape (5 with at least 20 trades over 60 seconds, otherwise 2) | 5 |
+| Symbol CVD | 3 |
+| Rising and accelerating 5m open interest with aligned 5m price | 3 |
 | Completed candle trend, confirmed swing and one-hour trend quality | 14 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
