@@ -27,6 +27,8 @@ class EntryProposal(BaseModel):
     entry_price: float = Field(gt=0)
     invalidation_price: float = Field(gt=0)
     risk_stop: float | None = Field(default=None, gt=0)
+    stop_boundary: float | None = Field(default=None, gt=0)
+    tick_size: float | None = Field(default=None, gt=0)
     risk_budget: float | None = Field(default=None, gt=0)
     estimated_risk: float | None = Field(default=None, gt=0)
     trigger: float | None = Field(default=None, gt=0)
@@ -233,7 +235,11 @@ def entry_message_text(
         f"• <b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
         *(
             [
-                f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
+                (
+                    f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
+                    if p.entry_mode == EntryMode.conditional_limit
+                    else f"• <b>Estimated loss at stop</b>: {proposal.estimated_risk:.2f} USDT"
+                )
             ]
             if proposal.estimated_risk is not None and proposal.risk_stop is not None
             else []

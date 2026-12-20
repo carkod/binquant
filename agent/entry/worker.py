@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import re
-from decimal import Decimal
 from functools import partial
 from math import isclose, isfinite
 from time import time
@@ -17,8 +16,6 @@ from pybinbot import (
     EntryMode,
     Position,
     Status,
-    ceil_price_to_tick,
-    floor_price_to_tick,
 )
 from telegram import Bot
 
@@ -54,7 +51,11 @@ from agent.entry.rules import (
     validate_ranking,
     weekly_report_evidence,
 )
-from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
+from agent.entry.sizing import (
+    estimate_entry_risk,
+    projected_stop_price,
+    recheck_entry_price,
+)
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import (
     build_market_context,
@@ -789,21 +790,36 @@ async def build_entry_proposal(
         raise EntryRiskHold("Available USDT margin is unknown")
     if parameters.entry_price is not None:
         reference_price = parameters.entry_price
-    # Binbot reconstructs the trigger from the saved percentage and snaps it
-    # outward. Use decimal arithmetic so an exact tick stays on its boundary.
-    actual_stop = float(
-        Decimal(str(reference_price))
-        * (1 - direction * Decimal(str(parameters.stop_loss)) / 100)
-    )
     tick_size = (evidence.get("contract") or {}).get("tickSize")
-    if isinstance(tick_size, (int, float)) and isfinite(tick_size) and tick_size > 0:
-        snap_stop = floor_price_to_tick if direction > 0 else ceil_price_to_tick
-        try:
-            actual_stop = snap_stop(actual_stop, tick_size)
-        except ValueError as error:
-            raise EntryRiskHold(
-                "Planned stop cannot be placed on the exchange tick grid"
-            ) from error
+    if (
+        not isinstance(tick_size, (int, float))
+        or not isfinite(tick_size)
+        or tick_size <= 0
+    ):
+        tick_size = None
+    actual_stop = projected_stop_price(
+        reference_price, parameters.stop_loss, direction, tick_size
+    )
+    stop_boundary = None
+    if decision.entry_mode == "immediate":
+        anchor = decision.stop_anchor
+        interval, opened_at = (
+            (anchor.interval_minutes, anchor.open_time_ms)
+            if anchor is not None
+            else (5, pullback.get("anchor_open_time_ms"))
+        )
+        stop_boundary = next(
+            (
+                row[3 if direction > 0 else 2]
+                for row in evidence["candles"]
+                .get(str(interval), {})
+                .get("recent_candles", ())
+                if row[0] == opened_at
+            ),
+            None,
+        )
+        if stop_boundary is None:
+            raise EntryRiskHold("Immediate entry requires a verified stop anchor")
     breakdown = evidence.get("score_breakdown", {}).copy()
     score = decision.score
     if ENTRY_QUOTE_SCORE_FACTOR in breakdown:
@@ -837,6 +853,8 @@ async def build_entry_proposal(
         max_chase=pullback.get("max_chase"),
         stretch_limit=pullback.get("stretch_limit"),
         requires_pullback=pullback["hold"],
+        stop_boundary=stop_boundary,
+        tick_size=tick_size,
     )
     if estimated_risk > MAX_ENTRY_STOP_RISK_USDT and not isclose(
         estimated_risk, MAX_ENTRY_STOP_RISK_USDT
@@ -853,6 +871,8 @@ async def build_entry_proposal(
         entry_price=reference_price,
         invalidation_price=actual_stop,
         risk_stop=actual_stop,
+        stop_boundary=stop_boundary,
+        tick_size=tick_size,
         estimated_risk=estimated_risk,
         risk_budget=ENTRY_RISK_USDT,
         trigger=pullback.get("trigger"),

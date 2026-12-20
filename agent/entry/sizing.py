@@ -1,14 +1,31 @@
 """Validate entry margin and price, and estimate the loss at the planned stop."""
 
+from decimal import Decimal
 from math import isfinite
 
-from pybinbot import BotBase, EntryMode
+from pybinbot import BotBase, EntryMode, ceil_price_to_tick, floor_price_to_tick
 
 from agent.api.exceptions import EntryRiskHold
 from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
 from agent.entry.proposals import EntryProposal
 from agent.shared.utils import position_direction
+
+
+def projected_stop_price(
+    entry: float, stop_loss: float, direction: int, tick_size: float | None
+) -> float:
+    """Project Binbot's fill-relative stop, rounded away from the fill."""
+    stop = float(Decimal(str(entry)) * (1 - direction * Decimal(str(stop_loss)) / 100))
+    if tick_size is None:
+        return stop
+    snap = floor_price_to_tick if direction > 0 else ceil_price_to_tick
+    try:
+        return snap(stop, tick_size)
+    except ValueError as error:
+        raise EntryRiskHold(
+            "Planned stop cannot be placed on the exchange tick grid"
+        ) from error
 
 
 def check_entry_price(
@@ -33,8 +50,9 @@ def check_entry_price(
     ):
         raise EntryRiskHold("A fresh executable quote is required for the entry")
     direction = position_direction(parameters.position)
+    resting = conditional and (quote - entry) * direction > 0
     if (
-        not conditional
+        not resting
         and trigger is not None
         and (max_chase is None or not 0 <= (quote - trigger) * direction <= max_chase)
     ):
@@ -44,14 +62,14 @@ def check_entry_price(
     ):
         raise EntryRiskHold("Proposed entry is outside the 5m entry range")
     if (
-        not conditional
+        not resting
         and stretch_limit is not None
         and (quote - stretch_limit) * direction > 0
     ):
         raise EntryRiskHold("Live price moved past the 5m stretch limit")
     if stretch_limit is not None and (entry - stretch_limit) * direction > 0:
         raise EntryRiskHold("Proposed entry is past the 5m stretch limit")
-    if requires_pullback and (not conditional or (quote - entry) * direction <= 0):
+    if requires_pullback and not resting:
         raise EntryRiskHold(
             "A pullback requires a resting limit better than the live quote"
         )
@@ -71,6 +89,8 @@ def estimate_entry_risk(
     max_chase: float | None = None,
     stretch_limit: float | None = None,
     requires_pullback: bool = False,
+    stop_boundary: float | None = None,
+    tick_size: float | None = None,
 ) -> float:
     """Check funding and minimum lot size, then estimate gross risk at full margin."""
     margin = parameters.fiat_order_size
@@ -87,7 +107,9 @@ def estimate_entry_risk(
         stretch_limit=stretch_limit,
         requires_pullback=requires_pullback,
     )
-    entry = parameters.entry_price if parameters.entry_price is not None else quote
+    immediate = parameters.entry_mode == EntryMode.immediate
+    entry = quote if immediate else parameters.entry_price
+    assert entry is not None
     leverage = parameters.futures_leverage
     with production_errors("entry contract read"):
         contract = api.kucoin_futures.get_symbol_info(parameters.pair)
@@ -106,11 +128,21 @@ def estimate_entry_risk(
         raise EntryRiskHold(
             "The configured margin cannot cover the minimum contract lot"
         )
-    # Both modes derive the stop from the fill. Include outward tick rounding
-    # at the reference price without understating the saved percentage budget.
+    direction = position_direction(parameters.position)
+    if immediate:
+        tick_size = tick_size if tick_size is not None else contract.tick_size
+        if tick_size is None:
+            raise EntryRiskHold(
+                "An exchange tick size is required to project the immediate stop"
+            )
+        stop = projected_stop_price(entry, parameters.stop_loss, direction, tick_size)
+        if stop_boundary is not None and (stop_boundary - stop) * direction <= 0:
+            raise EntryRiskHold("Projected stop is no longer beyond the verified swing")
     risk_ratio = max(
         parameters.stop_loss / 100,
-        (entry - stop) * position_direction(parameters.position) / entry,
+        float(
+            (Decimal(str(entry)) - Decimal(str(stop))) * direction / Decimal(str(entry))
+        ),
     )
     return margin * leverage * risk_ratio
 
@@ -118,7 +150,7 @@ def estimate_entry_risk(
 def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
     """Reject activation once the live price leaves the proposal's entry plan."""
     assert proposal.risk_stop is not None
-    check_entry_price(
+    quote = check_entry_price(
         api,
         proposal.parameters,
         proposal.risk_stop,
@@ -127,3 +159,23 @@ def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
         stretch_limit=proposal.stretch_limit,
         requires_pullback=proposal.requires_pullback,
     )
+    if (
+        proposal.parameters.entry_mode == EntryMode.immediate
+        and proposal.stop_boundary is not None
+    ):
+        tick_size = proposal.tick_size
+        if tick_size is None:
+            with production_errors("entry contract read"):
+                tick_size = api.kucoin_futures.get_symbol_info(
+                    proposal.symbol
+                ).tick_size
+        if tick_size is None:
+            raise EntryRiskHold(
+                "An exchange tick size is required to project the immediate stop"
+            )
+        direction = position_direction(proposal.parameters.position)
+        stop = projected_stop_price(
+            quote, proposal.parameters.stop_loss, direction, tick_size
+        )
+        if (proposal.stop_boundary - stop) * direction <= 0:
+            raise EntryRiskHold("Projected stop is no longer beyond the verified swing")

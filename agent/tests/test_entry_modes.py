@@ -10,11 +10,12 @@ from pybinbot import EntryMode
 from agent.api.exceptions import EntryRiskHold, UnconfirmedWriteError
 from agent.entry import worker
 from agent.entry.decisions import EntryDecision
-from agent.entry.sizing import estimate_entry_risk
+from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.tests.test_agent import config as config
 from agent.tests.test_entry import SYMBOL, decision, prepared as prepared
 from agent.tests.test_entry_approvals import (
     entry_api as entry_api,
+    entry_proposal as entry_proposal,
     risk_api as risk_api,
 )
 from agent.tests.test_agent import bot as bot
@@ -214,3 +215,109 @@ def test_creation_must_preserve_the_selected_mode(entry_api):
     with pytest.raises(UnconfirmedWriteError, match="terms differ"):
         entry_api.open_entry(parameters, 2_000_000_000, Mock())
     entry_api.client.activate_bot.assert_not_called()
+
+
+@pytest.mark.parametrize("position,direction", [("long", 1), ("short", -1)])
+def test_confirmed_limit_rechecks_the_quote_when_it_becomes_marketable(
+    risk_api, entry_proposal, position, direction
+):
+    parameters = entry_proposal.parameters.model_copy(
+        update={
+            "position": position,
+            "entry_price": 100 + direction * 0.2,
+            "stop_loss": 2,
+        }
+    )
+    stop = 100 - direction * 2
+    proposal = entry_proposal.model_copy(
+        update={
+            "parameters": parameters,
+            "risk_stop": stop,
+            "trigger": 100,
+            "max_chase": 1,
+        }
+    )
+    resting_quote = 100 + direction * 2
+    crossed_quote = 100 - direction * 0.2
+
+    risk_api.entry_executable_quote.return_value = crossed_quote
+    with pytest.raises(EntryRiskHold, match="Live price left the 5m pullback"):
+        estimate_entry_risk(risk_api, parameters, 100, stop, trigger=100, max_chase=1)
+
+    created = risk_api.client.create_bot.return_value.data
+    risk_api.client.create_bot.return_value.data = created.model_copy(
+        update=parameters.model_dump(exclude={"status"})
+    )
+    risk_api.entry_executable_quote.side_effect = [resting_quote, crossed_quote]
+    with pytest.raises(UnconfirmedWriteError):
+        risk_api.open_entry(
+            parameters,
+            proposal.expires_at,
+            Mock(),
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
+    risk_api.client.create_bot.assert_called_once()
+    risk_api.client.activate_bot.assert_not_called()
+
+
+@pytest.mark.parametrize("position,direction", [("long", 1), ("short", -1)])
+def test_immediate_activation_holds_when_projected_stop_crosses_the_swing(
+    risk_api, entry_proposal, position, direction
+):
+    parameters = entry_proposal.parameters.model_copy(
+        update={
+            "entry_mode": EntryMode.immediate,
+            "entry_price": None,
+            "position": position,
+            "stop_loss": 1,
+        }
+    )
+    proposal = entry_proposal.model_copy(
+        update={
+            "parameters": parameters,
+            "risk_stop": 100 - direction,
+            "stop_boundary": 100 - direction * 0.9,
+            "tick_size": 0.01,
+        }
+    )
+    created = risk_api.client.create_bot.return_value.data
+    risk_api.client.create_bot.return_value.data = created.model_copy(
+        update=parameters.model_dump(exclude={"status"})
+    )
+    risk_api.entry_executable_quote.side_effect = [100, 100 + direction * 0.2]
+    with pytest.raises(UnconfirmedWriteError):
+        risk_api.open_entry(
+            parameters,
+            proposal.expires_at,
+            Mock(),
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
+    risk_api.client.create_bot.assert_called_once()
+    risk_api.client.activate_bot.assert_not_called()
+    risk_api.entry_executable_quote.side_effect = None
+    risk_api.entry_executable_quote.return_value = 100 + direction * 0.2
+    with pytest.raises(EntryRiskHold, match="beyond the verified swing"):
+        recheck_entry_price(risk_api, proposal)
+
+
+@pytest.mark.parametrize(
+    "tick,expected",
+    [(0.001, 3), (0.01, 100 * (100.1 - 97.09) / 100.1)],
+)
+def test_immediate_risk_projects_stop_from_the_refreshed_quote(
+    risk_api, entry_proposal, tick, expected
+):
+    parameters = entry_proposal.parameters.model_copy(
+        update={
+            "entry_mode": EntryMode.immediate,
+            "entry_price": None,
+            "stop_loss": 3,
+            "fiat_order_size": 50,
+            "futures_leverage": 2,
+        }
+    )
+    risk_api.entry_executable_quote.return_value = 100.1
+    risk_api.kucoin_futures.get_symbol_info.return_value.tick_size = tick
+    assert estimate_entry_risk(
+        risk_api, parameters, 100, 97, stop_boundary=98
+    ) == pytest.approx(expected)

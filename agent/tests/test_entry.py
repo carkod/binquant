@@ -1345,6 +1345,8 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
         max_chase=1,
         stretch_limit=None,
         requires_pullback=False,
+        stop_boundary=None,
+        tick_size=None,
     )
 
 
