@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from functools import partial
-from math import isclose, isfinite
+from math import isfinite
 from time import time
 
 from aiohttp import ClientError
@@ -52,6 +52,7 @@ from agent.entry.rules import (
     weekly_report_evidence,
 )
 from agent.entry.sizing import (
+    check_entry_risk_cap,
     estimate_entry_risk,
     projected_stop_price,
     recheck_entry_price,
@@ -73,7 +74,6 @@ from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
     MARKET_ACTIVITY_DEADLINE_SECONDS,
-    MAX_ENTRY_STOP_RISK_USDT,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -856,13 +856,7 @@ async def build_entry_proposal(
         stop_boundary=stop_boundary,
         tick_size=tick_size,
     )
-    if estimated_risk > MAX_ENTRY_STOP_RISK_USDT and not isclose(
-        estimated_risk, MAX_ENTRY_STOP_RISK_USDT
-    ):
-        raise EntryRiskHold(
-            f"Estimated loss at the planned stop ({estimated_risk:.2f} USDT) "
-            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} USDT)"
-        )
+    check_entry_risk_cap(estimated_risk)
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,

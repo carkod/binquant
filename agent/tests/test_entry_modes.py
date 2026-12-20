@@ -321,3 +321,64 @@ def test_immediate_risk_projects_stop_from_the_refreshed_quote(
     assert estimate_entry_risk(
         risk_api, parameters, 100, 97, stop_boundary=98
     ) == pytest.approx(expected)
+
+
+def test_immediate_activation_holds_when_tick_rounding_exceeds_risk_cap(
+    risk_api, entry_proposal
+):
+    parameters = entry_proposal.parameters.model_copy(
+        update={
+            "entry_mode": EntryMode.immediate,
+            "entry_price": None,
+            "position": "long",
+            "stop_loss": 3,
+            "fiat_order_size": 48.7,
+            "futures_leverage": 2,
+        }
+    )
+    sizing_quote = 100.70
+    activation_quote = 100.50
+    proposal = entry_proposal.model_copy(
+        update={
+            "parameters": parameters,
+            "risk_stop": 97.60,
+            "stop_boundary": 97.80,
+            "tick_size": 0.1,
+            "trigger": 100,
+            "max_chase": 1,
+        }
+    )
+    risk_api.entry_executable_quote.return_value = sizing_quote
+    loss = estimate_entry_risk(
+        risk_api,
+        parameters,
+        100,
+        97.60,
+        stop_boundary=97.80,
+        tick_size=0.1,
+        trigger=100,
+        max_chase=1,
+    )
+    assert loss == pytest.approx(97.4 * 3.1 / 100.7)
+    assert loss < 3
+
+    created = risk_api.client.create_bot.return_value.data
+    risk_api.client.create_bot.return_value.data = created.model_copy(
+        update=parameters.model_dump(exclude={"status"})
+    )
+    risk_api.entry_executable_quote.side_effect = [sizing_quote, activation_quote]
+    with pytest.raises(UnconfirmedWriteError, match="EntryRiskHold"):
+        risk_api.open_entry(
+            parameters,
+            proposal.expires_at,
+            Mock(),
+            validate_risk=lambda: recheck_entry_price(risk_api, proposal),
+        )
+    risk_api.client.create_bot.assert_called_once()
+    risk_api.client.activate_bot.assert_not_called()
+    risk_api.entry_executable_quote.side_effect = None
+    risk_api.entry_executable_quote.return_value = activation_quote
+    with pytest.raises(
+        EntryRiskHold, match=r"3\.0044 USDT.*exceeds the entry risk cap"
+    ):
+        recheck_entry_price(risk_api, proposal)
