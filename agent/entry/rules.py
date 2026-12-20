@@ -1,6 +1,7 @@
 """Moonshot/Skyfall entry gates and trend quality over production evidence."""
 
 from datetime import UTC, date, datetime
+from dataclasses import dataclass
 from itertools import pairwise
 from math import inf, isclose, isfinite
 from statistics import median
@@ -914,7 +915,17 @@ def stop_anchor_issue(
     return None
 
 
-def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
+@dataclass(frozen=True)
+class EntryScoreWeights:
+    flow_agreement: tuple[int, int, int, int, int] = (0, 0, 1, 2, 3)
+    confirmed_swing: int = 3
+    live_price_alignment: int = 6
+    rank_climb: tuple[int, int] = (3, 6)
+
+
+def entry_score_breakdown(
+    evidence: dict, *, weights: EntryScoreWeights = EntryScoreWeights()
+) -> dict[str, dict[str, int]]:
     """Award setup points, with one point reserved for the proposed entry price."""
     candidate = evidence["candidate"]
     position = Position(candidate["position"])
@@ -954,6 +965,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     leader_rank = candidate.get("leader_rank")
     leader_rank_climb = candidate.get("leader_rank_climb")
     places_gained = leader_rank_climb if isinstance(leader_rank_climb, int) else 0
+    rank_climb = weights.rank_climb[1 if places_gained >= 3 else 0]
     rsi_values = [
         rsi
         for minutes in ("3", "5", "15")
@@ -992,13 +1004,16 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Live price alignment": (
             award(
-                6,
+                weights.live_price_alignment,
                 isinstance(drift, (int, float)) and isfinite(drift) and drift >= 0,
             ),
-            6,
+            weights.live_price_alignment,
         ),
         "Market breadth": (award(12, breadth.get("position") == position), 12),
-        "Flow agreement": (max(0, sum(votes.values()) - 1), 3),
+        "Flow agreement": (
+            weights.flow_agreement[sum(votes.values())],
+            weights.flow_agreement[-1],
+        ),
         "Book pressure": (award(9, votes["book_pressure"]), 9),
         "Recent tape": (
             award(6 if flow["tape_representative"] else 2, votes["recent_tape"]),
@@ -1007,7 +1022,10 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         "Symbol CVD": (award(3, votes["symbol_cvd"]), 3),
         "Open interest": (award(3, votes["open_interest"]), 3),
         "Completed candle trend": (award(5, confirmation["trend_aligned"]), 5),
-        "Confirmed swing": (award(3, pattern is not None), 3),
+        "Confirmed swing": (
+            award(weights.confirmed_swing, pattern is not None),
+            weights.confirmed_swing,
+        ),
         "One-hour trend quality": (
             award(2, quality.get("directional_efficiency_1h", -inf) >= 0.35)
             + award(2, quality.get("wick_share_1h", inf) <= MAX_WICK_SHARE_1H),
@@ -1035,8 +1053,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
         "Directional rank climb": (
-            award(3, places_gained >= 1) + award(3, places_gained >= 3),
-            6,
+            award(rank_climb, places_gained >= 1),
+            weights.rank_climb[-1],
         ),
         "Limited retreat from hourly extreme": (
             award(

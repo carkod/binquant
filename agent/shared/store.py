@@ -244,6 +244,43 @@ class WorkflowStore:
             ).fetchone()
         return float(row[0]) if row else None
 
+    @staticmethod
+    def read_entry_history(
+        path: Path, bot_ids: set[UUID]
+    ) -> dict[UUID, tuple[str, dict, dict | None]]:
+        """Read each created bot's proposal and linked assessment without initializing SQLite."""
+        with closing(connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                """
+                WITH outcomes AS (
+                    SELECT json_extract(decision, '$.proposal_id') AS proposal_id,
+                           json_extract(decision, '$.created_bot_id') AS created_bot_id,
+                           MAX(id) AS assessment_id
+                    FROM assessments
+                    WHERE json_extract(decision, '$.action')
+                          IN ('AUTO_APPROVED', 'AUTO_APPROVAL_FAILED')
+                    GROUP BY proposal_id, created_bot_id
+                )
+                SELECT requested.value, p.id, p.payload, a.evidence
+                FROM proposals AS p
+                JOIN json_each(?) AS requested
+                  ON requested.value = json_extract(p.payload, '$.created_bot_id')
+                LEFT JOIN outcomes AS o
+                  ON o.proposal_id = p.id AND o.created_bot_id = requested.value
+                LEFT JOIN assessments AS a ON a.id = o.assessment_id
+                ORDER BY a.id, p.rowid
+                """,
+                (json.dumps([str(bot_id) for bot_id in bot_ids]),),
+            )
+            return {
+                UUID(bot_id): (
+                    proposal_id,
+                    json.loads(payload),
+                    json.loads(evidence) if evidence is not None else None,
+                )
+                for bot_id, proposal_id, payload, evidence in rows
+            }
+
     def claim_panic_command(
         self,
         chat_id: int,

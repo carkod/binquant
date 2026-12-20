@@ -159,6 +159,25 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
+### Compare entry scores on completed trades
+
+```sh
+uv run python -m agent.entry.main analyze-scores \
+  --start 2026-12-19T00:00:00Z --end 2026-12-20T00:00:00Z
+```
+
+The command uses an inclusive start and exclusive end based on the recorded
+closing fill time. It reads `agent/entry.sqlite3` by default. Use `--database`
+to select a saved copy. Assessments older than seven days can be pruned.
+Score comparisons require saved evidence for all four flow votes, including
+open interest, which some older assessments lack.
+
+The JSON report compares score eligibility before the quote bonus and leverage
+after the recorded quote award. It evaluates the breadth flag independently and
+reports matched trades and unmatched bots separately. Estimated gross USDT P&L
+uses recorded fill prices, closing quantity and the saved contract multiplier.
+The summaries include and exclude the largest known loss among matched trades.
+
 Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts
 and includes the top five symbols with relative turnover strictly above 1×
 their 24h baseline when the activity snapshot is fresh. A turnover-only

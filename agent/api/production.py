@@ -188,6 +188,19 @@ class ProductionApi:
             and bot.pair.endswith("USDTM")
         ]
 
+    def completed_futures_bots(self) -> list[BotModel]:
+        """Read completed USDT futures bots for analysis by fill time."""
+        with production_errors("completed bot list read"):
+            # Apply the time window to closing fills locally, independent of bot dates.
+            bots = self.client.get_bots(status=Status.completed, include_closed=True)
+        return [
+            bot
+            for bot in bots
+            if bot.status == Status.completed
+            and bot.market_type == MarketType.FUTURES
+            and bot.pair.endswith("USDTM")
+        ]
+
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
         """
         Contract, order book, trade tape, 5m open interest and completed candles for one futures

@@ -2671,6 +2671,45 @@ def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     assert score["One-hour trend quality"] == {"earned": 4, "possible": 4}
 
 
+@pytest.mark.parametrize(
+    "votes,places,current_flow,proposed_flow,current_climb,proposed_climb",
+    [
+        (0, 0, 0, 0, 0, 0),
+        (1, -1, 0, 0, 0, 0),
+        (2, 1, 1, 1, 3, 2),
+        (3, 2, 2, 4, 3, 2),
+        (4, 3, 3, 5, 6, 4),
+    ],
+)
+def test_offline_score_weights(
+    reward_evidence,
+    votes,
+    places,
+    current_flow,
+    proposed_flow,
+    current_climb,
+    proposed_climb,
+):
+    from agent.entry.score_analysis import PROPOSED_WEIGHTS
+
+    confirmation = reward_evidence["entry_confirmation"]
+    for index, vote in enumerate(confirmation["votes"]):
+        confirmation["votes"][vote] = index < votes
+    reward_evidence["candidate"]["leader_rank_climb"] = places
+    current = entry_score_breakdown(reward_evidence)
+    proposed = entry_score_breakdown(reward_evidence, weights=PROPOSED_WEIGHTS)
+    for score in (current, proposed):
+        assert sum(row["possible"] for row in score.values()) == 100
+    assert current["Flow agreement"]["earned"] == current_flow
+    assert proposed["Flow agreement"]["earned"] == proposed_flow
+    assert current["Directional rank climb"]["earned"] == current_climb
+    assert proposed["Directional rank climb"]["earned"] == proposed_climb
+    assert current["Live price alignment"]["earned"] == 6
+    assert proposed["Live price alignment"]["earned"] == 5
+    assert current["Confirmed swing"]["earned"] == 3
+    assert proposed["Confirmed swing"]["earned"] == 4
+
+
 @pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 2), (4, 3)])
 def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     reward_evidence, votes, points
