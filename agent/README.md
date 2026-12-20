@@ -170,9 +170,9 @@ Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
-| Clean six-hour price crossings on 15m candles | 15 |
+| Clean six-hour price crossings on 15m candles | 13 |
 | Aligned live price versus the last completed candle | 6 |
-| Market breadth | 14 |
+| Market breadth | 12 |
 | Flow agreement (one point at two supporting votes, plus one per additional vote) | 3 |
 | Book pressure | 9 |
 | Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
@@ -181,7 +181,7 @@ Telegram shows earned and possible points in an expandable section.
 | Completed candle trend (5), confirmed swing (3) and one-hour trend quality (4) | 12 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
-| Climb on the 24h directional leaderboard (+1 for 1–2 places, +2 for 3 or more) | 2 |
+| Climb on the 24h directional leaderboard (+3 for 1–2 places, +6 for 3 or more) | 6 |
 | Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
 | Proposed entry near the executable quote | 1 |
 | Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |

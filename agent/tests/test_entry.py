@@ -581,10 +581,10 @@ def test_directional_leaderboard_rank(position, side, leader_field, leader_rank)
 @pytest.mark.parametrize(
     "old_rank,new_rank,gap_minutes,climb,points",
     [
-        (8, 7, 30, 1, 1),
-        (8, 6, 30, 2, 1),
-        (8, 5, 30, 3, 2),
-        (8, 1, 30, 7, 2),
+        (8, 7, 30, 1, 3),
+        (8, 6, 30, 2, 3),
+        (8, 5, 30, 3, 6),
+        (8, 1, 30, 7, 6),
         (8, 8, 30, 0, 0),
         (8, 9, 30, -1, 0),
         (None, 5, 30, None, 0),
@@ -628,7 +628,7 @@ def test_directional_rank_climb(
     assert candidate["leader_rank_climb"] == climb
     assert entry_score_breakdown(reward_evidence)["Directional rank climb"] == {
         "earned": points,
-        "possible": 2,
+        "possible": 6,
     }
     if climb is not None:
         assert (
@@ -2364,7 +2364,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
-    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
+    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 12)
     assert breakdown["Weekly report"]["earned"] == (
         2 if position == Position.long else 0
     )
@@ -2658,7 +2658,9 @@ def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     score = entry_score_breakdown(reward_evidence)
     assert sum(row["earned"] for row in score.values()) == 99
     assert sum(row["possible"] for row in score.values()) == 100
-    assert score["15m crossings"] == {"earned": 15, "possible": 15}
+    assert score["15m crossings"] == {"earned": 13, "possible": 13}
+    assert score["Market breadth"] == {"earned": 12, "possible": 12}
+    assert score["Directional rank climb"] == {"earned": 6, "possible": 6}
     assert score["Book pressure"] == {"earned": 9, "possible": 9}
     assert score["Recent tape"] == {"earned": 6, "possible": 6}
     assert score["Symbol CVD"] == {"earned": 3, "possible": 3}

@@ -987,8 +987,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
 
     awards = {
         "15m crossings": (
-            award(15, counts.get("15") in range(PRICE_CROSSING_REWARD_LIMIT)),
-            15,
+            award(13, counts.get("15") in range(PRICE_CROSSING_REWARD_LIMIT)),
+            13,
         ),
         "Live price alignment": (
             award(
@@ -997,7 +997,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             ),
             6,
         ),
-        "Market breadth": (award(14, breadth.get("position") == position), 14),
+        "Market breadth": (award(12, breadth.get("position") == position), 12),
         "Flow agreement": (max(0, sum(votes.values()) - 1), 3),
         "Book pressure": (award(9, votes["book_pressure"]), 9),
         "Recent tape": (
@@ -1035,8 +1035,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
         "Directional rank climb": (
-            award(1, places_gained >= 1) + award(1, places_gained >= 3),
-            2,
+            award(3, places_gained >= 1) + award(3, places_gained >= 3),
+            6,
         ),
         "Limited retreat from hourly extreme": (
             award(
