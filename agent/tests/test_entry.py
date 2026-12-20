@@ -2665,13 +2665,13 @@ def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     assert score["Recent tape"] == {"earned": 6, "possible": 6}
     assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
     assert score["Open interest"] == {"earned": 3, "possible": 3}
-    assert score["Flow agreement"] == {"earned": 3, "possible": 3}
+    assert score["Flow agreement"] == {"earned": 4, "possible": 4}
     assert score["Completed candle trend"] == {"earned": 5, "possible": 5}
     assert score["Confirmed swing"] == {"earned": 3, "possible": 3}
     assert score["One-hour trend quality"] == {"earned": 4, "possible": 4}
 
 
-@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 2), (4, 3)])
+@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 4), (4, 4)])
 def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     reward_evidence, votes, points
 ):
@@ -2679,7 +2679,7 @@ def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     for index, name in enumerate(flow_votes):
         flow_votes[name] = index < votes
     score = entry_score_breakdown(reward_evidence)
-    assert score["Flow agreement"] == {"earned": points, "possible": 3}
+    assert score["Flow agreement"] == {"earned": points, "possible": 4}
 
 
 def test_relative_turnover_does_not_change_the_score(reward_evidence):
@@ -2720,7 +2720,7 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
 
 @pytest.mark.parametrize(
     "drift,points",
-    [(0.0, 6), (-0.1, 0), (0.1, 6), (None, 0)],
+    [(0.0, 5), (-0.1, 0), (0.1, 5), (None, 0)],
 )
 def test_live_price_alignment_requires_supportive_drift(reward_evidence, drift, points):
     reward_evidence["price_crossings"]["counts"] = {"15": None}

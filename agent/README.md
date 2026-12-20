@@ -171,9 +171,9 @@ Telegram shows earned and possible points in an expandable section.
 | Evidence | Maximum points |
 | --- | ---: |
 | Clean six-hour price crossings on 15m candles | 13 |
-| Aligned live price versus the last completed candle | 6 |
+| Aligned live price versus the last completed candle | 5 |
 | Market breadth | 12 |
-| Flow agreement (one point at two supporting votes, plus one per additional vote) | 3 |
+| Flow agreement (one point at two supporting votes, four points at three or four) | 4 |
 | Book pressure | 9 |
 | Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
 | Symbol CVD | 3 |

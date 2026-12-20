@@ -41,8 +41,8 @@ point. Missing or stale history gives no vote. `market_activity` reports
 relative turnover and price change from Binbot's latest stored 15m boundary
 for candidate selection and context. Entry requires two votes from book
 pressure, tape, CVD and open interest. Flow agreement earns one point at two
-votes and one point for each additional vote, up to three points. Supporting
-book pressure earns nine points.
+supporting votes and four points at three or four supporting votes. Supporting
+book pressure earns nine points. Aligned live price earns five points.
 
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,

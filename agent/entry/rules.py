@@ -922,6 +922,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     breadth = evidence["entry_breadth"]
     confirmation = evidence["entry_confirmation"]
     votes = confirmation["votes"]
+    agreeing_votes = sum(votes.values())
     counts = evidence["price_crossings"]["counts"]
     quality = evidence["trend_quality"]
     action = evidence["price_action_quality"]
@@ -992,13 +993,16 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Live price alignment": (
             award(
-                6,
+                5,
                 isinstance(drift, (int, float)) and isfinite(drift) and drift >= 0,
             ),
-            6,
+            5,
         ),
         "Market breadth": (award(12, breadth.get("position") == position), 12),
-        "Flow agreement": (max(0, sum(votes.values()) - 1), 3),
+        "Flow agreement": (
+            award(1, agreeing_votes >= 2) + award(3, agreeing_votes >= 3),
+            4,
+        ),
         "Book pressure": (award(9, votes["book_pressure"]), 9),
         "Recent tape": (
             award(6 if flow["tape_representative"] else 2, votes["recent_tape"]),
