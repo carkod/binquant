@@ -129,7 +129,7 @@ def saved_evidence():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("count,points", [(2, 15), (3, 0)])
+@pytest.mark.parametrize("count,points", [(2, 13), (3, 0)])
 async def test_a_passing_candidate_saves_its_crossing_result_and_can_be_submitted(
     config, tmp_path, monkeypatch, count, points
 ):

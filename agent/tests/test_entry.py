@@ -581,10 +581,10 @@ def test_directional_leaderboard_rank(position, side, leader_field, leader_rank)
 @pytest.mark.parametrize(
     "old_rank,new_rank,gap_minutes,climb,points",
     [
-        (8, 7, 30, 1, 1),
-        (8, 6, 30, 2, 1),
-        (8, 5, 30, 3, 2),
-        (8, 1, 30, 7, 2),
+        (8, 7, 30, 1, 3),
+        (8, 6, 30, 2, 3),
+        (8, 5, 30, 3, 6),
+        (8, 1, 30, 7, 6),
         (8, 8, 30, 0, 0),
         (8, 9, 30, -1, 0),
         (None, 5, 30, None, 0),
@@ -628,7 +628,7 @@ def test_directional_rank_climb(
     assert candidate["leader_rank_climb"] == climb
     assert entry_score_breakdown(reward_evidence)["Directional rank climb"] == {
         "earned": points,
-        "possible": 2,
+        "possible": 6,
     }
     if climb is not None:
         assert (
@@ -2357,14 +2357,14 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert sum(item["possible"] for item in breakdown.values()) == 100
-    assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
+    assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert evidence["market_activity"]["relative_turnover"] == 1.2
     assert "Relative turnover" not in breakdown
     assert evidence["open_interest"]["agrees"] is True
     assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
-    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
+    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 12)
     assert breakdown["Weekly report"]["earned"] == (
         2 if position == Position.long else 0
     )
@@ -2372,7 +2372,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     if opposing_flow_and_thin_book:
         assert breakdown["Symbol CVD"]["earned"] == 0
         assert breakdown["Displayed depth"]["earned"] == 0
-        assert breakdown["Book pressure"]["earned"] == 7
+        assert breakdown["Book pressure"]["earned"] == 9
     assert evidence["entry_confirmation"]["agreeing"] >= 2
     assert evidence["trend_quality"]["window_minutes"] == 60
     assert evidence["trend_quality"]["directional_efficiency_1h"] == 1
@@ -2658,9 +2658,17 @@ def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     score = entry_score_breakdown(reward_evidence)
     assert sum(row["earned"] for row in score.values()) == 99
     assert sum(row["possible"] for row in score.values()) == 100
-    assert score["15m crossings"] == {"earned": 15, "possible": 15}
-    assert score["Book pressure"] == {"earned": 7, "possible": 7}
+    assert score["15m crossings"] == {"earned": 13, "possible": 13}
+    assert score["Market breadth"] == {"earned": 12, "possible": 12}
+    assert score["Directional rank climb"] == {"earned": 6, "possible": 6}
+    assert score["Book pressure"] == {"earned": 9, "possible": 9}
+    assert score["Recent tape"] == {"earned": 6, "possible": 6}
+    assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
+    assert score["Open interest"] == {"earned": 3, "possible": 3}
     assert score["Flow agreement"] == {"earned": 3, "possible": 3}
+    assert score["Completed candle trend"] == {"earned": 5, "possible": 5}
+    assert score["Confirmed swing"] == {"earned": 3, "possible": 3}
+    assert score["One-hour trend quality"] == {"earned": 4, "possible": 4}
 
 
 @pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 2), (4, 3)])
