@@ -4,16 +4,19 @@ import asyncio
 import json
 import logging
 import re
-from decimal import Decimal
 from functools import partial
-from math import isclose, isfinite
+from math import isfinite
 from time import time
 
 from aiohttp import ClientError
 from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
     GetPositionListData,
 )
-from pybinbot import Position, Status, ceil_price_to_tick, floor_price_to_tick
+from pybinbot import (
+    EntryMode,
+    Position,
+    Status,
+)
 from telegram import Bot
 
 from agent.shared.models import MarketObservation
@@ -48,7 +51,12 @@ from agent.entry.rules import (
     validate_ranking,
     weekly_report_evidence,
 )
-from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
+from agent.entry.sizing import (
+    check_entry_risk_cap,
+    estimate_entry_risk,
+    projected_stop_price,
+    recheck_entry_price,
+)
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import (
     build_market_context,
@@ -66,7 +74,6 @@ from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
     MARKET_ACTIVITY_DEADLINE_SECONDS,
-    MAX_ENTRY_STOP_RISK_USDT,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -189,18 +196,24 @@ async def auto_approve_entry(
             "created_bot_id": str(opened.id),
         },
     )
+    outcome = (
+        "conditional limit submitted"
+        if proposal.parameters.entry_mode == EntryMode.conditional_limit
+        else "bot activated"
+    )
     await asyncio.to_thread(
         api.log,
         opened.id,
-        f"Entry proposal {proposal.id} auto-approved; bot activated",
+        f"Entry proposal {proposal.id} auto-approved; {outcome}",
     )
     try:
         await send_auto_entry_notice(
             telegram_bot,
             config,
             proposal,
-            status_line="✅ AUTO-APPROVED · bot activated",
+            status_line=f"✅ AUTO-APPROVED · {outcome}",
             bot_id=str(opened.id),
+            entry_expires_at=opened.entry_expires_at,
         )
     except Exception as error:
         logger.warning(
@@ -571,7 +584,12 @@ async def prepare_entries(
                         ),
                         range_intervals=ENTRY_STOP_TIMEFRAMES,
                     )
-                    if pullback["hold"]:
+                    evidence["entry_modes"] = (
+                        ["conditional_limit"]
+                        if pullback["hold"]
+                        else ["immediate", "conditional_limit"]
+                    )
+                    if pullback["hold"] and "stretch_limit" not in pullback:
                         blockers.append(
                             "Wait for a completed 5m pullback and resumption near the live quote"
                         )
@@ -723,7 +741,7 @@ async def build_entry_proposal(
     evidence: dict,
 ) -> EntryProposal:
     assert (
-        decision.entry_price is not None
+        decision.entry_mode is not None
         and decision.invalidation_price is not None
         and decision.trailing_profit is not None
         and decision.trailing_deviation is not None
@@ -731,6 +749,25 @@ async def build_entry_proposal(
     pullback = evidence.get("entry_pullback")
     if pullback is None:
         raise EntryRiskHold("Prepare fresh evidence with the 5m pullback check")
+    if pullback["hold"] and decision.entry_mode == "immediate":
+        raise EntryRiskHold("Wait for a pullback or choose a conditional limit")
+    if pullback["hold"] and "stretch_limit" not in pullback:
+        raise EntryRiskHold(
+            "The 5m setup does not support a conditional pullback entry"
+        )
+    reference_price = decision.entry_price
+    if reference_price is None:
+        reference_price = await asyncio.to_thread(
+            api.entry_executable_quote, symbol, position
+        )
+        if (
+            reference_price is None
+            or not isfinite(reference_price)
+            or reference_price <= 0
+        ):
+            raise EntryRiskHold(
+                "A fresh executable quote is required for immediate entry"
+            )
     direction = position_direction(position)
     initial_stop = decision.invalidation_price
     if decision.stop_anchor is None:
@@ -739,8 +776,14 @@ async def build_entry_proposal(
         api.entry_parameters,
         symbol,
         position,
-        decision.entry_price,
+        reference_price,
         initial_stop,
+        entry_mode=EntryMode(decision.entry_mode),
+        entry_expires_at=(
+            decision.entry_expires_at
+            if "entry_expires_at" in decision.model_fields_set
+            else None
+        ),
         trailing_profit=decision.trailing_profit,
         trailing_deviation=decision.trailing_deviation,
         futures_leverage=entry_leverage_for_score(decision.score),
@@ -751,22 +794,38 @@ async def build_entry_proposal(
         available_funds = None
     if available_funds is None:
         raise EntryRiskHold("Available USDT margin is unknown")
-    assert parameters.entry_price is not None
-    # Binbot reconstructs the trigger from the saved percentage and snaps it
-    # outward. Use decimal arithmetic so an exact tick stays on its boundary.
-    actual_stop = float(
-        Decimal(str(parameters.entry_price))
-        * (1 - direction * Decimal(str(parameters.stop_loss)) / 100)
-    )
+    if parameters.entry_price is not None:
+        reference_price = parameters.entry_price
     tick_size = (evidence.get("contract") or {}).get("tickSize")
-    if isinstance(tick_size, (int, float)) and isfinite(tick_size) and tick_size > 0:
-        snap_stop = floor_price_to_tick if direction > 0 else ceil_price_to_tick
-        try:
-            actual_stop = snap_stop(actual_stop, tick_size)
-        except ValueError as error:
-            raise EntryRiskHold(
-                "Planned stop cannot be placed on the exchange tick grid"
-            ) from error
+    if (
+        not isinstance(tick_size, (int, float))
+        or not isfinite(tick_size)
+        or tick_size <= 0
+    ):
+        tick_size = None
+    actual_stop = projected_stop_price(
+        reference_price, parameters.stop_loss, direction, tick_size
+    )
+    stop_boundary = None
+    if decision.entry_mode == "immediate":
+        anchor = decision.stop_anchor
+        interval, opened_at = (
+            (anchor.interval_minutes, anchor.open_time_ms)
+            if anchor is not None
+            else (5, pullback.get("anchor_open_time_ms"))
+        )
+        stop_boundary = next(
+            (
+                row[3 if direction > 0 else 2]
+                for row in evidence["candles"]
+                .get(str(interval), {})
+                .get("recent_candles", ())
+                if row[0] == opened_at
+            ),
+            None,
+        )
+        if stop_boundary is None:
+            raise EntryRiskHold("Immediate entry requires a verified stop anchor")
     breakdown = evidence.get("score_breakdown", {}).copy()
     score = decision.score
     if ENTRY_QUOTE_SCORE_FACTOR in breakdown:
@@ -779,7 +838,7 @@ async def build_entry_proposal(
             quote = None
         proximity = entry_quote_proximity(
             quote,
-            parameters.entry_price,
+            reference_price,
             tick_size,
         )
         points = int(proximity.get("within_tolerance", False))
@@ -799,27 +858,27 @@ async def build_entry_proposal(
         trigger=pullback.get("trigger"),
         max_chase=pullback.get("max_chase"),
         stretch_limit=pullback.get("stretch_limit"),
+        requires_pullback=pullback["hold"],
+        stop_boundary=stop_boundary,
+        tick_size=tick_size,
     )
-    if estimated_risk > MAX_ENTRY_STOP_RISK_USDT and not isclose(
-        estimated_risk, MAX_ENTRY_STOP_RISK_USDT
-    ):
-        raise EntryRiskHold(
-            f"Estimated loss at the planned stop ({estimated_risk:.2f} USDT) "
-            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} USDT)"
-        )
+    check_entry_risk_cap(estimated_risk)
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,
         score=score,
         available_funds=available_funds,
-        entry_price=parameters.entry_price,
+        entry_price=reference_price,
         invalidation_price=actual_stop,
         risk_stop=actual_stop,
+        stop_boundary=stop_boundary,
+        tick_size=tick_size,
         estimated_risk=estimated_risk,
         risk_budget=ENTRY_RISK_USDT,
         trigger=pullback.get("trigger"),
         max_chase=pullback.get("max_chase"),
         stretch_limit=pullback.get("stretch_limit"),
+        requires_pullback=pullback["hold"],
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
         score_breakdown=breakdown,
@@ -851,7 +910,9 @@ async def submit_entry(
         decision = decision.model_copy(
             update={
                 "action": "HOLD",
+                "entry_mode": None,
                 "entry_price": None,
+                "entry_expires_at": None,
                 "invalidation_price": None,
                 "stop_anchor": None,
                 "trailing_profit": None,
@@ -891,13 +952,16 @@ async def submit_entry(
             raise ValueError("Entry evidence is blocked or stale; prepare again")
         evidence["eligible_until"] = eligible_until
         assert (
-            decision.entry_price is not None
+            decision.entry_mode is not None
             and decision.invalidation_price is not None
             and decision.trailing_profit is not None
             and decision.trailing_deviation is not None
         )
         direction = position_direction(Position(candidate["position"]))
-        if (decision.entry_price - decision.invalidation_price) * direction <= 0:
+        if (
+            decision.entry_price is not None
+            and (decision.entry_price - decision.invalidation_price) * direction <= 0
+        ):
             raise ValueError(
                 "Invalidation must be below a long entry or above a short entry"
             )
@@ -915,6 +979,12 @@ async def submit_entry(
         # Build everything that can fail before ENTER is persisted, so a
         # decision that cannot be executed is never recorded as an entry.
         try:
+            if (
+                "entry_expires_at" in decision.model_fields_set
+                and decision.entry_expires_at is not None
+                and decision.entry_expires_at <= time() * 1000
+            ):
+                raise EntryRiskHold("The conditional entry deadline has passed")
             if issue := stop_anchor_issue(
                 evidence, Position(candidate["position"]), decision
             ):

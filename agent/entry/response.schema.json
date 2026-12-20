@@ -62,6 +62,21 @@
       "title": "Score",
       "type": "integer"
     },
+    "entry_mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "immediate",
+            "conditional_limit"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Entry Mode"
+    },
     "entry_price": {
       "anyOf": [
         {
@@ -73,6 +88,19 @@
         }
       ],
       "title": "Entry Price"
+    },
+    "entry_expires_at": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional conditional limit deadline in Unix milliseconds",
+      "title": "Entry Expires At"
     },
     "invalidation_price": {
       "anyOf": [
@@ -129,7 +157,9 @@
     "reason",
     "action",
     "score",
+    "entry_mode",
     "entry_price",
+    "entry_expires_at",
     "invalidation_price",
     "stop_anchor",
     "trailing_profit",

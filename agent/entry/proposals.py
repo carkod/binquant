@@ -1,5 +1,6 @@
 """Compact entry notices and validated entry parameters."""
 
+from datetime import UTC, datetime
 from html import escape
 from math import isfinite
 from time import time
@@ -7,7 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from pybinbot import BotBase, Position
+from pybinbot import BotBase, EntryMode, Position
 from telegram import Bot
 from telegram.error import TelegramError
 
@@ -27,11 +28,14 @@ class EntryProposal(BaseModel):
     entry_price: float = Field(gt=0)
     invalidation_price: float = Field(gt=0)
     risk_stop: float | None = Field(default=None, gt=0)
+    stop_boundary: float | None = Field(default=None, gt=0)
+    tick_size: float | None = Field(default=None, gt=0)
     risk_budget: float | None = Field(default=None, gt=0)
     estimated_risk: float | None = Field(default=None, gt=0)
     trigger: float | None = Field(default=None, gt=0)
     max_chase: float | None = Field(default=None, gt=0)
     stretch_limit: float | None = Field(default=None, gt=0)
+    requires_pullback: bool = False
     created_at: float = Field(default_factory=time)
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -192,6 +196,7 @@ def entry_message_text(
     *,
     status_line: str | None = None,
     bot_id: str | None = None,
+    entry_expires_at: float | None = None,
 ) -> str:
     p = proposal.parameters
     link = (
@@ -222,12 +227,32 @@ def entry_message_text(
             and p.fiat_order_size > proposal.available_funds
             else []
         ),
-        f"• <b>Entry</b>: {proposal.entry_price:g}",
-        f"• <b>Invalidation</b>: {proposal.invalidation_price:g}",
+        f"• <b>Entry mode</b>: {EntryMode(p.entry_mode).value}",
+        (
+            f"• <b>Entry limit</b>: {proposal.entry_price:g}"
+            if p.entry_mode == EntryMode.conditional_limit
+            else f"• <b>Entry reference</b>: {proposal.entry_price:g} (immediate)"
+        ),
+        *(
+            [
+                "• <b>Entry expires</b>: "
+                + datetime.fromtimestamp(entry_expires_at / 1000, UTC).strftime(
+                    "%Y-%m-%d %H:%M:%S UTC"
+                )
+            ]
+            if p.entry_mode == EntryMode.conditional_limit
+            and entry_expires_at is not None
+            else []
+        ),
+        f"• <b>Estimated stop</b>: {proposal.invalidation_price:g} (fill-relative)",
         f"• <b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
         *(
             [
-                f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
+                (
+                    f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
+                    if p.entry_mode == EntryMode.conditional_limit
+                    else f"• <b>Estimated loss at stop</b>: {proposal.estimated_risk:.2f} USDT"
+                )
             ]
             if proposal.estimated_risk is not None and proposal.risk_stop is not None
             else []
@@ -269,10 +294,17 @@ async def send_auto_entry_notice(
     *,
     status_line: str,
     bot_id: str | None = None,
+    entry_expires_at: float | None = None,
 ) -> None:
     await send_html_message(
         bot,
         config.chat_id,
-        entry_message_text(config, proposal, status_line=status_line, bot_id=bot_id),
+        entry_message_text(
+            config,
+            proposal,
+            status_line=status_line,
+            bot_id=bot_id,
+            entry_expires_at=entry_expires_at,
+        ),
         None,
     )

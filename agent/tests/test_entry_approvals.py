@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pybinbot import AutotradeSettingsSchema, BotResponse, Status
+from pybinbot import AutotradeSettingsSchema, BotResponse, EntryMode, Status
 from requests import Timeout
 from telegram.error import NetworkError
 
@@ -73,6 +73,13 @@ def test_entry_that_fits_exactly_one_lot_is_accepted(risk_api, bot):
 
 
 def test_quote_leaving_pullback_range_prevents_creation(risk_api, entry_proposal):
+    entry_proposal = entry_proposal.model_copy(
+        update={
+            "parameters": entry_proposal.parameters.model_copy(
+                update={"entry_mode": EntryMode.immediate, "entry_price": None}
+            )
+        }
+    )
     risk_api.entry_executable_quote.return_value = 102
     proposal = entry_proposal.model_copy(
         update={"risk_stop": 95, "trigger": 100, "max_chase": 1}
@@ -90,9 +97,21 @@ def test_quote_leaving_pullback_range_prevents_creation(risk_api, entry_proposal
 def test_quote_leaving_pullback_range_after_creation_prevents_activation(
     risk_api, entry_proposal
 ):
+    entry_proposal = entry_proposal.model_copy(
+        update={
+            "parameters": entry_proposal.parameters.model_copy(
+                update={"entry_mode": EntryMode.immediate, "entry_price": None}
+            )
+        }
+    )
     risk_api.entry_executable_quote.side_effect = [100, 102]
     proposal = entry_proposal.model_copy(
         update={"risk_stop": 95, "trigger": 100, "max_chase": 1}
+    )
+    risk_api.client.create_bot.return_value.data = (
+        risk_api.client.create_bot.return_value.data.model_copy(
+            update={"entry_mode": EntryMode.immediate, "entry_price": None}
+        )
     )
     pinned = Mock()
     with pytest.raises(UnconfirmedWriteError, match="Entry is unconfirmed"):
@@ -121,7 +140,11 @@ def test_unconfirmed_entry_rejects_a_quote_past_the_stretch_limit(
 ):
     risk_api.entry_executable_quote.return_value = quote
     parameters = entry_proposal.parameters.model_copy(
-        update={"position": position, "entry_price": 100}
+        update={
+            "position": position,
+            "entry_mode": EntryMode.immediate,
+            "entry_price": None,
+        }
     )
     with pytest.raises(EntryRiskHold, match="past the 5m stretch limit"):
         estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=limit)
@@ -138,9 +161,21 @@ def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
 def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
     risk_api, entry_proposal
 ):
+    entry_proposal = entry_proposal.model_copy(
+        update={
+            "parameters": entry_proposal.parameters.model_copy(
+                update={"entry_mode": EntryMode.immediate, "entry_price": None}
+            )
+        }
+    )
     risk_api.entry_executable_quote.side_effect = [100, 101]
     proposal = entry_proposal.model_copy(
         update={"risk_stop": 95, "stretch_limit": 100.5}
+    )
+    risk_api.client.create_bot.return_value.data = (
+        risk_api.client.create_bot.return_value.data.model_copy(
+            update={"entry_mode": EntryMode.immediate, "entry_price": None}
+        )
     )
     pinned = Mock()
     with pytest.raises(UnconfirmedWriteError, match="Entry is unconfirmed"):
@@ -268,7 +303,7 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     assert p.fiat_order_size == 10
     assert p.futures_leverage == 2
     assert p.entry_price == 100
-    assert p.entry_mode == "immediate"
+    assert p.entry_mode == "conditional_limit"
     assert p.stop_loss == 4
     assert p.trailing is True
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
@@ -304,11 +339,11 @@ def test_long_levels_snap_to_the_stored_tick_without_shortening_the_stop(entry_a
         trailing_profit=3.6049,
         trailing_deviation=1.2051,
     )
-    # Long: entry rounds up to 100.124 and invalidation down to 96.987, so the
-    # distance grows to 3.137. 3.137 / 100.124 = 3.1331% -> 3.14 (rounded up).
+    # Long: the limit rounds down to 100.123 and invalidation down to 96.987.
+    # The saved percentage rounds outward: 3.136 / 100.123 = 3.1321% -> 3.14.
     assert p.stop_loss == 3.14
-    # Binbot anchors the entry band and the planned invalidation on this price.
-    assert p.entry_price == 100.124
+    # Binbot submits this exact tick-aligned limit.
+    assert p.entry_price == 100.123
     # Trailing percentages round down to two decimals with pybinbot's round_numbers.
     assert p.trailing_profit == 3.6 and p.trailing_deviation == 1.2
 
@@ -323,8 +358,8 @@ def test_short_levels_round_the_opposite_way(entry_api):
         trailing_profit=3,
         trailing_deviation=1,
     )
-    # Short: entry rounds down to 100.123 and invalidation up to 103.201.
-    # 3.078 / 100.123 = 3.0742% -> 3.08, so the stop is never tighter.
+    # Short: the limit rounds up to 100.124 and invalidation up to 103.201.
+    # 3.077 / 100.124 = 3.0732% -> 3.08, so the stop is never tighter.
     assert p.stop_loss == 3.08
 
 
@@ -408,7 +443,8 @@ async def test_compact_entry_message_has_terms_without_action_buttons(
     assert message["text"] == (
         '<b>🔔 <a href="https://production.example/bots/futures/new/XBTUSDTM">XBTUSDTM</a> · LONG</b>\n'
         "<b>Score</b>: 58/100\n\n"
-        "• <b>Available funds</b>: 100 USDT\n• <b>Entry</b>: 100\n• <b>Invalidation</b>: 97\n"
+        "• <b>Available funds</b>: 100 USDT\n• <b>Entry mode</b>: conditional_limit\n"
+        "• <b>Entry limit</b>: 100\n• <b>Estimated stop</b>: 97 (fill-relative)\n"
         "• <b>Margin</b>: 10 USDT · <b>2x</b>\n• <b>Trailing</b>: on\n• <b>stop_loss</b>: 3%\n"
         "• <b>trailing_profit</b>: 3.6%\n• <b>trailing_deviation</b>: 1.2%\n"
         '<a href="https://production.example/bots/futures/new/XBTUSDTM">Open dashboard</a>'

@@ -23,6 +23,7 @@ from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req 
 from pybinbot import (
     BotBase,
     BotModel,
+    EntryMode,
     ExchangeId,
     KucoinFutures,
     KucoinKlineIntervals,
@@ -252,22 +253,24 @@ class ProductionApi:
         entry: float,
         invalidation: float,
         *,
+        entry_mode: EntryMode = EntryMode.conditional_limit,
+        entry_expires_at: int | None = None,
         futures_leverage: int | None = None,
         trailing_profit: float,
         trailing_deviation: float,
     ) -> BotBase:
-        """Reuse account sizing and leverage; protection comes from the skill.
+        """Build an explicit limit or an immediate entry with a quote reference.
 
-        The snapped entry is sent as ``entry_price``: Binbot anchors its fresh
-        order-book entry on it, rejects the entry once the book has crossed the
-        invalidation, and keeps the stop at the invalidation after the fill.
+        Immediate entries use ``entry`` only to calculate the stop percentage;
+        Binbot receives no entry price. Conditional entries send a tick-aligned
+        limit. Both modes measure the saved stop percentage from the actual fill.
 
         Entry and invalidation are snapped to the tick stored in Binbot's symbol
-        table, which is re-ingested from KuCoin. They round away from each other,
-        so the stop distance is never shorter than decided. Trailing percentages are
+        table, which is re-ingested from KuCoin. Limits round toward a better
+        fill; invalidation rounds outward. Trailing percentages are
         rounded down to two decimals with pybinbot's ``round_numbers``. The stop
-        percentage rounds up, so the effective stop never lands inside the
-        invalidation the caller validated against the anchor wick.
+        percentage rounds up so the reference stop stays beyond the chosen
+        invalidation. The actual fill determines the final stop price.
         """
         trailing_profit = round_numbers(trailing_profit, PERCENT_DECIMALS)
         trailing_deviation = round_numbers(trailing_deviation, PERCENT_DECIMALS)
@@ -284,16 +287,25 @@ class ProductionApi:
             raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0 or invalidation <= 0:
             raise ValueError("Entry margin and price must be positive")
+        if entry_expires_at is not None:
+            if entry_mode != EntryMode.conditional_limit:
+                raise ValueError("Only conditional limits can specify an entry expiry")
+            if entry_expires_at <= time() * 1000:
+                raise EntryRiskHold("The conditional entry deadline has passed")
         direction = position_direction(position)
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry invalidation is on the wrong side")
         tick_size = resolve_tick_size(None, metadata.price_precision)
         if direction > 0:
-            entry = ceil_price_to_tick(entry, tick_size)
+            if entry_mode == EntryMode.conditional_limit:
+                entry = floor_price_to_tick(entry, tick_size)
             invalidation = floor_price_to_tick(invalidation, tick_size)
         else:
-            entry = floor_price_to_tick(entry, tick_size)
+            if entry_mode == EntryMode.conditional_limit:
+                entry = ceil_price_to_tick(entry, tick_size)
             invalidation = ceil_price_to_tick(invalidation, tick_size)
+        if (entry - invalidation) * direction <= 0:
+            raise ValueError("Entry and invalidation coincide after tick rounding")
         # Exact decimal arithmetic: as floats, a stop that is exactly 2% away can
         # come out as 2.0000000000000004 and ceil to 2.01.
         stop_loss = float(
@@ -303,13 +315,12 @@ class ProductionApi:
                 * 100
             ).quantize(Decimal(1).scaleb(-PERCENT_DECIMALS), rounding=ROUND_CEILING)
         )
-        return BotBase(
+        bot = BotBase(
             pair=symbol,
             name=ENTRY_BOT_NAME,
             mode="autotrade",
             market_type=MarketType.FUTURES,
             position=Position(position),
-            entry_price=entry,
             fiat="USDT",
             quote_asset=QuoteAssets.USDT,
             fiat_order_size=settings.base_order_size,
@@ -322,6 +333,12 @@ class ProductionApi:
             close_condition=settings.close_condition,
             dynamic_trailing=True,
         )
+        if entry_mode == EntryMode.conditional_limit:
+            bot.entry_price = entry
+            if entry_expires_at is not None:
+                bot.entry_expires_at = entry_expires_at
+        bot.entry_mode = entry_mode
+        return bot
 
     def entry_required_margin(self) -> float:
         """Read the same unleveraged margin used by entry_parameters."""
@@ -373,6 +390,8 @@ class ProductionApi:
         validate_risk: Callable[[], None] | None = None,
     ) -> BotModel:
         """Create then activate the validated payload once through BinbotApi."""
+        if "entry_expires_at" in parameters.model_fields_set:
+            expires_at = min(expires_at, parameters.entry_expires_at / 1000)
         if (
             parameters.name != ENTRY_BOT_NAME
             or parameters.market_type != MarketType.FUTURES
@@ -418,11 +437,19 @@ class ProductionApi:
                 raise ProductionApiError("Created bot identity could not be confirmed")
             bot_id = response.data.id
             on_created(bot_id)
+            if (
+                "entry_expires_at" in parameters.model_fields_set
+                and response.data.entry_expires_at != parameters.entry_expires_at
+            ):
+                raise ProductionApiError(
+                    "Created bot expiry differs from the decision; inactive bot retained for inspection"
+                )
             for field in (
                 "pair",
                 "position",
                 "name",
                 "market_type",
+                "entry_mode",
                 "entry_price",
                 "fiat_order_size",
                 "futures_leverage",

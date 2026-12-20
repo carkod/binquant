@@ -16,6 +16,7 @@ from pybinbot import (
     OpenInterestHistoryPoint,
     Position,
     BotBase,
+    EntryMode,
 )
 from pydantic import ValidationError
 from telegram.error import TimedOut
@@ -77,7 +78,10 @@ def mock_entry_parameters(api, monkeypatch):
             pair=symbol,
             market_type="FUTURES",
             position=position,
-            entry_price=entry,
+            entry_mode=protection.get("entry_mode", EntryMode.conditional_limit),
+            entry_price=entry
+            if protection.get("entry_mode") != EntryMode.immediate
+            else None,
             fiat="USDT",
             quote_asset="USDT",
             fiat_order_size=10,
@@ -1138,16 +1142,20 @@ def prepared(tmp_path, monkeypatch):
     api = Mock()
     api.active_futures_bots.return_value = []
     mock_entry_parameters(api, monkeypatch)
-    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
     store = WorkflowStore(tmp_path / "state.sqlite3")
     return api, store, evidence
 
 
-def decision(action="ENTER", entry=100, invalidation=95):
+def decision(action="ENTER", entry=100, invalidation=95, mode="conditional_limit"):
     return EntryDecision(
         action=action,
         score=80,
+        entry_mode=mode if action == "ENTER" else None,
         entry_price=entry,
+        entry_expires_at=None,
         invalidation_price=invalidation,
         stop_anchor=StopAnchor(interval_minutes=5, open_time_ms=ANCHOR_OPEN_MS)
         if action == "ENTER"
@@ -1314,6 +1322,7 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
     monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
     evidence["entry_structure"] = {"second_swing_price": 94}
     evidence["entry_pullback"] = {
+        "hold": False,
         "initial_stop": 98,
         "trigger": 99.5,
         "max_chase": 1,
@@ -1338,6 +1347,9 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
         trigger=99.5,
         max_chase=1,
         stretch_limit=None,
+        requires_pullback=False,
+        stop_boundary=None,
+        tick_size=None,
     )
 
 
@@ -1697,7 +1709,9 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
     config, prepared, monkeypatch
 ):
     api, store, evidence = prepared
-    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     parameters = api.entry_parameters(
         SYMBOL,
@@ -1727,7 +1741,8 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
     api.open_entry.assert_called_once()
     assert api.open_entry.call_args.args[1] == STAMP + 120
     message = telegram.send_message.await_args.kwargs
-    assert "AUTO-APPROVED · bot activated" in message["text"]
+    assert "AUTO-APPROVED · conditional limit submitted" in message["text"]
+    assert "• <b>Entry expires</b>: 2026-12-02 12:15:00 UTC" in message["text"]
     assert message["reply_markup"] is None
     assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
 
@@ -1735,7 +1750,7 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
 @pytest.mark.asyncio
 async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, prepared):
     api, store, evidence = prepared
-    opened = SimpleNamespace(id=uuid4())
+    opened = SimpleNamespace(id=uuid4(), entry_expires_at=(STAMP + 900) * 1000)
 
     def slow_open(*_args):
         sleep(0.05)
@@ -1786,7 +1801,9 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     assert "AUTO-APPROVED" in message["text"]
     assert "• <b>Available funds</b>: 100 USDT" in message["text"]
     assert message["text"].index("Score") < message["text"].index("Available funds")
-    assert message["text"].startswith("<b>✅ AUTO-APPROVED · bot activated</b>")
+    assert message["text"].startswith(
+        "<b>✅ AUTO-APPROVED · conditional limit submitted</b>"
+    )
     assert f">{SYMBOL}</a> · LONG</b>" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]
     assert "<b>3x</b>" in message["text"]
@@ -1974,10 +1991,12 @@ def test_decision_prices_must_be_finite_and_match_action():
 def test_published_entry_schema_matches_validation_contract():
     from agent.shared.config import AGENT_DIR
 
-    assert (
-        json.loads((AGENT_DIR / "entry/response.schema.json").read_text())
-        == EntryDecision.model_json_schema()
+    schema = EntryDecision.model_json_schema()
+    # Codex's structured output requires every key, including nullable fields.
+    schema["required"].insert(
+        schema["required"].index("entry_price") + 1, "entry_expires_at"
     )
+    assert json.loads((AGENT_DIR / "entry/response.schema.json").read_text()) == schema
 
 
 @pytest.mark.asyncio
@@ -2171,7 +2190,8 @@ def test_two_of_four_entry_confirmations_count_distinct_sources(
 @pytest.mark.parametrize("counter_breadth", [False, True])
 @pytest.mark.parametrize("opposing_flow_and_thin_book", [False, True])
 @pytest.mark.parametrize(
-    "failed_gate", [None, "trend", "votes", "position", "inactive", "pullback"]
+    "failed_gate",
+    [None, "trend", "votes", "position", "inactive", "pullback", "pullback_wait"],
 )
 async def test_prepare_entry_combines_production_context_with_directional_gates(
     tmp_path,
@@ -2188,7 +2208,12 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     # Pattern calculation is covered above; here isolate pipeline eligibility.
     monkeypatch.setattr(worker, "entry_structure", lambda *_args: {"confirmed": True})
     monkeypatch.setattr(
-        worker, "entry_pullback", lambda *_: {"hold": failed_gate == "pullback"}
+        worker,
+        "entry_pullback",
+        lambda *_: {
+            "hold": failed_gate in {"pullback", "pullback_wait"},
+            **({"stretch_limit": 110} if failed_gate == "pullback_wait" else {}),
+        },
     )
     monkeypatch.setattr(worker, "stop_anchor_issue", lambda *_: None)
     side = "rising" if position == Position.long else "falling"
@@ -2300,7 +2325,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     result = await worker.prepare_entries(api, store)
     api.client.get_symbols.assert_called_once_with(active=True)
     api.futures_market_activity.assert_called_once_with()
-    if failed_gate:
+    if failed_gate and failed_gate != "pullback_wait":
         assert result[0]["status"] == "held"
         expected = {
             "trend": "completed 15m candle sequence",
@@ -2325,6 +2350,11 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         "moonshot" if position == Position.long else "skyfall"
     )
     assert evidence["blockers"] == []
+    assert evidence["entry_modes"] == (
+        ["conditional_limit"]
+        if failed_gate == "pullback_wait"
+        else ["immediate", "conditional_limit"]
+    )
     breakdown = evidence["score_breakdown"]
     assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 4, "possible": 4}
@@ -2352,7 +2382,9 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["eligible_until"] == STAMP + 90
     mock_entry_parameters(api, monkeypatch)
-    api.open_entry.return_value = SimpleNamespace(id=uuid4())
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
     submitted = await worker.submit_entry(

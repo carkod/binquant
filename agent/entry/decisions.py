@@ -1,8 +1,10 @@
 """Agent entry recommendations; no bot creation or trading calls."""
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pybinbot import timestamp
+from pybinbot.models.bot_base import DEFAULT_ENTRY_EXPIRY_MS
 
 from agent.shared.models import DecisionRationale
 
@@ -19,18 +21,45 @@ class EntryDecision(DecisionRationale):
 
     action: Literal["HOLD", "ENTER"]
     score: int = Field(ge=0, le=100)
+    entry_mode: Literal["immediate", "conditional_limit"] | None
     entry_price: float | None = Field(gt=0)
+    entry_expires_at: int | None = Field(
+        default_factory=lambda data: (
+            timestamp() + DEFAULT_ENTRY_EXPIRY_MS
+            if data.get("entry_mode") == "conditional_limit"
+            else None
+        ),
+        gt=0,
+        description="Optional conditional limit deadline in Unix milliseconds",
+    )
     invalidation_price: float | None = Field(gt=0)
     stop_anchor: StopAnchor | None
     trailing_profit: float | None = Field(gt=0, le=100)
     trailing_deviation: float | None = Field(gt=0, le=100)
 
+    @model_validator(mode="before")
+    @classmethod
+    def use_default_expiry(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and data.get("entry_expires_at") is None
+            and "entry_expires_at" in data
+        ):
+            data = {**data}
+            del data["entry_expires_at"]
+        return data
+
     @model_validator(mode="after")
     def validate_prices(self) -> Self:
-        if self.action == "ENTER" and (
-            self.entry_price is None or self.invalidation_price is None
-        ):
-            raise ValueError("An entry needs entry and invalidation prices")
+        if self.entry_expires_at is not None and self.entry_mode != "conditional_limit":
+            raise ValueError("Only conditional limits can specify an entry expiry")
+        if self.action == "ENTER":
+            if self.entry_mode is None or self.invalidation_price is None:
+                raise ValueError("An entry needs a mode and invalidation price")
+            if self.entry_mode == "immediate" and self.entry_price is not None:
+                raise ValueError("Immediate entry must use a null entry price")
+            if self.entry_mode == "conditional_limit" and self.entry_price is None:
+                raise ValueError("Conditional limit entry needs an entry price")
         if self.action == "ENTER" and (
             self.trailing_profit is None
             or self.trailing_deviation is None
@@ -40,11 +69,12 @@ class EntryDecision(DecisionRationale):
                 "An entry needs positive trailing deviation below trailing profit"
             )
         if self.action == "HOLD" and (
-            self.entry_price is not None
+            self.entry_mode is not None
+            or self.entry_price is not None
             or self.invalidation_price is not None
             or self.stop_anchor is not None
         ):
-            raise ValueError("A HOLD must use null prices and stop anchor")
+            raise ValueError("A HOLD must use null entry mode, prices and stop anchor")
         if self.action == "HOLD" and (
             self.trailing_profit is not None or self.trailing_deviation is not None
         ):
