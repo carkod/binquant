@@ -237,7 +237,7 @@ bid for a short. An unavailable quote earns zero. The entry decision policy is i
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6-luna` with high reasoning for scheduled and
+The shared runner uses `gpt-6.1-sol` with low reasoning for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence
