@@ -7,10 +7,7 @@ import pytest
 from pybinbot import MarketType, Status
 from requests import HTTPError
 
-from agent.api.constants import (
-    MARKET_ACTIVITY_REQUEST_TIMEOUT,
-    WEEKLY_REPORT_REQUEST_TIMEOUT,
-)
+from agent.api.constants import WEEKLY_REPORT_REQUEST_TIMEOUT
 from agent.api.exceptions import ProductionApiError
 from agent.api.production import ProductionApi
 from agent.tests.test_agent import (
@@ -81,28 +78,6 @@ def test_weekly_report_reads_the_latest_public_report_without_login(config):
         authenticate=False,
         timeout=WEEKLY_REPORT_REQUEST_TIMEOUT,
     )
-
-
-def test_futures_market_activity_uses_the_authenticated_binbot_client(config):
-    activity = {"as_of": "2026-12-17T00:30:00Z", "symbols": [{"symbol": "SOLUSDTM"}]}
-    api = ProductionApi(config)
-    api.client = Mock()
-    api.client.request.return_value = {"data": activity, "error": 0}
-
-    assert api.futures_market_activity() == activity
-    api.client.request.assert_called_once_with(
-        url="https://api.production.example/charts/futures-market-activity",
-        timeout=MARKET_ACTIVITY_REQUEST_TIMEOUT,
-    )
-
-
-def test_futures_market_activity_rejects_a_non_object_response(config):
-    api = ProductionApi(config)
-    api.client = Mock()
-    api.client.request.return_value = []
-
-    with pytest.raises(ProductionApiError, match="invalid futures market activity"):
-        api.futures_market_activity()
 
 
 def test_weekly_report_reads_one_report_date(config):

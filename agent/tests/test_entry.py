@@ -440,90 +440,6 @@ def test_entry_assesses_the_top_ten_movers_on_both_sides():
     assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
 
 
-@pytest.mark.parametrize("age", [0, 1201])
-def test_ranked_candidates_include_fresh_top_five_turnover(age):
-    rising = "RISEUSDTM"
-    activity = {
-        "as_of": (NOW - timedelta(seconds=age)).isoformat(),
-        "symbols": [
-            {"symbol": symbol, "relative_turnover": ratio, "candle_price_change": move}
-            for symbol, ratio, move in [
-                ("SIXTHUSDTM", 1.5, 1),
-                ("LONGUSDTM", 4, 1),
-                ("LONGUSDTM", 3.5, -1),
-                ("SHORTUSDTM", 5, -1),
-                (rising, 6, -1),
-                ("FLATUSDTM", 3, 0),
-                ("FIFTHUSDTM", 2, 1),
-                ("BASEUSDTM", 1, -1),
-                ("INVALIDUSDTM", "NaN", -1),
-            ]
-        ],
-    }
-    rows = ranked_candidates(
-        snapshot(rising=(rising,)),
-        snapshot(NOW - timedelta(minutes=15)),
-        [leader()],
-        entry_breadth(breadth(30, 20), STAMP),
-        STAMP,
-        activity=activity,
-    )
-
-    assert rows[0]["symbol"] == rising
-    assert rows[0]["position"] == "long"
-    assert rows[0]["side"] == "Rising"
-    if age:
-        assert len(rows) == 1
-        assert "turnover_rank" not in rows[0]
-        return
-    assert rows[0]["turnover_rank"] == 1
-    assert [(row["symbol"], row["rank"], row["position"]) for row in rows[1:]] == [
-        ("SHORTUSDTM", 2, "short"),
-        ("LONGUSDTM", 3, "long"),
-        ("FIFTHUSDTM", 5, "long"),
-    ]
-    assert all(row["side"] == "Relative turnover" for row in rows[1:])
-    assert all(row["mover"] is None for row in rows[1:])
-
-
-@pytest.mark.asyncio
-async def test_prepare_checks_turnover_only_symbols_against_active_bots(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
-    monkeypatch.setattr(worker, "time", lambda: STAMP)
-    api = Mock()
-    bot = SimpleNamespace(pair=SYMBOL)
-    mock_production(api, STAMP, bot)
-    api.active_futures_bots.return_value = [bot]
-    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
-        breadth()
-    )
-    api.client.get_gainers_losers_series.return_value = [
-        GainersLosersSnapshot.model_validate(leader())
-    ]
-    api.futures_market_activity.return_value = {
-        "as_of": NOW.isoformat(),
-        "symbols": [
-            {"symbol": SYMBOL, "relative_turnover": 2, "candle_price_change": -1}
-        ],
-    }
-    store = WorkflowStore(tmp_path / "entry.sqlite3")
-    store.observe(snapshot(NOW - timedelta(minutes=15)))
-
-    result = await worker.prepare_entries(api, store, symbol=SYMBOL)
-
-    assert result == [
-        {
-            "symbol": SYMBOL,
-            "status": "held",
-            "reason": ["An active futures bot already uses this symbol"],
-        }
-    ]
-    api.futures_market_activity.assert_called_once_with()
-    api.market_snapshot.assert_not_called()
-
-
 @pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
 def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, points):
     falling = tuple(f"FALL{i}USDTM" for i in range(1, 11))
@@ -713,15 +629,6 @@ async def test_stalled_weekly_report_does_not_stop_the_assessment(monkeypatch):
     api.weekly_report.side_effect = lambda: sleep(0.3)
 
     assert await worker.read_weekly_report(api) is None
-
-
-@pytest.mark.asyncio
-async def test_market_activity_timeout_logs_the_reason(caplog):
-    api = Mock()
-    api.futures_market_activity.side_effect = TimeoutError()
-
-    assert await worker.read_market_activity(api) is None
-    assert "Futures market activity unavailable (timed out)" in caplog.text
 
 
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
@@ -1677,6 +1584,18 @@ async def test_decide_checks_freshness_exposure_and_direction_before_recommendin
 
 
 @pytest.mark.asyncio
+async def test_turnover_only_evidence_cannot_open_a_bot(config, prepared):
+    api, store, evidence = prepared
+    evidence["candidate"]["side"] = "Relative turnover"
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    with pytest.raises(ValueError, match="candidate source is no longer eligible"):
+        await worker.submit_entry(config, api, store, AsyncMock(), SYMBOL, decision())
+
+    api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_hold_records_reason_with_null_prices(config, prepared):
     api, store, _ = prepared
     result = await worker.submit_entry(
@@ -2168,10 +2087,6 @@ def test_two_of_four_entry_confirmations_count_distinct_sources(
     flow_evidence["candles"]["15"]["short_momentum"] = (
         "UP" if position == Position.long else "DOWN"
     )
-    flow_evidence["market_activity"] = {
-        "relative_turnover": 2,
-        "candle_price_change": 1,
-    }
     flow_evidence["open_interest"] = {"agrees": support[3], "oi_growth_5m": 1.5}
     result = entry_confirmation(flow_evidence, position)
     assert set(result["votes"]) == {
@@ -2290,17 +2205,6 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     api.weekly_report.return_value = weekly_report()
     market.sources["contract"].data["openInterest"] = 125
     market.sources["open_interest"] = open_interest_source(market, STAMP)
-    api.futures_market_activity.return_value = {
-        "as_of": NOW.isoformat(),
-        "symbols": [
-            {
-                "symbol": SYMBOL,
-                "open_interest": 123,
-                "candle_price_change": 1 if position == Position.long else -1,
-                "relative_turnover": 1.2,
-            }
-        ],
-    }
     api.client.get_fastest_movers.return_value = current
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         counts
@@ -2327,7 +2231,6 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         api.client.get_symbols.return_value = []
     result = await worker.prepare_entries(api, store)
     api.client.get_symbols.assert_called_once_with(active=True)
-    api.futures_market_activity.assert_called_once_with()
     if failed_gate and failed_gate != "pullback_wait":
         assert result[0]["status"] == "held"
         expected = {
@@ -2362,8 +2265,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
     assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
-    assert evidence["market_activity"]["relative_turnover"] == 1.2
-    assert "Relative turnover" not in breakdown
+    assert "market_activity" not in evidence
     assert evidence["open_interest"]["agrees"] is True
     assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
@@ -2700,17 +2602,6 @@ def test_flow_agreement_points_follow_the_number_of_supporting_votes(
         flow_votes[name] = index < votes
     score = entry_score_breakdown(reward_evidence)
     assert score["Flow agreement"] == {"earned": points, "possible": 4}
-
-
-def test_relative_turnover_does_not_change_the_score(reward_evidence):
-    score = entry_score_breakdown(reward_evidence)
-    reward_evidence["market_activity"] = {
-        "status": "fresh",
-        "candle_price_change": 1,
-        "relative_turnover": 5,
-    }
-    assert entry_score_breakdown(reward_evidence) == score
-    assert "Relative turnover" not in score
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):

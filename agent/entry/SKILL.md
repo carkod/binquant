@@ -62,11 +62,7 @@ steps; the background worker uses the same preparation and decision functions.
 
 1. Run `uv run python -m agent.entry.main prepare`, optionally with
    `--symbol SYMBOL`. Preparation assesses ranks 1–10 on both Rising and
-   Falling along with the top five symbols by relative turnover above 1×
-   baseline from the latest fresh activity snapshot. A turnover-only symbol
-   uses the sampled 15m price direction. Flat or unavailable price changes
-   cannot set a direction. A symbol already selected by a mover rank keeps
-   that direction and is assessed once for the turnover source.
+   Falling.
 2. Report `held` and `error` reasons. Process `ready` results in descending
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
@@ -143,9 +139,6 @@ live level has not fallen below the latest point. The mandatory flow agreement
 needs two of four votes: book pressure, tape, CVD and open interest.
 Flow agreement earns one point at two supporting votes and four points at
 three or four supporting votes.
-Each preparation also shares one read of authenticated Binbot
-`/charts/futures-market-activity` for relative turnover ranking and context.
-The sample can be up to 20 minutes old.
 The worker compares ranks on the same side of the 24h futures leaderboard
 across its latest two distinct snapshots, up to 45 minutes apart. A climb of
 one or two places earns three points and a climb of three or more earns six.

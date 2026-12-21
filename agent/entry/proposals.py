@@ -95,13 +95,6 @@ def gate_description(evidence: dict) -> list[str]:
     agreeing = _number(confirmation.get("agreeing"))
     if agreeing is not None:
         lines.append(f"Flow agreement: {agreeing:g}/4 (2 required)")
-    activity = _mapping(evidence.get("market_activity"))
-    change = _number(activity.get("candle_price_change"))
-    turnover = _number(activity.get("relative_turnover"))
-    if change is not None and turnover is not None:
-        lines.append(
-            f"Relative turnover: {turnover:.2f}× baseline, 15m price {change:+.2f}%"
-        )
     liquidity = _mapping(evidence.get("liquidity"))
     tape = _mapping(liquidity.get("tape"))
     count = _number(tape.get("count"))

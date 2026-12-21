@@ -15,7 +15,6 @@ MARKET_WIDE_TTL_SECONDS = 30.0
 BREADTH = "breadth"
 FASTEST_MOVERS = "fastest_movers"
 GAINERS_LOSERS = "gainers_losers_series"
-MARKET_ACTIVITY = "futures_market_activity"
 POSITIONS = "futures_positions"
 
 

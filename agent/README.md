@@ -160,12 +160,9 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts
-and includes the top five symbols with relative turnover strictly above 1×
-their 24h baseline when the activity snapshot is fresh. A turnover-only
-candidate follows the sampled 15m price move and requires a nonzero change.
-Symbols already selected by a mover rank keep their direction. Eligible
-candidates start at zero and earn up to 100 points for observed evidence.
+Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts.
+Eligible candidates start at zero and earn up to 100 points for observed
+evidence.
 Shorts can earn up to 98 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
