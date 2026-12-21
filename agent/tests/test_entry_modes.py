@@ -256,7 +256,7 @@ def test_resting_pullback_limit_can_wait_while_the_live_quote_is_stretched(
         trailing_deviation=1,
     )
     risk_api.kucoin_futures.get_symbol_info.return_value.symbol = SYMBOL
-    loss = estimate_entry_risk(
+    estimate = estimate_entry_risk(
         risk_api,
         parameters,
         100,
@@ -264,7 +264,7 @@ def test_resting_pullback_limit_can_wait_while_the_live_quote_is_stretched(
         stretch_limit=stretch_limit,
         requires_pullback=True,
     )
-    assert loss == pytest.approx(10 * 2 * parameters.stop_loss / 100)
+    assert estimate.loss_usdt == pytest.approx(10 * 2 * parameters.stop_loss / 100)
     # A quote already at or through the target would no longer wait for a pullback.
     risk_api.entry_executable_quote.return_value = target
     with pytest.raises(EntryRiskHold, match="resting limit better"):
@@ -290,7 +290,9 @@ def test_immediate_risk_uses_the_fill_relative_percentage(risk_api, position, st
         trailing_deviation=1,
     )
     risk_api.kucoin_futures.get_symbol_info.return_value.symbol = SYMBOL
-    assert estimate_entry_risk(risk_api, parameters, 100, stop) == pytest.approx(1)
+    assert estimate_entry_risk(
+        risk_api, parameters, 100, stop
+    ).loss_usdt == pytest.approx(1)
 
 
 def test_creation_must_preserve_the_selected_mode(entry_api):
@@ -406,7 +408,7 @@ def test_immediate_risk_projects_stop_from_the_refreshed_quote(
     risk_api.kucoin_futures.get_symbol_info.return_value.tick_size = tick
     assert estimate_entry_risk(
         risk_api, parameters, 100, 97, stop_boundary=98
-    ) == pytest.approx(expected)
+    ).loss_usdt == pytest.approx(expected)
 
 
 def test_immediate_activation_holds_when_tick_rounding_exceeds_risk_cap(
@@ -435,7 +437,7 @@ def test_immediate_activation_holds_when_tick_rounding_exceeds_risk_cap(
         }
     )
     risk_api.entry_executable_quote.return_value = sizing_quote
-    loss = estimate_entry_risk(
+    estimate = estimate_entry_risk(
         risk_api,
         parameters,
         100,
@@ -445,8 +447,8 @@ def test_immediate_activation_holds_when_tick_rounding_exceeds_risk_cap(
         trigger=100,
         max_chase=1,
     )
-    assert loss == pytest.approx(97.4 * 3.1 / 100.7)
-    assert loss < 3
+    assert estimate.loss_usdt == pytest.approx(97.4 * 3.1 / 100.7)
+    assert estimate.loss_usdt < 3
 
     created = risk_api.client.create_bot.return_value.data
     risk_api.client.create_bot.return_value.data = created.model_copy(

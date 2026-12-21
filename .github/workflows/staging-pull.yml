@@ -43,5 +43,14 @@ jobs:
             git fetch origin master
             git checkout master
             git pull --ff-only origin master
-            systemctl --user try-restart binquant-entry-assessments.service binquant-exit-assessments.service
+            set --
+            for service in binquant-entry-assessments.service binquant-exit-assessments.service; do
+              load_state=$(systemctl --user show --property=LoadState --value "$service")
+              if [ "$load_state" != not-found ]; then
+                set -- "$@" "$service"
+              fi
+            done
+            if [ "$#" -gt 0 ]; then
+              systemctl --user try-restart "$@"
+            fi
             git log -1 --oneline'

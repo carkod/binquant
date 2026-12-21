@@ -25,20 +25,26 @@ end time once and report the window. Keep results in the conversation.
   report missing or conflicting matches separately. Match by UUID even when
   the same symbol was traded more than once.
 - Estimate USDT P&L from signed fill-price change, filled contracts, contract
-  multiplier, and recorded commissions and interest. Obtain the multiplier
-  from the entry assessment for the proposal's symbol and creation time.
+  multiplier, and recorded commissions and interest. Prefer the proposal's
+  saved `contract_multiplier`. For older proposals, use the matching entry
+  assessment or a verified contract specification effective on the fill date.
   For partial exits, reconcile all fills or report the trade as unpriced.
   Report funding as unverified unless an authoritative record is available.
-  Count unmatched trades separately and report how many trades entered the
-  analysis.
+  Report matched-but-unpriced trades separately from trades missing notices.
 
 ## Recommend weights
 
-- Group comparable score breakdowns by their factor names and maximum points.
-  For each factor, compare trades that earned points with trades that earned
-  zero under that same scoring version. Exclude rows where the factor was
-  absent. Show trade counts, win rate, net and average P&L, and whether the
-  conclusion changes when excluding the largest loss.
+- Group scores by verified `scoring_revision`, factor name, and maximum
+  points. Use the revision on the saved proposal or in the exported notice.
+  For older records, identify the deployed rules at assessment time through
+  retained evidence or confirmed deployment history. For example, historical
+  market-activity open interest and completed 5m open interest used the same
+  factor name and maximum. Keep unknown revisions separate from the verified
+  comparisons.
+- Within each verified revision, compare trades that earned points with
+  trades that earned zero. Exclude rows where the factor was absent. Show
+  trade counts, win rate, net and average P&L, and whether the conclusion
+  changes when excluding the largest loss.
 - Review the largest losses against the recorded entry evidence and stop
   fills. Distinguish adverse price moves from execution beyond a stop trigger.
   Describe associations without assigning causation to a score factor.

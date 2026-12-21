@@ -1,7 +1,9 @@
 import asyncio
 import json
 from copy import deepcopy
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from sqlite3 import connect
 from time import sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -24,10 +26,11 @@ from telegram.error import TimedOut
 from agent.entry import worker
 from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry.proposals import EntryProposal, gate_description
-from agent.entry.sizing import estimate_entry_risk
+from agent.entry.sizing import EntryRiskEstimate, estimate_entry_risk
 from agent.shared.models import MarketObservation
 from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
+    ENTRY_SCORING_REVISION,
     SPIKE_FADE_PCT,
     entry_breadth,
     entry_confirmation,
@@ -71,7 +74,7 @@ def mock_entry_parameters(api, monkeypatch):
     monkeypatch.setattr(
         worker,
         "estimate_entry_risk",
-        Mock(side_effect=lambda api, parameters, *args, **kwargs: 1.0),
+        Mock(return_value=EntryRiskEstimate(1.0, 0.01)),
     )
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
@@ -1318,7 +1321,7 @@ async def test_entry_proposal_estimates_risk_at_initial_stop_with_a_wider_15m_sw
     monkeypatch,
 ):
     api, _, evidence = prepared
-    estimate_entry_risk = Mock(side_effect=lambda api, parameters, *args, **kwargs: 1.0)
+    estimate_entry_risk = Mock(return_value=EntryRiskEstimate(1.0, 0.01))
     monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
     evidence["entry_structure"] = {"second_swing_price": 94}
     evidence["entry_pullback"] = {
@@ -2356,6 +2359,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         else ["immediate", "conditional_limit"]
     )
     breakdown = evidence["score_breakdown"]
+    assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
     assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert evidence["market_activity"]["relative_turnover"] == 1.2
@@ -2382,9 +2386,13 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     assert evidence["eligible_until"] == STAMP + 90
     mock_entry_parameters(api, monkeypatch)
-    api.open_entry.return_value = SimpleNamespace(
-        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
-    )
+    bot_id = uuid4()
+
+    def open_entry(_parameters, _expires_at, remember_created, **_kwargs):
+        remember_created(bot_id)
+        return SimpleNamespace(id=bot_id, entry_expires_at=(STAMP + 900) * 1000)
+
+    api.open_entry.side_effect = open_entry
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
     submitted = await worker.submit_entry(
@@ -2400,6 +2408,18 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert submitted["action"] == "ENTER"
     assert submitted["notified"] is True
     telegram.send_message.assert_awaited_once()
+    message = telegram.send_message.await_args.kwargs["text"]
+    _, details = message.split("<blockquote expandable>")
+    assert f"Scoring revision · {ENTRY_SCORING_REVISION}" in details
+    with closing(connect(store.path)) as db:
+        (payload,) = db.execute(
+            "SELECT payload FROM proposals WHERE status = 'applied' "
+            "AND json_extract(payload, '$.created_bot_id') = ?",
+            (str(bot_id),),
+        ).fetchone()
+    saved_proposal = EntryProposal.model_validate_json(payload)
+    assert saved_proposal.contract_multiplier == 0.01
+    assert saved_proposal.scoring_revision == ENTRY_SCORING_REVISION
 
     # Exposure emerging between assessments invalidates the previous evidence.
     api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]

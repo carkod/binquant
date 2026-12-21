@@ -30,6 +30,7 @@ from agent.entry.proposals import (
 from agent.entry.rules import (
     ENTRY_CANDIDATE_LIMIT,
     ENTRY_QUOTE_SCORE_FACTOR,
+    ENTRY_SCORING_REVISION,
     MIN_ENTRY_SCORE,
     PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
@@ -624,6 +625,7 @@ async def prepare_entries(
                     )
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown
+                    evidence["scoring_revision"] = ENTRY_SCORING_REVISION
                     score = sum(item["earned"] for item in breakdown.values())
                     if not blockers and score < MIN_ENTRY_SCORE:
                         blockers.append(
@@ -849,7 +851,7 @@ async def build_entry_proposal(
             parameters = parameters.model_copy(update={"futures_leverage": leverage})
         evidence["entry_quote_proximity"] = proximity
         evidence["proposal_score"] = score
-    estimated_risk = await asyncio.to_thread(
+    risk_estimate = await asyncio.to_thread(
         estimate_entry_risk,
         api,
         parameters,
@@ -862,7 +864,7 @@ async def build_entry_proposal(
         stop_boundary=stop_boundary,
         tick_size=tick_size,
     )
-    check_entry_risk_cap(estimated_risk)
+    check_entry_risk_cap(risk_estimate.loss_usdt)
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,
@@ -873,7 +875,8 @@ async def build_entry_proposal(
         risk_stop=actual_stop,
         stop_boundary=stop_boundary,
         tick_size=tick_size,
-        estimated_risk=estimated_risk,
+        contract_multiplier=risk_estimate.contract_multiplier,
+        estimated_risk=risk_estimate.loss_usdt,
         risk_budget=ENTRY_RISK_USDT,
         trigger=pullback.get("trigger"),
         max_chase=pullback.get("max_chase"),
@@ -882,6 +885,7 @@ async def build_entry_proposal(
         expires_at=evidence["eligible_until"],
         gate_analysis=gate_description(evidence),
         score_breakdown=breakdown,
+        scoring_revision=evidence.get("scoring_revision"),
     )
 
 
