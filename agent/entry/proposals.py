@@ -155,6 +155,13 @@ def gate_description(evidence: dict) -> list[str]:
     gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
     if gainers is not None and losers is not None:
         lines.append(f"Breadth: {gainers:g} rising / {losers:g} falling (optional)")
+    if "btc_trend" in evidence:
+        btc_change = _number(_mapping(evidence["btc_trend"]).get("change_pct"))
+        lines.append(
+            f"BTC 1h close-to-close: {btc_change:+.2f}%"
+            if btc_change is not None
+            else "BTC 1h trend unavailable"
+        )
     soft_gates = evidence.get("soft_gates")
     soft_gates = soft_gates if isinstance(soft_gates, list) else []
     crossing_penalties = crossings.get("soft_penalties", [])

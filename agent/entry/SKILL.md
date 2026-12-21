@@ -130,7 +130,7 @@ Each cycle also reads the latest weekly research report from Binbot's public
 listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
 earns no points. Scores start at zero. The six-hour 15m crossing count can earn
-13 points, breadth 12, and aligned live price five. Book pressure can earn nine
+13 points, the Market breadth factor 12, and aligned live price five. Book pressure can earn nine
 points. Supporting tape earns six points with at least 20 trades over at
 least 60 seconds, or two points for a thinner sample. Symbol CVD can earn three.
 Open interest is read directly from KuCoin's 5m history in each candidate's
@@ -141,6 +141,10 @@ live level has not fallen below the latest point. The mandatory flow agreement
 needs two of four votes: book pressure, tape, CVD and open interest.
 Flow agreement earns four points at two supporting votes and 16 points at
 three or four supporting votes.
+Each cycle shares the latest two completed hourly KuCoin BTC futures candles.
+The Market breadth factor earns 12 points when the BTC close-to-close move
+and symbol breadth both support the entry. When they disagree, following
+breadth earns six. Neutral or unavailable direction earns zero.
 The current 24h leaderboard rank can earn three points for ranks 4–10 on
 the trade's side. The notice can show how that rank changed since the previous
 snapshot.

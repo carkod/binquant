@@ -44,6 +44,9 @@ Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,
 neutral or unavailable evidence earns no points. The weekly report
 can support longs and concerns a multi-year thesis.
+The Market breadth factor earns 12 points when breadth and the completed BTC
+hourly trend both support the trade. If they disagree, following breadth earns
+six points. Use the supplied breakdown.
 
 When the mandatory gates pass, return ENTER with an entry mode and concrete invalidation if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors

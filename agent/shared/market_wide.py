@@ -13,6 +13,7 @@ from typing import Any
 MARKET_WIDE_TTL_SECONDS = 30.0
 
 BREADTH = "breadth"
+BTC_HOURLY_CANDLES = "btc_hourly_candles"
 FASTEST_MOVERS = "fastest_movers"
 GAINERS_LOSERS = "gainers_losers_series"
 POSITIONS = "futures_positions"

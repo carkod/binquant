@@ -34,6 +34,7 @@ from agent.entry.rules import (
     MIN_ENTRY_SCORE,
     PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
+    entry_btc_trend,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
@@ -65,6 +66,7 @@ from agent.shared.context import (
 )
 from agent.shared.market_wide import (
     BREADTH,
+    BTC_HOURLY_CANDLES,
     FASTEST_MOVERS,
     GAINERS_LOSERS,
     MarketWideCache,
@@ -313,6 +315,22 @@ async def read_weekly_report(api: ProductionApi) -> dict | None:
         return None
 
 
+async def read_btc_hourly_candles(api: ProductionApi) -> list | None:
+    """Fetch the two BTC closes used by the shared breadth score."""
+    try:
+        async with asyncio.timeout(5):
+            return await asyncio.to_thread(
+                api.kucoin_futures.get_completed_klines,
+                "XBTUSDTM",
+                60,
+                2,
+                int(time() * 1000),
+            )
+    except Exception as error:
+        logger.warning("BTC hourly candles unavailable (%s)", type(error).__name__)
+        return None
+
+
 async def prepare_entries(
     api: ProductionApi,
     store: WorkflowStore,
@@ -388,7 +406,11 @@ async def prepare_entries(
                 "breadth": breadth,
             }
         ]
-    active = {bot.pair for bot in await asyncio.to_thread(api.active_futures_bots)}
+    active_bots, btc_candles = await asyncio.gather(
+        asyncio.to_thread(api.active_futures_bots),
+        shared.get(BTC_HOURLY_CANDLES, lambda: read_btc_hourly_candles(api)),
+    )
+    active = {bot.pair for bot in active_bots}
     results = []
     for candidate in candidates:
         pair = candidate["symbol"]
@@ -601,6 +623,7 @@ async def prepare_entries(
                     evidence["weekly_report"] = weekly_report_evidence(
                         pair, weekly_report, time()
                     )
+                    evidence["btc_trend"] = entry_btc_trend(btc_candles, time())
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown
                     evidence["scoring_revision"] = ENTRY_SCORING_REVISION

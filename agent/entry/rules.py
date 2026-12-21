@@ -40,7 +40,7 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
-ENTRY_SCORING_REVISION = "entry-v4"
+ENTRY_SCORING_REVISION = "entry-v5"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
@@ -315,6 +315,36 @@ def entry_breadth(payload: dict, now: float) -> dict[str, Any]:
         if down > up
         else Position.long
         if up > down
+        else None,
+    }
+
+
+def entry_btc_trend(raw: list | None, now: float) -> dict[str, Any] | None:
+    """Compare the two latest completed BTC futures hourly closes."""
+    if raw is None:
+        return None
+    try:
+        candles = completed_candles(raw, 60, now)
+    except TypeError, ValueError, OverflowError:
+        return None
+    if len(candles) < 2:
+        return None
+    previous, latest = candles[-2:]
+    closed_at = int(now) // 3600 * 3600
+    if (
+        latest[0] != (closed_at - 3600) * 1000
+        or latest[0] - previous[0] != 3_600_000
+        or min(previous[4], latest[4]) <= 0
+    ):
+        return None
+    change = (latest[4] / previous[4] - 1) * 100
+    return {
+        "closed_at": closed_at,
+        "change_pct": change,
+        "position": Position.long
+        if change > 0
+        else Position.short
+        if change < 0
         else None,
     }
 
@@ -851,6 +881,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     position = Position(candidate["position"])
     direction = position_direction(position)
     breadth = evidence["entry_breadth"]
+    btc_position = (evidence.get("btc_trend") or {}).get("position")
     confirmation = evidence["entry_confirmation"]
     votes = confirmation["votes"]
     agreeing_votes = sum(votes.values())
@@ -894,7 +925,14 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             ),
             5,
         ),
-        "Market breadth": (award(12, breadth.get("position") == position), 12),
+        "Market breadth": (
+            award(
+                12 if btc_position == position else 6,
+                breadth.get("position") == position
+                and btc_position in (Position.long, Position.short),
+            ),
+            12,
+        ),
         "Flow agreement": (
             award(4, agreeing_votes >= 2) + award(12, agreeing_votes >= 3),
             16,

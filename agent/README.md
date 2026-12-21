@@ -174,7 +174,7 @@ Telegram shows earned and possible points in an expandable section.
 | --- | ---: |
 | Clean six-hour price crossings on 15m candles | 13 |
 | Aligned live price versus the last completed candle | 5 |
-| Market breadth | 12 |
+| Market breadth and BTC hourly trend | 12 |
 | Flow agreement (4 points at two supporting votes, 16 at three or four) | 16 |
 | Book pressure | 9 |
 | Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
@@ -191,6 +191,9 @@ Entry requires aligned momentum from the completed 15m sequence and agreement
 from at least two of book pressure, recent tape, symbol CVD and 5m open interest. The 30m fallback
 requires 85% recent coverage and two consecutive completed candles for the
 latest hour.
+The Market breadth factor earns 12 points when BTC's latest completed hourly
+close-to-close move and breadth both support the trade. When they disagree,
+following breadth earns 6 points. Neutral or unavailable direction earns zero.
 Historical Rising/Falling membership is available for locally observed
 snapshots. These rules apply to the local agent.
 

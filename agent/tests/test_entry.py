@@ -33,6 +33,7 @@ from agent.entry.rules import (
     ENTRY_SCORING_REVISION,
     SPIKE_FADE_PCT,
     entry_breadth,
+    entry_btc_trend,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
@@ -2240,6 +2241,10 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     market.sources["trades"].data[0]["side"] = (
         "buy" if position == Position.long else "sell"
     )
+    btc_candles = candle_rows(STAMP, 60, count=2)
+    if position == Position.short:
+        btc_candles[-1][4] = btc_candles[0][4] - 1
+    api.kucoin_futures.get_completed_klines.return_value = btc_candles
     if position == Position.short:
         for row in api.client.get_cvd_symbol.return_value.data:
             row.buy, row.sell = 100, 200
@@ -2330,6 +2335,10 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
     assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 12)
+    assert evidence["btc_trend"]["position"] == position
+    api.kucoin_futures.get_completed_klines.assert_called_once_with(
+        "XBTUSDTM", 60, 2, int(STAMP * 1000)
+    )
     assert breakdown["Weekly report"]["earned"] == (
         2 if position == Position.long else 0
     )
@@ -2600,6 +2609,7 @@ def reward_evidence(flow_evidence):
             "mover": {"price_change_1h_percent": 2},
         },
         "entry_breadth": {"position": "long"},
+        "btc_trend": {"position": "long"},
         "entry_confirmation": {
             "trend_aligned": True,
             "votes": dict.fromkeys(
@@ -2648,6 +2658,38 @@ def test_supported_setup_factors_earn_95_before_the_entry_quote_bonus(
     assert score["Completed candle trend"] == {"earned": 5, "possible": 5}
     assert score["Confirmed swing"] == {"earned": 3, "possible": 3}
     assert score["One-hour trend quality"] == {"earned": 4, "possible": 4}
+
+
+@pytest.mark.parametrize("position,opposite", [("long", "short"), ("short", "long")])
+def test_market_breadth_scores_joint_btc_direction(reward_evidence, position, opposite):
+    reward_evidence["candidate"]["position"] = position
+    for breadth_position, btc_position, points in (
+        (position, position, 12),
+        (position, opposite, 6),
+        (opposite, position, 0),
+        (opposite, opposite, 0),
+        (position, None, 0),
+        (None, position, 0),
+    ):
+        reward_evidence["entry_breadth"]["position"] = breadth_position
+        reward_evidence["btc_trend"]["position"] = btc_position
+        score = entry_score_breakdown(reward_evidence)
+        assert score["Market breadth"] == {"earned": points, "possible": 12}
+
+
+def test_btc_trend_requires_current_consecutive_hourly_closes():
+    candles = candle_rows(STAMP, 60, count=3)
+    latest = candles[-1].copy()
+    incomplete = latest.copy()
+    incomplete[0] += 3_600_000
+    incomplete[4] = 1
+    trend = entry_btc_trend([*candles, incomplete], STAMP)
+    assert trend is not None and trend["position"] == Position.long
+    assert entry_btc_trend(candles[:-1], STAMP) is None
+    assert entry_btc_trend([candles[0], latest], STAMP) is None
+    latest[4] = candles[-2][4]
+    flat = entry_btc_trend([candles[-2], latest], STAMP)
+    assert flat is not None and flat["position"] is None
 
 
 @pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 4), (3, 16), (4, 16)])
