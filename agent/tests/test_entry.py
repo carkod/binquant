@@ -2075,7 +2075,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     assert evidence["candles"]["5"]["indicators"]["rsi"] == 55
     assert evidence["candles"]["5"]["indicators"]["14_ATR"] == 1
     points = evidence["score_breakdown"]
-    assert points["Room before momentum stretches"]["earned"] == (0 if sparse_5m else 4)
+    assert "Room before momentum stretches" not in points
     assert "Estimated swing stop distance" not in points
     assert evidence["eligible_until"] == STAMP + 90
     assert evidence["blockers"] == []
@@ -2322,7 +2322,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
-    assert sum(item["possible"] for item in breakdown.values()) == 100
+    assert sum(item["possible"] for item in breakdown.values()) == 96
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert "market_activity" not in evidence
     assert evidence["open_interest"]["agrees"] is True
@@ -2632,12 +2632,12 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_95_before_the_entry_quote_bonus(
     reward_evidence,
 ):
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 99
-    assert sum(row["possible"] for row in score.values()) == 100
+    assert sum(row["earned"] for row in score.values()) == 95
+    assert sum(row["possible"] for row in score.values()) == 96
     assert score["15m crossings"] == {"earned": 13, "possible": 13}
     assert score["Market breadth"] == {"earned": 12, "possible": 12}
     assert score["Book pressure"] == {"earned": 9, "possible": 9}
@@ -2668,7 +2668,6 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
     reward_evidence["entry_confirmation"]["votes"]["book_pressure"] = False
     reward_evidence["liquidity"]["tape"]["count"] = 19
     reward_evidence["candidate"]["leader_rank"] = 3
-    reward_evidence["candles"]["3"]["indicators"]["rsi"] = 73
     reward_evidence["weekly_report"] = {}
     score = entry_score_breakdown(reward_evidence)
     assert score["Recent tape"]["earned"] == 2
@@ -2678,7 +2677,6 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
         "Market breadth",
         "Book pressure",
         "Directional leaderboard",
-        "Room before momentum stretches",
         "Weekly report",
     ):
         assert score[factor]["earned"] == 0

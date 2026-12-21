@@ -40,7 +40,7 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
-ENTRY_SCORING_REVISION = "entry-v3"
+ENTRY_SCORING_REVISION = "entry-v4"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
@@ -50,8 +50,6 @@ PREVIOUS_LEADER_RANK_MAX_GAP_SECONDS = 45 * 60
 PRICE_CROSSING_LIMIT = 4
 PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
-ENTRY_5M_INDICATOR_MIN_BARS = 20
-ENTRY_5M_INDICATOR_WINDOW_BARS = 25
 PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
 OPEN_INTEREST_BUCKET_MS = 5 * 60_000
@@ -864,16 +862,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     depth = book["depth"]["50"]
     flow = tape_sample_quality(evidence)
     pattern = evidence["entry_structure"]
-    candles = evidence["candles"]
-    five_minute = candles.get("5", {})
-    recent_5m = five_minute.get("recent_candles", [])
-    # Context contains sorted, distinct closed bars. Allow five empty slots
-    # in the latest 25 bars when awarding points from 14-period indicators.
-    usable_5m = (
-        len(recent_5m) >= ENTRY_5M_INDICATOR_MIN_BARS
-        and recent_5m[-1][0] - recent_5m[-ENTRY_5M_INDICATOR_MIN_BARS][0]
-        < ENTRY_5M_INDICATOR_WINDOW_BARS * 5 * 60_000
-    )
 
     def award(maximum: int, supported: bool) -> int:
         return maximum if supported else 0
@@ -886,16 +874,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     )
     previous_flags = candidate.get("soft_gates", [])
     leader_rank = candidate.get("leader_rank")
-    rsi_values = [
-        rsi
-        for minutes in ("3", "5", "15")
-        if (minutes != "5" or usable_5m)
-        and isinstance(
-            rsi := (candles.get(minutes, {}).get("indicators") or {}).get("rsi"),
-            (int, float),
-        )
-        and isfinite(rsi)
-    ]
     report = evidence.get("weekly_report") or {}
     report_asset = report.get("asset")
     report_points = (
@@ -963,14 +941,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             2,
         ),
         ENTRY_QUOTE_SCORE_FACTOR: (0, 1),
-        "Room before momentum stretches": (
-            award(
-                4,
-                sum((rsi < 70 if direction > 0 else rsi > 30) for rsi in rsi_values)
-                >= 2,
-            ),
-            4,
-        ),
         "Weekly report": (report_points, 2),
     }
     return {

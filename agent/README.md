@@ -165,9 +165,9 @@ lists. It also adds positions 6–12 in each list ordered by places gained since
 the previous snapshot. For Falling, moving toward rank 1 means the symbol's
 one-hour performance deteriorated relative to other losers. Symbols already
 selected by one-hour rank keep their direction.
-Eligible candidates start at zero and earn up to 100 points for observed
+Eligible candidates start at zero and earn up to 96 points for observed
 evidence.
-Shorts can earn up to 98 because the weekly report contributes to longs only.
+Shorts can earn up to 94 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
@@ -183,7 +183,7 @@ Telegram shows earned and possible points in an expandable section.
 | Completed candle trend (5), confirmed swing (3) and one-hour trend quality (4) | 12 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
-| Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
+| Limited retreat from the hourly extreme | 2 |
 | Proposed entry near the executable quote | 1 |
 | Fresh weekly research report support for longs | 2 |
 

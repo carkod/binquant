@@ -43,8 +43,7 @@ book pressure earns nine points. Aligned live price earns five points.
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,
 neutral or unavailable evidence earns no points. The weekly report
-can support longs and concerns a multi-year thesis. The worker uses the 5m RSI
-for scoring when at least 20 of the latest 25 candle slots are complete.
+can support longs and concerns a multi-year thesis.
 
 When the mandatory gates pass, return ENTER with an entry mode and concrete invalidation if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors
