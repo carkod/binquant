@@ -1,0 +1,52 @@
+---
+name: pnl-review
+description: Review Binquant entry Telegram notices against completed production bot P&L and propose which entry score factors to promote or demote.
+---
+
+# Review entry P&L
+
+Run a read-only review from the repository root. Use the requested UTC
+close-time window, defaulting to the last seven days ending now. Capture the
+end time once and report the window. Keep results in the conversation.
+
+## Match notices and outcomes
+
+- Read production through `ProductionApi(Config()).client.get_bots()` with
+  `status=Status.all`, `include_closed=True` and `bot_name="agent"`. Filter
+  by the deal's closing timestamp locally so positions opened before the window
+  can still count. Include only closed trades with entry and exit fills.
+- Open `agent/entry.sqlite3` with SQLite URI `mode=ro`. Join applied
+  `proposals.payload.created_bot_id` to the production bot UUID. The saved
+  `score_breakdown` and `gate_analysis` are the data used by the Telegram
+  renderer. Label them **delivery unverified** when no export is supplied.
+- If the user supplies a Telegram Desktop chat JSON export, verify notices
+  using the bot UUID in the dashboard URL. Read links from message text and
+  entities. Use the exported scoring breakdown for verified notices, and
+  report missing or conflicting matches separately. Match by UUID even when
+  the same symbol was traded more than once.
+- Estimate USDT P&L from signed fill-price change, filled contracts, contract
+  multiplier, and recorded commissions and interest. Obtain the multiplier
+  from the entry assessment for the proposal's symbol and creation time.
+  For partial exits, reconcile all fills or report the trade as unpriced.
+  Report funding as unverified unless an authoritative record is available.
+  Count unmatched trades separately and report how many trades entered the
+  analysis.
+
+## Recommend weights
+
+- Group comparable score breakdowns by their factor names and maximum points.
+  For each factor, compare trades that earned points with trades that earned
+  zero under that same scoring version. Exclude rows where the factor was
+  absent. Show trade counts, win rate, net and average P&L, and whether the
+  conclusion changes when excluding the largest loss.
+- Review the largest losses against the recorded entry evidence and stop
+  fills. Distinguish adverse price moves from execution beyond a stop trigger.
+  Describe associations without assigning causation to a score factor.
+- Propose explicit current and revised point awards, including any affected
+  tiers. Read the current weights from `agent/entry/rules.py` and balance
+  proposed reallocations to 100 points. Leave factors unchanged where the
+  evidence is sparse, mixed, or driven by one trade.
+
+Report recommendations only. Reading a notice or reviewing its outcome does
+not authorize changing live weights, running entry or exit commands, or
+sending Telegram messages.
