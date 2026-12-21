@@ -30,6 +30,7 @@ class EntryProposal(BaseModel):
     risk_stop: float | None = Field(default=None, gt=0)
     stop_boundary: float | None = Field(default=None, gt=0)
     tick_size: float | None = Field(default=None, gt=0)
+    contract_multiplier: float | None = Field(default=None, gt=0)
     risk_budget: float | None = Field(default=None, gt=0)
     estimated_risk: float | None = Field(default=None, gt=0)
     trigger: float | None = Field(default=None, gt=0)
@@ -39,6 +40,7 @@ class EntryProposal(BaseModel):
     created_at: float = Field(default_factory=time)
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
+    scoring_revision: str | None = None
     gate_analysis: list[str] = Field(default_factory=list)
 
     @property
@@ -278,6 +280,11 @@ def entry_message_text(
             [
                 "",
                 "<blockquote expandable><b>Scoring breakdown</b>",
+                *(
+                    [f"• Scoring revision · {escape(proposal.scoring_revision)}"]
+                    if proposal.scoring_revision is not None
+                    else []
+                ),
                 *points,
                 "",
                 *details,

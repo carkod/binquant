@@ -33,9 +33,24 @@ jobs:
 
           ssh-keyscan -p 2222 100.64.83.67 >> ~/.ssh/known_hosts
 
-      - name: Pull master
+      - name: Pull master and restart active assessments
         run: |
           ssh -i ~/.ssh/home_server_key \
             -p 2222 \
             "carkod@100.64.83.67" \
-            'set -e; cd /var/www/binquant && git fetch origin master && git checkout master && git pull --ff-only origin master && git log -1 --oneline'
+            'set -e
+            cd /var/www/binquant
+            git fetch origin master
+            git checkout master
+            git pull --ff-only origin master
+            set --
+            for service in binquant-entry-assessments.service binquant-exit-assessments.service; do
+              load_state=$(systemctl --user show --property=LoadState --value "$service")
+              if [ "$load_state" != not-found ]; then
+                set -- "$@" "$service"
+              fi
+            done
+            if [ "$#" -gt 0 ]; then
+              systemctl --user try-restart "$@"
+            fi
+            git log -1 --oneline'

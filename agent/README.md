@@ -32,12 +32,13 @@ public market data read through pybinbot's `KucoinFutures`, and the same `.env`
 configuration. Shared agent helpers stay in `agent/shared/`, without
 coupling the local tool to binquant's service configuration.
 
-Ask your coding agent to run either skill:
+Use these commands to run the local skills.
 
 | Command | What it does |
 | --- | --- |
 | `/entry-strategies` | Finds potential long or short entries from fresh market evidence and sends compact Telegram notices. Eligible entries are applied automatically after production checks. |
 | `/exit-params` | Assesses active futures bots and sends notices when exit parameters change. Eligible updates are applied automatically after production checks. |
+| [`/pnl-review`](../.agents/skills/pnl-review/SKILL.md) | Matches entry notice scores to completed production bot P&L and proposes score changes. Defaults to the last seven days. Accepts a Telegram Desktop JSON export for delivery verification. |
 
 `/entry-strategies` can be narrowed to a symbol, for example
 `/entry-strategies SOLUSDTM`. `/exit-params` always assesses all active bots; a

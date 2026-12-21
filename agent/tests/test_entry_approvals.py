@@ -45,11 +45,15 @@ def test_entry_risk_uses_the_configured_margin_even_above_the_old_budget(
         trailing_profit=3.6,
         trailing_deviation=1.2,
     )
-    loss = estimate_entry_risk(risk_api, parameters, 100, stop)
+    estimate = estimate_entry_risk(risk_api, parameters, 100, stop)
 
     assert parameters.fiat_order_size == 10
     assert parameters.stop_loss == 5
-    assert loss == pytest.approx(2.50)
+    assert estimate.loss_usdt == pytest.approx(2.50)
+    assert (
+        estimate.contract_multiplier
+        == risk_api.kucoin_futures.get_symbol_info.return_value.multiplier
+    )
     with pytest.raises(EntryRiskHold, match="below the required entry margin"):
         estimate_entry_risk(risk_api, parameters, 9.99, stop)
 
@@ -66,7 +70,9 @@ def test_entry_that_fits_exactly_one_lot_is_accepted(risk_api, bot):
         trailing_deviation=1.2,
     ).model_copy(update={"fiat_order_size": 20})
 
-    assert estimate_entry_risk(risk_api, parameters, 20, 1900) == pytest.approx(1.00)
+    assert estimate_entry_risk(
+        risk_api, parameters, 20, 1900
+    ).loss_usdt == pytest.approx(1.00)
     too_small = parameters.model_copy(update={"fiat_order_size": 19.99})
     with pytest.raises(EntryRiskHold, match="minimum contract lot"):
         estimate_entry_risk(risk_api, too_small, 100, 1900)

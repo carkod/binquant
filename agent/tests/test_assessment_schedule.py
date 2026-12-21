@@ -16,6 +16,7 @@ from pybinbot import BotBase
 from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry import main as entry_cli
 from agent.entry import worker as entry_worker
+from agent.entry.sizing import EntryRiskEstimate
 from agent.exit import main as exit_cli
 from agent.exit.proposals import ExitDecision
 from agent.exit.worker import prepare_assessments
@@ -623,7 +624,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     monkeypatch.setattr(
         entry_worker,
         "estimate_entry_risk",
-        lambda api, parameters, *args, **kwargs: 1.0,
+        Mock(return_value=EntryRiskEstimate(1.0, 0.01)),
     )
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)

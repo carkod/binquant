@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from math import isclose, isfinite
+from typing import NamedTuple
 
 from pybinbot import BotBase, EntryMode, ceil_price_to_tick, floor_price_to_tick
 
@@ -11,6 +12,11 @@ from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
 from agent.entry.proposals import EntryProposal
 from agent.shared.utils import position_direction
+
+
+class EntryRiskEstimate(NamedTuple):
+    loss_usdt: float
+    contract_multiplier: float
 
 
 def projected_stop_price(
@@ -126,7 +132,7 @@ def estimate_entry_risk(
     requires_pullback: bool = False,
     stop_boundary: float | None = None,
     tick_size: float | None = None,
-) -> float:
+) -> EntryRiskEstimate:
     """Check funding and minimum lot size, then estimate gross risk at full margin."""
     margin = parameters.fiat_order_size
     if not isfinite(margin) or margin <= 0:
@@ -166,7 +172,7 @@ def estimate_entry_risk(
     if immediate:
         tick_size = tick_size if tick_size is not None else contract.tick_size
         stop = immediate_stop_price(parameters, quote, tick_size, stop_boundary)
-    return projected_entry_loss(parameters, entry, stop)
+    return EntryRiskEstimate(projected_entry_loss(parameters, entry, stop), multiplier)
 
 
 def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
