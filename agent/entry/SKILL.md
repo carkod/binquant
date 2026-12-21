@@ -139,7 +139,7 @@ vote and earns three points when the latest 5m change is positive and faster
 than the one before, the same 5m candle moved in the entry direction, and the
 live level has not fallen below the latest point. The mandatory flow agreement
 needs two of four votes: book pressure, tape, CVD and open interest.
-Flow agreement earns one point at two supporting votes and four points at
+Flow agreement earns four points at two supporting votes and 16 points at
 three or four supporting votes.
 The current 24h leaderboard rank can earn three points for ranks 4–10 on
 the trade's side. The notice can show how that rank changed since the previous

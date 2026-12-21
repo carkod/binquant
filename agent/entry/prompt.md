@@ -36,8 +36,8 @@ vote and three points need a positive latest 5m change that is faster than the
 one before it, a 5m candle over the same interval that moved in the trade
 direction, and a live contract level that has not fallen below the latest
 point. Missing or stale history gives no vote. Entry requires two votes from book
-pressure, tape, CVD and open interest. Flow agreement earns one point at two
-supporting votes and four points at three or four supporting votes. Supporting
+pressure, tape, CVD and open interest. Flow agreement earns four points at two
+supporting votes and 16 points at three or four supporting votes. Supporting
 book pressure earns nine points. Aligned live price earns five points.
 
 Use the exact prepared `evidence.score` and its `score_breakdown`. The

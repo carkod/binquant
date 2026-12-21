@@ -165,9 +165,9 @@ lists. It also adds positions 6–12 in each list ordered by places gained since
 the previous snapshot. For Falling, moving toward rank 1 means the symbol's
 one-hour performance deteriorated relative to other losers. Symbols already
 selected by one-hour rank keep their direction.
-Eligible candidates start at zero and earn up to 88 points for observed
+Eligible candidates start at zero and earn up to 100 points for observed
 evidence.
-Shorts can earn up to 86 because the weekly report contributes to longs only.
+Shorts can earn up to 98 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
@@ -175,7 +175,7 @@ Telegram shows earned and possible points in an expandable section.
 | Clean six-hour price crossings on 15m candles | 13 |
 | Aligned live price versus the last completed candle | 5 |
 | Market breadth | 12 |
-| Flow agreement (one point at two supporting votes, four points at three or four) | 4 |
+| Flow agreement (4 points at two supporting votes, 16 at three or four) | 16 |
 | Book pressure | 9 |
 | Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
 | Symbol CVD | 3 |

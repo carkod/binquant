@@ -40,7 +40,7 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
-ENTRY_SCORING_REVISION = "entry-v2"
+ENTRY_SCORING_REVISION = "entry-v3"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
@@ -918,8 +918,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Market breadth": (award(12, breadth.get("position") == position), 12),
         "Flow agreement": (
-            award(1, agreeing_votes >= 2) + award(3, agreeing_votes >= 3),
-            4,
+            award(4, agreeing_votes >= 2) + award(12, agreeing_votes >= 3),
+            16,
         ),
         "Book pressure": (award(9, votes["book_pressure"]), 9),
         "Recent tape": (

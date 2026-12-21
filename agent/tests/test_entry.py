@@ -2322,7 +2322,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
-    assert sum(item["possible"] for item in breakdown.values()) == 88
+    assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert "market_activity" not in evidence
     assert evidence["open_interest"]["agrees"] is True
@@ -2632,25 +2632,25 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_87_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     reward_evidence,
 ):
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 87
-    assert sum(row["possible"] for row in score.values()) == 88
+    assert sum(row["earned"] for row in score.values()) == 99
+    assert sum(row["possible"] for row in score.values()) == 100
     assert score["15m crossings"] == {"earned": 13, "possible": 13}
     assert score["Market breadth"] == {"earned": 12, "possible": 12}
     assert score["Book pressure"] == {"earned": 9, "possible": 9}
     assert score["Recent tape"] == {"earned": 6, "possible": 6}
     assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
     assert score["Open interest"] == {"earned": 3, "possible": 3}
-    assert score["Flow agreement"] == {"earned": 4, "possible": 4}
+    assert score["Flow agreement"] == {"earned": 16, "possible": 16}
     assert score["Completed candle trend"] == {"earned": 5, "possible": 5}
     assert score["Confirmed swing"] == {"earned": 3, "possible": 3}
     assert score["One-hour trend quality"] == {"earned": 4, "possible": 4}
 
 
-@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 4), (4, 4)])
+@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 4), (3, 16), (4, 16)])
 def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     reward_evidence, votes, points
 ):
@@ -2658,7 +2658,7 @@ def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     for index, name in enumerate(flow_votes):
         flow_votes[name] = index < votes
     score = entry_score_breakdown(reward_evidence)
-    assert score["Flow agreement"] == {"earned": points, "possible": 4}
+    assert score["Flow agreement"] == {"earned": points, "possible": 16}
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):
