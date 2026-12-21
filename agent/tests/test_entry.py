@@ -33,6 +33,7 @@ from agent.entry.rules import (
     ENTRY_SCORING_REVISION,
     SPIKE_FADE_PCT,
     entry_breadth,
+    entry_btc_trend,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
@@ -106,7 +107,7 @@ async def test_unfunded_preparation_skips_market_analysis_and_removes_old_eviden
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     api = Mock()
     api.entry_required_margin.return_value = 10
-    current = snapshot(falling=(SYMBOL,))
+    current = entry_snapshot(falling=(SYMBOL,))
     api.client.get_fastest_movers = AsyncMock(return_value=current)
     if available is None:
         api.available_funds.side_effect = ProductionApiError("Unavailable")
@@ -122,7 +123,7 @@ async def test_unfunded_preparation_skips_market_analysis_and_removes_old_eviden
     assert "funds" in result[0]["reason"]
     assert not path.exists()
     api.market_snapshot.assert_not_called()
-    api.client.get_fastest_movers.assert_awaited_once_with(limit=10)
+    api.client.get_fastest_movers.assert_awaited_once_with(limit=50)
     assert store.observe(snapshot(NOW + timedelta(minutes=15))) == current
     api.client.get_market_breadth.assert_not_called()
     api.client.get_gainers_losers_series.assert_not_called()
@@ -145,7 +146,7 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     for minutes in range(0, 61, 15):
         at = NOW + timedelta(minutes=minutes)
         clock[0] = at.timestamp()
-        latest = snapshot(at, falling=(SYMBOL,))
+        latest = entry_snapshot(at, falling=(SYMBOL,))
         api.client.get_fastest_movers.return_value = latest
         result = await worker.prepare_entries(api, WorkflowStore(database))
         assert result[0]["status"] == "held"
@@ -156,7 +157,7 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     at = NOW + timedelta(minutes=75)
     clock[0] = at.timestamp()
     api.available_funds.return_value = 10
-    api.client.get_fastest_movers.return_value = snapshot(at, falling=(SYMBOL,))
+    api.client.get_fastest_movers.return_value = entry_snapshot(at, falling=(SYMBOL,))
     api.client.get_market_breadth = AsyncMock(
         return_value=MarketBreadthSeries.model_validate(breadth(at=at))
     )
@@ -185,7 +186,9 @@ async def test_stalled_weekly_report_still_lets_preparation_select_candidates(
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
-    api.client.get_fastest_movers = AsyncMock(return_value=snapshot(falling=(SYMBOL,)))
+    api.client.get_fastest_movers = AsyncMock(
+        return_value=entry_snapshot(falling=(SYMBOL,))
+    )
     api.client.get_market_breadth = AsyncMock(
         return_value=MarketBreadthSeries.model_validate(breadth())
     )
@@ -288,6 +291,16 @@ def snapshot(at=NOW, rising=(), falling=()):
             "gainers": movers(rising, 1),
             "losers": movers(falling, -1),
         }
+    )
+
+
+def entry_snapshot(at=NOW, rising=(), falling=()):
+    rising_prefix = tuple(f"TOPRISE{i}USDTM" for i in range(1, 6))
+    falling_prefix = tuple(f"TOPFALL{i}USDTM" for i in range(1, 6))
+    return snapshot(
+        at,
+        rising=(*rising_prefix, *rising) if rising else (),
+        falling=(*falling_prefix, *falling) if falling else (),
     )
 
 
@@ -415,113 +428,61 @@ def test_native_short_momentum_uses_a_complete_one_hour_window():
 
 @pytest.mark.parametrize("position,side", [("long", "rising"), ("short", "falling")])
 def test_new_selected_top_ten_member_is_an_entry_candidate(position, side):
-    current = snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
+    current = entry_snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
     previous = snapshot(NOW - timedelta(minutes=15), **{side: ("OTHERUSDTM",)})
     counts = entry_breadth(breadth(30, 20) if position == "long" else breadth(), STAMP)
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
     assert rows[0]["soft_gates"] == ["Already in the previous top ten"]
     assert rows[1]["soft_gates"] == []
-    assert rows[1]["rank"] == 2
+    assert rows[1]["rank"] == 7
     assert rows[1]["position"] == position
     assert rows[1]["strategy"] == ("moonshot" if position == "long" else "skyfall")
     assert "price_change_3h_percent" not in rows[1]["mover"]
 
 
-def test_entry_assesses_the_top_ten_movers_on_both_sides():
-    rising = tuple(f"RISE{i}USDTM" for i in range(1, 12))
-    falling = tuple(f"FALL{i}USDTM" for i in range(1, 12))
+def test_entry_assesses_one_hour_ranks_six_through_twelve_on_both_sides():
+    rising = tuple(f"RISE{i}USDTM" for i in range(1, 14))
+    falling = tuple(f"FALL{i}USDTM" for i in range(1, 14))
     current = snapshot(rising=rising, falling=falling)
     previous = snapshot(NOW - timedelta(minutes=15))
     counts = entry_breadth(breadth(30, 20), STAMP)
 
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
 
-    assert [row["symbol"] for row in rows] == [*rising[:10], *falling[:10]]
-    assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
+    assert [row["symbol"] for row in rows] == [*rising[5:12], *falling[5:12]]
+    assert [row["rank"] for row in rows] == list(range(6, 13)) * 2
 
 
-@pytest.mark.parametrize("age", [0, 1201])
-def test_ranked_candidates_include_fresh_top_five_turnover(age):
-    rising = "RISEUSDTM"
-    activity = {
-        "as_of": (NOW - timedelta(seconds=age)).isoformat(),
-        "symbols": [
-            {"symbol": symbol, "relative_turnover": ratio, "candle_price_change": move}
-            for symbol, ratio, move in [
-                ("SIXTHUSDTM", 1.5, 1),
-                ("LONGUSDTM", 4, 1),
-                ("LONGUSDTM", 3.5, -1),
-                ("SHORTUSDTM", 5, -1),
-                (rising, 6, -1),
-                ("FLATUSDTM", 3, 0),
-                ("FIFTHUSDTM", 2, 1),
-                ("BASEUSDTM", 1, -1),
-                ("INVALIDUSDTM", "NaN", -1),
-            ]
-        ],
-    }
-    rows = ranked_candidates(
-        snapshot(rising=(rising,)),
-        snapshot(NOW - timedelta(minutes=15)),
-        [leader()],
-        entry_breadth(breadth(30, 20), STAMP),
-        STAMP,
-        activity=activity,
-    )
-
-    assert rows[0]["symbol"] == rising
-    assert rows[0]["position"] == "long"
-    assert rows[0]["side"] == "Rising"
-    if age:
-        assert len(rows) == 1
-        assert "turnover_rank" not in rows[0]
-        return
-    assert rows[0]["turnover_rank"] == 1
-    assert [(row["symbol"], row["rank"], row["position"]) for row in rows[1:]] == [
-        ("SHORTUSDTM", 2, "short"),
-        ("LONGUSDTM", 3, "long"),
-        ("FIFTHUSDTM", 5, "long"),
-    ]
-    assert all(row["side"] == "Relative turnover" for row in rows[1:])
-    assert all(row["mover"] is None for row in rows[1:])
-
-
-@pytest.mark.asyncio
-async def test_prepare_checks_turnover_only_symbols_against_active_bots(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("side,position", [("rising", "long"), ("falling", "short")])
+@pytest.mark.parametrize("fixed", [4, 12])
+def test_rank_change_band_adds_candidates_and_preserves_one_hour_priority(
+    side, position, fixed
 ):
-    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
-    monkeypatch.setattr(worker, "time", lambda: STAMP)
-    api = Mock()
-    bot = SimpleNamespace(pair=SYMBOL)
-    mock_production(api, STAMP, bot)
-    api.active_futures_bots.return_value = [bot]
-    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
-        breadth()
+    symbols = tuple(f"MOVER{i}USDTM" for i in range(1, 31))
+    old_order = (*symbols[:fixed], *symbols[-4:], *symbols[fixed:-4])
+    current = snapshot(**{side: symbols})
+    previous = snapshot(NOW - timedelta(minutes=15), **{side: old_order})
+    counts = entry_breadth(breadth(), STAMP)
+
+    rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
+
+    ranked_by_move = symbols[5:12]
+    ranked_by_change = symbols[fixed + 5 : fixed + 12]
+    assert [row["symbol"] for row in rows] == [
+        *ranked_by_move,
+        *(symbol for symbol in ranked_by_change if symbol not in ranked_by_move),
+    ]
+    assert all(row["position"] == position for row in rows)
+    assert all(row["rank_source"] == "one_hour" for row in rows[:7])
+    assert all(row["rank_source"] == "rank_change" for row in rows[7:])
+    assert {
+        row["symbol"]: row["rank_change_rank"]
+        for row in rows
+        if row["rank_change_rank"] is not None
+    } == {symbol: rank for rank, symbol in enumerate(ranked_by_change, 6)}
+    assert "one-hour rank change" in "\n".join(
+        gate_description({"candidate": rows[-1]})
     )
-    api.client.get_gainers_losers_series.return_value = [
-        GainersLosersSnapshot.model_validate(leader())
-    ]
-    api.futures_market_activity.return_value = {
-        "as_of": NOW.isoformat(),
-        "symbols": [
-            {"symbol": SYMBOL, "relative_turnover": 2, "candle_price_change": -1}
-        ],
-    }
-    store = WorkflowStore(tmp_path / "entry.sqlite3")
-    store.observe(snapshot(NOW - timedelta(minutes=15)))
-
-    result = await worker.prepare_entries(api, store, symbol=SYMBOL)
-
-    assert result == [
-        {
-            "symbol": SYMBOL,
-            "status": "held",
-            "reason": ["An active futures bot already uses this symbol"],
-        }
-    ]
-    api.futures_market_activity.assert_called_once_with()
-    api.market_snapshot.assert_not_called()
 
 
 @pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
@@ -535,9 +496,9 @@ def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, 
         entry_breadth(breadth(), STAMP),
         STAMP,
     )
-    reward_evidence["candidate"] = candidates[7]
+    reward_evidence["candidate"] = candidates[2]
 
-    assert candidates[7]["rank"] == 8
+    assert candidates[2]["rank"] == 8
     assert (
         entry_score_breakdown(reward_evidence)["Fresh one-hour mover"]["earned"]
         == points
@@ -554,7 +515,7 @@ def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, 
 )
 def test_directional_leaderboard_rank(position, side, leader_field, leader_rank):
     symbol = "BILLUSDTM"
-    movers = snapshot(**{side: (symbol,)})
+    movers = entry_snapshot(**{side: (symbol,)})
     previous = snapshot(NOW - timedelta(minutes=15))
     if leader_rank is None:
         ranked_symbols: tuple[str, ...] = ()
@@ -582,20 +543,16 @@ def test_directional_leaderboard_rank(position, side, leader_field, leader_rank)
     [("rising", "gainers", "losers"), ("falling", "losers", "gainers")],
 )
 @pytest.mark.parametrize(
-    "old_rank,new_rank,gap_minutes,climb,points",
+    "old_rank,new_rank,gap_minutes",
     [
-        (8, 7, 30, 1, 3),
-        (8, 6, 30, 2, 3),
-        (8, 5, 30, 3, 6),
-        (8, 1, 30, 7, 6),
-        (8, 8, 30, 0, 0),
-        (8, 9, 30, -1, 0),
-        (None, 5, 30, None, 0),
-        (8, None, 30, None, 0),
-        (8, 5, 60, None, 0),
+        (8, 5, 30),
+        (8, 9, 30),
+        (None, 5, 30),
+        (8, None, 30),
+        (8, 5, 60),
     ],
 )
-def test_directional_rank_climb(
+def test_24h_rank_movement_remains_notice_context_without_points(
     reward_evidence,
     side,
     leader_field,
@@ -603,8 +560,6 @@ def test_directional_rank_climb(
     old_rank,
     new_rank,
     gap_minutes,
-    climb,
-    points,
 ):
     def symbols_at_rank(rank):
         if rank is None:
@@ -620,7 +575,7 @@ def test_directional_rank_climb(
         },
     )
     candidate = ranked_candidates(
-        snapshot(**{side: (SYMBOL,)}),
+        entry_snapshot(**{side: (SYMBOL,)}),
         snapshot(NOW - timedelta(minutes=15)),
         [latest, older, latest],
         entry_breadth(breadth(), STAMP),
@@ -628,16 +583,12 @@ def test_directional_rank_climb(
     )[0]
     reward_evidence["candidate"] = candidate
 
-    assert candidate["leader_rank_climb"] == climb
-    assert entry_score_breakdown(reward_evidence)["Directional rank climb"] == {
-        "earned": points,
-        "possible": 6,
-    }
-    if climb is not None:
-        assert (
-            f"Directional leaderboard: #{old_rank} → #{new_rank}"
-            in gate_description(reward_evidence)
-        )
+    assert "Directional rank climb" not in entry_score_breakdown(reward_evidence)
+    details = gate_description(reward_evidence)
+    if old_rank is not None and new_rank is not None and gap_minutes <= 45:
+        assert f"Directional leaderboard: #{old_rank} → #{new_rank}" in details
+    else:
+        assert not any(line.startswith("Directional leaderboard") for line in details)
 
 
 def weekly_report(report_date="2026-11-29", **asset):
@@ -715,18 +666,9 @@ async def test_stalled_weekly_report_does_not_stop_the_assessment(monkeypatch):
     assert await worker.read_weekly_report(api) is None
 
 
-@pytest.mark.asyncio
-async def test_market_activity_timeout_logs_the_reason(caplog):
-    api = Mock()
-    api.futures_market_activity.side_effect = TimeoutError()
-
-    assert await worker.read_market_activity(api) is None
-    assert "Futures market activity unavailable (timed out)" in caplog.text
-
-
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
     rows = ranked_candidates(
-        snapshot(rising=("A", "B", "C"), falling=(SYMBOL,)),
+        entry_snapshot(rising=("A", "B", "C"), falling=(SYMBOL,)),
         snapshot(NOW - timedelta(minutes=15)),
         [leader()],
         entry_breadth(breadth(), STAMP),
@@ -741,7 +683,7 @@ def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
 
 def test_neutral_breadth_assesses_both_sides_without_inventing_market_direction():
     rows = ranked_candidates(
-        snapshot(rising=("BILLUSDTM",), falling=(SYMBOL,)),
+        entry_snapshot(rising=("BILLUSDTM",), falling=(SYMBOL,)),
         snapshot(NOW - timedelta(minutes=15)),
         [leader()],
         entry_breadth(breadth(25, 25), STAMP),
@@ -763,8 +705,8 @@ def test_neutral_breadth_assesses_both_sides_without_inventing_market_direction(
     ],
 )
 def test_three_hour_mover_change_is_not_an_entry_gate(change):
-    current = snapshot(falling=(SYMBOL,))
-    current.losers[0].price_change_3h_percent = -change if change is not None else None
+    current = entry_snapshot(falling=(SYMBOL,))
+    current.losers[5].price_change_3h_percent = -change if change is not None else None
     rows = ranked_candidates(
         current,
         snapshot(NOW - timedelta(minutes=15)),
@@ -777,8 +719,8 @@ def test_three_hour_mover_change_is_not_an_entry_gate(change):
 
 @pytest.mark.parametrize("move", [0, 4, float("nan")])
 def test_opposing_or_unavailable_one_hour_move_adds_soft_penalty(move):
-    current = snapshot(falling=(SYMBOL,))
-    current.losers[0].price_change_1h_percent = move
+    current = entry_snapshot(falling=(SYMBOL,))
+    current.losers[5].price_change_1h_percent = move
     rows = ranked_candidates(
         current,
         snapshot(NOW - timedelta(minutes=15)),
@@ -796,7 +738,7 @@ def test_new_fastest_mover_can_also_be_a_24h_leader_against_breadth(position):
     leaders = "gainers" if position == Position.long else "losers"
     counts = breadth() if position == Position.long else breadth(30, 20)
     rows = ranked_candidates(
-        snapshot(**{side: (symbol,)}),
+        entry_snapshot(**{side: (symbol,)}),
         snapshot(NOW - timedelta(minutes=15)),
         [leader(**{leaders: (symbol,)}), leader(NOW - timedelta(minutes=30))],
         entry_breadth(counts, STAMP),
@@ -822,7 +764,7 @@ def test_new_fastest_mover_can_also_be_a_24h_leader_against_breadth(position):
     ],
 )
 def test_entry_requires_fresh_continuous_production_rankings(invalid):
-    current = snapshot(falling=(SYMBOL,))
+    current = entry_snapshot(falling=(SYMBOL,))
     previous = snapshot(NOW - timedelta(minutes=15))
     history = [leader()]
     if invalid == "warmup":
@@ -859,6 +801,19 @@ def test_observed_rankings_preserve_previous_across_repeats_and_processes(tmp_pa
         WorkflowStore(path).observe(old)
     with pytest.raises(ValueError, match="Conflicting"):
         WorkflowStore(path).observe(snapshot(observed_at, rising=(SYMBOL,)))
+
+
+def test_deeper_fetch_extends_an_existing_observation_without_losing_ranks(tmp_path):
+    store = WorkflowStore(tmp_path / "entries.sqlite3")
+    now = datetime.now(UTC)
+    movers = tuple(f"MOVER{i}USDTM" for i in range(50))
+    short_snapshot = snapshot(now, rising=movers[:10])
+    deep_snapshot = snapshot(now, rising=movers)
+    store.observe(short_snapshot)
+    store.observe(deep_snapshot)
+    store.observe(short_snapshot)
+
+    assert store.observe(snapshot(now + timedelta(minutes=15))) == deep_snapshot
 
 
 @pytest.mark.parametrize("position", ["long", "short"])
@@ -1541,7 +1496,7 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
     if source == "cvd":
         evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=80)).isoformat()
     elif source == "book_exchange":
-        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 290
+        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
     elif source == "trade_execution":
         evidence["liquidity"]["tape"]["newest_at"] = STAMP - 290
     else:
@@ -1674,6 +1629,30 @@ async def test_decide_checks_freshness_exposure_and_direction_before_recommendin
     with pytest.raises(ValueError):
         await worker.submit_entry(config, api, store, None, SYMBOL, choice)
     assert store.previous_decision(SYMBOL) is None
+
+
+@pytest.mark.asyncio
+async def test_turnover_only_evidence_cannot_open_a_bot(config, prepared):
+    api, store, evidence = prepared
+    evidence["candidate"]["side"] = "Relative turnover"
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    with pytest.raises(ValueError, match="candidate source is no longer eligible"):
+        await worker.submit_entry(config, api, store, AsyncMock(), SYMBOL, decision())
+
+    api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_prepared_entry_with_retired_scoring_cannot_open_a_bot(config, prepared):
+    api, store, evidence = prepared
+    evidence["scoring_revision"] = "entry-v1"
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    with pytest.raises(ValueError, match="Entry scoring has changed"):
+        await worker.submit_entry(config, api, store, AsyncMock(), SYMBOL, decision())
+
+    api.open_entry.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -2042,7 +2021,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
 
     monkeypatch.setattr(context, "candle_context", candle_context_with_known_indicators)
 
-    current = snapshot(rising=(SYMBOL,))
+    current = entry_snapshot(rising=(SYMBOL,))
     store = WorkflowStore(tmp_path / "entries.sqlite3")
     store.observe(snapshot(NOW - timedelta(minutes=15)))
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
@@ -2097,10 +2076,63 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     assert evidence["candles"]["5"]["indicators"]["rsi"] == 55
     assert evidence["candles"]["5"]["indicators"]["14_ATR"] == 1
     points = evidence["score_breakdown"]
-    assert points["Room before momentum stretches"]["earned"] == (0 if sparse_5m else 4)
-    assert points["Estimated swing stop distance"]["earned"] == (0 if sparse_5m else 6)
+    assert "Room before momentum stretches" not in points
+    assert "Estimated swing stop distance" not in points
     assert evidence["eligible_until"] == STAMP + 90
     assert evidence["blockers"] == []
+
+
+@pytest.mark.asyncio
+async def test_prepare_refreshes_btc_breadth_after_hourly_close(tmp_path, monkeypatch):
+    before = STAMP - 2
+    after = STAMP + 10
+    now = before
+    symbols = (SYMBOL, "ETHUSDTM", "XRPUSDTM")
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: now)
+    monkeypatch.setattr("agent.shared.context.time", lambda: now)
+    monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
+    store = WorkflowStore(tmp_path / "entries.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15)))
+    at = datetime.fromtimestamp(before, UTC)
+    api = Mock()
+    mock_production(api, before, SimpleNamespace(pair=SYMBOL))
+    set_exchange_position(api, SYMBOL, 0)
+    api.active_futures_bots.return_value = []
+    api.client.get_symbols.return_value = [SimpleNamespace(id=pair) for pair in symbols]
+    api.client.get_fastest_movers.return_value = entry_snapshot(at, rising=symbols)
+    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
+        breadth(30, 20, at)
+    )
+    api.client.get_gainers_losers_series.return_value = [
+        GainersLosersSnapshot.model_validate(leader(at))
+    ]
+
+    def snapshot_for(pair):
+        nonlocal now
+        now = before if pair == SYMBOL else after
+        market = market_snapshot(now)
+        market.symbol = pair
+        market.sources["contract"].data["symbol"] = pair
+        return market
+
+    api.market_snapshot.side_effect = snapshot_for
+    api.kucoin_futures.get_completed_klines.side_effect = (
+        lambda _symbol, minutes, count, cutoff_ms: candle_rows(
+            cutoff_ms / 1000, minutes, count
+        )
+    )
+
+    results = await worker.prepare_entries(api, store)
+
+    assert [(row["symbol"], row["status"]) for row in results] == [
+        (pair, "ready") for pair in symbols
+    ]
+    for pair, close in zip(symbols, (STAMP - 3600, STAMP, STAMP), strict=True):
+        evidence = json.loads(worker.evidence_path(pair).read_text())["evidence"]
+        assert evidence["score_breakdown"]["Market breadth"]["earned"] == 12
+        assert evidence["btc_trend"]["closed_at"] == close
+    assert api.kucoin_futures.get_completed_klines.call_count == 2
 
 
 @pytest.fixture
@@ -2168,10 +2200,6 @@ def test_two_of_four_entry_confirmations_count_distinct_sources(
     flow_evidence["candles"]["15"]["short_momentum"] = (
         "UP" if position == Position.long else "DOWN"
     )
-    flow_evidence["market_activity"] = {
-        "relative_turnover": 2,
-        "candle_price_change": 1,
-    }
     flow_evidence["open_interest"] = {"agrees": support[3], "oi_growth_5m": 1.5}
     result = entry_confirmation(flow_evidence, position)
     assert set(result["votes"]) == {
@@ -2220,7 +2248,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     monkeypatch.setattr(worker, "stop_anchor_issue", lambda *_: None)
     side = "rising" if position == Position.long else "falling"
-    current = snapshot(**{side: (SYMBOL,)})
+    current = entry_snapshot(**{side: (SYMBOL,)})
     counts = breadth(30, 20) if position == Position.long else breadth()
     if counter_breadth:
         counts = breadth() if position == Position.long else breadth(30, 20)
@@ -2266,6 +2294,10 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     market.sources["trades"].data[0]["side"] = (
         "buy" if position == Position.long else "sell"
     )
+    btc_candles = candle_rows(STAMP, 60, count=2)
+    if position == Position.short:
+        btc_candles[-1][4] = btc_candles[0][4] - 1
+    api.kucoin_futures.get_completed_klines.return_value = btc_candles
     if position == Position.short:
         for row in api.client.get_cvd_symbol.return_value.data:
             row.buy, row.sell = 100, 200
@@ -2290,17 +2322,6 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     api.weekly_report.return_value = weekly_report()
     market.sources["contract"].data["openInterest"] = 125
     market.sources["open_interest"] = open_interest_source(market, STAMP)
-    api.futures_market_activity.return_value = {
-        "as_of": NOW.isoformat(),
-        "symbols": [
-            {
-                "symbol": SYMBOL,
-                "open_interest": 123,
-                "candle_price_change": 1 if position == Position.long else -1,
-                "relative_turnover": 1.2,
-            }
-        ],
-    }
     api.client.get_fastest_movers.return_value = current
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         counts
@@ -2327,7 +2348,6 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         api.client.get_symbols.return_value = []
     result = await worker.prepare_entries(api, store)
     api.client.get_symbols.assert_called_once_with(active=True)
-    api.futures_market_activity.assert_called_once_with()
     if failed_gate and failed_gate != "pullback_wait":
         assert result[0]["status"] == "held"
         expected = {
@@ -2360,15 +2380,18 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
-    assert sum(item["possible"] for item in breakdown.values()) == 100
+    assert sum(item["possible"] for item in breakdown.values()) == 96
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
-    assert evidence["market_activity"]["relative_turnover"] == 1.2
-    assert "Relative turnover" not in breakdown
+    assert "market_activity" not in evidence
     assert evidence["open_interest"]["agrees"] is True
     assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
     assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 12)
+    assert evidence["btc_trend"]["position"] == position
+    api.kucoin_futures.get_completed_klines.assert_called_once_with(
+        "XBTUSDTM", 60, 2, int(STAMP * 1000)
+    )
     assert breakdown["Weekly report"]["earned"] == (
         2 if position == Position.long else 0
     )
@@ -2437,7 +2460,7 @@ async def test_prepare_warmup_persists_snapshot_and_holds_for_next_observation(
 ):
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
-    current = snapshot(falling=(SYMBOL,))
+    current = entry_snapshot(falling=(SYMBOL,))
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
@@ -2639,6 +2662,7 @@ def reward_evidence(flow_evidence):
             "mover": {"price_change_1h_percent": 2},
         },
         "entry_breadth": {"position": "long"},
+        "btc_trend": {"position": "long"},
         "entry_confirmation": {
             "trend_aligned": True,
             "votes": dict.fromkeys(
@@ -2671,27 +2695,57 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_95_before_the_entry_quote_bonus(
     reward_evidence,
 ):
-    reward_evidence["candidate"]["leader_rank_climb"] = 3
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 99
-    assert sum(row["possible"] for row in score.values()) == 100
+    assert sum(row["earned"] for row in score.values()) == 95
+    assert sum(row["possible"] for row in score.values()) == 96
     assert score["15m crossings"] == {"earned": 13, "possible": 13}
     assert score["Market breadth"] == {"earned": 12, "possible": 12}
-    assert score["Directional rank climb"] == {"earned": 6, "possible": 6}
     assert score["Book pressure"] == {"earned": 9, "possible": 9}
     assert score["Recent tape"] == {"earned": 6, "possible": 6}
     assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
     assert score["Open interest"] == {"earned": 3, "possible": 3}
-    assert score["Flow agreement"] == {"earned": 4, "possible": 4}
+    assert score["Flow agreement"] == {"earned": 16, "possible": 16}
     assert score["Completed candle trend"] == {"earned": 5, "possible": 5}
     assert score["Confirmed swing"] == {"earned": 3, "possible": 3}
     assert score["One-hour trend quality"] == {"earned": 4, "possible": 4}
 
 
-@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 1), (3, 4), (4, 4)])
+@pytest.mark.parametrize("position,opposite", [("long", "short"), ("short", "long")])
+def test_market_breadth_scores_joint_btc_direction(reward_evidence, position, opposite):
+    reward_evidence["candidate"]["position"] = position
+    for breadth_position, btc_position, points in (
+        (position, position, 12),
+        (position, opposite, 6),
+        (opposite, position, 0),
+        (opposite, opposite, 0),
+        (position, None, 0),
+        (None, position, 0),
+    ):
+        reward_evidence["entry_breadth"]["position"] = breadth_position
+        reward_evidence["btc_trend"]["position"] = btc_position
+        score = entry_score_breakdown(reward_evidence)
+        assert score["Market breadth"] == {"earned": points, "possible": 12}
+
+
+def test_btc_trend_requires_current_consecutive_hourly_closes():
+    candles = candle_rows(STAMP, 60, count=3)
+    latest = candles[-1].copy()
+    incomplete = latest.copy()
+    incomplete[0] += 3_600_000
+    incomplete[4] = 1
+    trend = entry_btc_trend([*candles, incomplete], STAMP)
+    assert trend is not None and trend["position"] == Position.long
+    assert entry_btc_trend(candles[:-1], STAMP) is None
+    assert entry_btc_trend([candles[0], latest], STAMP) is None
+    latest[4] = candles[-2][4]
+    flat = entry_btc_trend([candles[-2], latest], STAMP)
+    assert flat is not None and flat["position"] is None
+
+
+@pytest.mark.parametrize("votes,points", [(0, 0), (1, 0), (2, 4), (3, 16), (4, 16)])
 def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     reward_evidence, votes, points
 ):
@@ -2699,18 +2753,7 @@ def test_flow_agreement_points_follow_the_number_of_supporting_votes(
     for index, name in enumerate(flow_votes):
         flow_votes[name] = index < votes
     score = entry_score_breakdown(reward_evidence)
-    assert score["Flow agreement"] == {"earned": points, "possible": 4}
-
-
-def test_relative_turnover_does_not_change_the_score(reward_evidence):
-    score = entry_score_breakdown(reward_evidence)
-    reward_evidence["market_activity"] = {
-        "status": "fresh",
-        "candle_price_change": 1,
-        "relative_turnover": 5,
-    }
-    assert entry_score_breakdown(reward_evidence) == score
-    assert "Relative turnover" not in score
+    assert score["Flow agreement"] == {"earned": points, "possible": 16}
 
 
 def test_unsupported_factors_do_not_earn_points(reward_evidence):
@@ -2720,8 +2763,6 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
     reward_evidence["entry_confirmation"]["votes"]["book_pressure"] = False
     reward_evidence["liquidity"]["tape"]["count"] = 19
     reward_evidence["candidate"]["leader_rank"] = 3
-    reward_evidence["candles"]["3"]["indicators"]["rsi"] = 73
-    reward_evidence["entry_structure"]["second_swing_price"] = 93
     reward_evidence["weekly_report"] = {}
     score = entry_score_breakdown(reward_evidence)
     assert score["Recent tape"]["earned"] == 2
@@ -2731,8 +2772,6 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
         "Market breadth",
         "Book pressure",
         "Directional leaderboard",
-        "Room before momentum stretches",
-        "Estimated swing stop distance",
         "Weekly report",
     ):
         assert score[factor]["earned"] == 0

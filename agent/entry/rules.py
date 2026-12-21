@@ -7,7 +7,6 @@ from statistics import median
 from typing import Any
 
 from pandas import DataFrame
-from pybinbot.models.fastest_movers import FastestMoverEntry
 from pybinbot.strategy.price_crossings import price_crossings_six_hours
 
 from pybinbot import (
@@ -19,7 +18,10 @@ from pybinbot import (
     timestamp_sort_key,
 )
 
-from agent.api.constants import ENTRY_EXCHANGE_MAX_AGE_SECONDS
+from agent.api.constants import (
+    ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
+    ENTRY_TAPE_MAX_AGE_SECONDS,
+)
 from agent.shared.context import completed_candles
 from agent.shared.models import MarketObservation
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
@@ -38,21 +40,18 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
-ENTRY_SCORING_REVISION = "entry-v1"
+ENTRY_SCORING_REVISION = "entry-v5"
 MIN_ENTRY_SCORE = 20
-ENTRY_CANDIDATE_LIMIT = 10
-TURNOVER_CANDIDATE_LIMIT = 5
+ENTRY_CANDIDATE_RANKS = range(6, 13)
+ENTRY_MOVER_SNAPSHOT_LIMIT = 50
+PREVIOUS_TOP_MOVERS_LIMIT = 10
 PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
-LEADER_RANK_CLIMB_MAX_GAP_SECONDS = 45 * 60
+PREVIOUS_LEADER_RANK_MAX_GAP_SECONDS = 45 * 60
 PRICE_CROSSING_LIMIT = 4
 PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
-ENTRY_5M_INDICATOR_MIN_BARS = 20
-ENTRY_5M_INDICATOR_WINDOW_BARS = 25
 PULLBACK_CONFIRMATION_SECONDS = 360
 WEEKLY_REPORT_MAX_AGE_DAYS = 7
-MARKET_ACTIVITY_MAX_AGE_SECONDS = 20 * 60
-MARKET_ACTIVITY_CLOCK_SKEW_SECONDS = 10
 OPEN_INTEREST_BUCKET_MS = 5 * 60_000
 # A 5m point is written at its boundary, so the newest is up to 5 minutes old;
 # the rest is publishing delay.
@@ -143,47 +142,6 @@ def entry_leverage_for_score(score: int) -> int:
     if score > 40:
         return 2
     return 1
-
-
-def market_activity_timestamp(snapshot: dict | None, now: float) -> float | None:
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("symbols"), list):
-        return None
-    observed = timestamp_sort_key(snapshot.get("as_of"))
-    if observed is not None and (
-        -MARKET_ACTIVITY_CLOCK_SKEW_SECONDS
-        <= now - observed
-        <= MARKET_ACTIVITY_MAX_AGE_SECONDS
-    ):
-        return observed
-    return None
-
-
-def market_activity_evidence(symbol: str, snapshot: dict | None, now: float) -> dict:
-    """Report the sampled turnover and price change for a candidate."""
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("symbols"), list):
-        return {"status": "unavailable"}
-    as_of = snapshot.get("as_of")
-    observed = timestamp_sort_key(as_of)
-    if observed is None:
-        return {"status": "unavailable"}
-    if market_activity_timestamp(snapshot, now) is None:
-        return {"status": "stale", "as_of": as_of}
-    row = next(
-        (
-            row
-            for row in snapshot["symbols"]
-            if isinstance(row, dict) and row.get("symbol") == symbol
-        ),
-        None,
-    )
-    if row is None:
-        return {"status": "unavailable", "as_of": as_of}
-    return {
-        "status": "fresh",
-        "as_of": as_of,
-        "candle_price_change": coerce_number(row.get("candle_price_change")),
-        "relative_turnover": coerce_number(row.get("relative_turnover")),
-    }
 
 
 def open_interest_evidence(
@@ -313,13 +271,10 @@ def entry_eligibility_deadline(evidence: dict) -> float:
             evidence["source_times"][source] + 180
             for source in ("contract", "book", "trades")
         ),
-        evidence["liquidity"]["book"]["exchange_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
-        evidence["liquidity"]["tape"]["newest_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+        evidence["liquidity"]["book"]["exchange_at"] + ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
+        evidence["liquidity"]["tape"]["newest_at"] + ENTRY_TAPE_MAX_AGE_SECONDS,
         entry_momentum_deadline(evidence),
     ]
-    turnover_at = evidence["candidate"].get("turnover_observed_at")
-    if turnover_at is not None:
-        deadlines.append(turnover_at + MARKET_ACTIVITY_MAX_AGE_SECONDS)
     open_interest = evidence.get("open_interest") or {}
     if open_interest.get("status") == "fresh":
         deadlines.append(open_interest["observed_at"] + 180)
@@ -364,6 +319,36 @@ def entry_breadth(payload: dict, now: float) -> dict[str, Any]:
     }
 
 
+def entry_btc_trend(raw: list | None, now: float) -> dict[str, Any] | None:
+    """Compare the two latest completed BTC futures hourly closes."""
+    if raw is None:
+        return None
+    try:
+        candles = completed_candles(raw, 60, now)
+    except TypeError, ValueError, OverflowError:
+        return None
+    if len(candles) < 2:
+        return None
+    previous, latest = candles[-2:]
+    closed_at = int(now) // 3600 * 3600
+    if (
+        latest[0] != (closed_at - 3600) * 1000
+        or latest[0] - previous[0] != 3_600_000
+        or min(previous[4], latest[4]) <= 0
+    ):
+        return None
+    change = (latest[4] / previous[4] - 1) * 100
+    return {
+        "closed_at": closed_at,
+        "change_pct": change,
+        "position": Position.long
+        if change > 0
+        else Position.short
+        if change < 0
+        else None,
+    }
+
+
 def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
     if (
         snapshot.source != "kucoin_futures"
@@ -381,48 +366,12 @@ def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
         )
 
 
-def top_turnover_ranks(
-    snapshot: dict | None, now: float
-) -> tuple[dict[str, tuple[int, float | None]], float | None]:
-    """Rank unique symbols by turnover above baseline in a fresh snapshot."""
-    observed_at = market_activity_timestamp(snapshot, now)
-    if snapshot is None or observed_at is None:
-        return {}, None
-    rows: dict[str, tuple[float, float | None]] = {}
-    for row in snapshot["symbols"]:
-        if not isinstance(row, dict):
-            continue
-        symbol = row.get("symbol")
-        ratio = coerce_number(row.get("relative_turnover"))
-        if not isinstance(symbol, str) or not symbol or ratio is None or ratio <= 1:
-            continue
-        if symbol not in rows or ratio > rows[symbol][0]:
-            rows[symbol] = ratio, coerce_number(row.get("candle_price_change"))
-    ordered = sorted(rows, key=lambda symbol: (-rows[symbol][0], symbol))
-    ranks = {
-        symbol: (rank, rows[symbol][1])
-        for rank, symbol in enumerate(ordered[:TURNOVER_CANDIDATE_LIMIT], 1)
-    }
-    return ranks, observed_at
-
-
-def directional_rank_climb(
-    previous_rank: int | None, current_rank: int | None
-) -> int | None:
-    """Return places gained on the same leaderboard when both ranks are known."""
-    if previous_rank is None or current_rank is None:
-        return None
-    return previous_rank - current_rank
-
-
 def ranked_candidates(
     current: FastestMoversSnapshot,
     previous: FastestMoversSnapshot | None,
     history: list[dict],
     breadth: dict,
     now: float,
-    *,
-    activity: dict | None = None,
 ) -> list[dict]:
     validate_ranking(current, now)
     if previous is None:
@@ -460,19 +409,19 @@ def ranked_candidates(
             (older_stamp, row)
             for older_stamp, row in timed
             if older_stamp is not None
-            and 0 < stamp - older_stamp <= LEADER_RANK_CLIMB_MAX_GAP_SECONDS
+            and 0 < stamp - older_stamp <= PREVIOUS_LEADER_RANK_MAX_GAP_SECONDS
         ),
         key=lambda item: item[0],
         default=None,
     )
-    turnover_ranks, turnover_at = top_turnover_ranks(activity, now)
-    mover_symbols = {
-        mover.symbol
-        for movers in (current.gainers, current.losers)
-        for mover in movers[:ENTRY_CANDIDATE_LIMIT]
-    }
     candidates: list[dict] = []
-    turnover_candidates: list[dict] = []
+    seen: set[str] = set()
+    start, stop = ENTRY_CANDIDATE_RANKS.start - 1, ENTRY_CANDIDATE_RANKS.stop - 1
+    one_hour_symbols = {
+        mover.symbol
+        for side in (current.gainers, current.losers)
+        for mover in side[start:stop]
+    }
     # Breadth determines assessment order, not an exclusive trade direction.
     positions = (
         (Position.short, Position.long)
@@ -484,7 +433,33 @@ def ranked_candidates(
         side = "Falling" if short else "Rising"
         movers = current.losers if short else current.gainers
         old_movers = previous.losers if short else previous.gainers
-        old_members = {row.symbol for row in old_movers[:ENTRY_CANDIDATE_LIMIT]}
+        old_members = {row.symbol for row in old_movers[:PREVIOUS_TOP_MOVERS_LIMIT]}
+        prior_ranks = {row.symbol: rank for rank, row in enumerate(old_movers, 1)}
+        current_ranks = {row.symbol: rank for rank, row in enumerate(movers, 1)}
+        improvements = sorted(
+            (
+                symbol
+                for symbol, rank in current_ranks.items()
+                if symbol in prior_ranks and prior_ranks[symbol] > rank
+            ),
+            key=lambda symbol: (
+                current_ranks[symbol] - prior_ranks[symbol],
+                current_ranks[symbol],
+            ),
+        )
+        change_ranks = {
+            symbol: rank
+            for rank, symbol in enumerate(improvements[start:stop], start + 1)
+        }
+        selected = [
+            (rank, mover, "one_hour")
+            for rank, mover in enumerate(movers[start:stop], start + 1)
+        ]
+        selected.extend(
+            (rank, movers[current_ranks[symbol] - 1], "rank_change")
+            for symbol, rank in change_ranks.items()
+            if symbol not in one_hour_symbols
+        )
         leaders = {
             row.symbol: rank
             for rank, row in enumerate(
@@ -504,42 +479,34 @@ def ranked_candidates(
                 )
             }
         direction = position_direction(position)
-        selected: list[tuple[str, int, FastestMoverEntry | None]] = [
-            (mover.symbol, rank, mover)
-            for rank, mover in enumerate(movers[:ENTRY_CANDIDATE_LIMIT], 1)
-        ]
-        selected.extend(
-            (symbol, rank, None)
-            for symbol, (rank, price_change) in turnover_ranks.items()
-            if symbol not in mover_symbols
-            and price_change is not None
-            and price_change * direction > 0
-        )
-        for symbol, rank, mover in selected:
+        for rank, mover, rank_source in selected:
+            symbol = mover.symbol
+            if symbol in seen:
+                continue
+            seen.add(symbol)
             soft_gates = []
-            mover_evidence = mover.model_dump(mode="json") if mover else None
-            if mover_evidence is not None:
-                mover_evidence.pop("price_change_3h_percent", None)
+            mover_evidence = mover.model_dump(mode="json")
+            mover_evidence.pop("price_change_3h_percent", None)
             if symbol in old_members:
                 soft_gates.append(PREVIOUS_TOP_MOVERS_FLAG)
-            if mover is not None and (
+            if (
                 not isfinite(mover.price_change_1h_percent)
                 or mover.price_change_1h_percent * direction <= 0
             ):
                 soft_gates.append("Aligned 1h move required")
             leader_rank = leaders.get(symbol)
             previous_leader_rank = previous_leaders.get(symbol)
-            turnover = turnover_ranks.get(symbol)
-            turnover_only = mover is None
             candidate = {
                 "symbol": symbol,
                 "position": position,
                 "strategy": "skyfall" if short else "moonshot",
-                "side": "Relative turnover" if turnover_only else side,
+                "side": side,
                 "breadth_alignment": "neutral"
                 if breadth["position"] is None
                 else ("aligned" if position == breadth["position"] else "opposed"),
                 "rank": rank,
+                "rank_source": rank_source,
+                "rank_change_rank": change_ranks.get(symbol),
                 "snapshot_recorded_at": current.recorded_at.timestamp(),
                 "comparison_at": current.comparison_at.timestamp()
                 if current.comparison_at
@@ -548,19 +515,11 @@ def ranked_candidates(
                 "leader_ranking_recorded_at": stamp,
                 "leader_rank": leader_rank,
                 "previous_leader_rank": previous_leader_rank,
-                "leader_rank_climb": directional_rank_climb(
-                    previous_leader_rank, leader_rank
-                ),
                 "mover": mover_evidence,
                 "soft_gates": soft_gates,
-                **({"turnover_rank": turnover[0]} if turnover is not None else {}),
-                **({"turnover_observed_at": turnover_at} if turnover_only else {}),
             }
-            if turnover_only:
-                turnover_candidates.append(candidate)
-            else:
-                candidates.append(candidate)
-    return candidates + sorted(turnover_candidates, key=lambda row: row["rank"])
+            candidates.append(candidate)
+    return candidates
 
 
 def entry_structure(raw: list, position: Position, now: float) -> dict | None:
@@ -922,6 +881,7 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     position = Position(candidate["position"])
     direction = position_direction(position)
     breadth = evidence["entry_breadth"]
+    btc_position = (evidence.get("btc_trend") or {}).get("position")
     confirmation = evidence["entry_confirmation"]
     votes = confirmation["votes"]
     agreeing_votes = sum(votes.values())
@@ -933,16 +893,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     depth = book["depth"]["50"]
     flow = tape_sample_quality(evidence)
     pattern = evidence["entry_structure"]
-    candles = evidence["candles"]
-    five_minute = candles.get("5", {})
-    recent_5m = five_minute.get("recent_candles", [])
-    # Context contains sorted, distinct closed bars. Allow five empty slots
-    # in the latest 25 bars when awarding points from 14-period indicators.
-    usable_5m = (
-        len(recent_5m) >= ENTRY_5M_INDICATOR_MIN_BARS
-        and recent_5m[-1][0] - recent_5m[-ENTRY_5M_INDICATOR_MIN_BARS][0]
-        < ENTRY_5M_INDICATOR_WINDOW_BARS * 5 * 60_000
-    )
 
     def award(maximum: int, supported: bool) -> int:
         return maximum if supported else 0
@@ -955,31 +905,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     )
     previous_flags = candidate.get("soft_gates", [])
     leader_rank = candidate.get("leader_rank")
-    leader_rank_climb = candidate.get("leader_rank_climb")
-    places_gained = leader_rank_climb if isinstance(leader_rank_climb, int) else 0
-    rsi_values = [
-        rsi
-        for minutes in ("3", "5", "15")
-        if (minutes != "5" or usable_5m)
-        and isinstance(
-            rsi := (candles.get(minutes, {}).get("indicators") or {}).get("rsi"),
-            (int, float),
-        )
-        and isfinite(rsi)
-    ]
-    # Estimate risk from the observed quote and confirmed swing. The model
-    # chooses its actual invalidation later; it cannot change the prepared score.
-    quote = book.get("bid" if direction < 0 else "ask")
-    swing = (pattern or {}).get("second_swing_price")
-    atr = (five_minute.get("indicators") or {}).get("14_ATR") if usable_5m else None
-    risk_pct = risk_atr = inf
-    if quote and swing and atr and min(quote, swing, atr) > 0:
-        distance = (quote - swing) * direction
-        if distance > 0:
-            buffered_distance = distance + 0.5 * atr
-            risk_pct = buffered_distance / quote * 100
-            risk_atr = buffered_distance / atr
-
     report = evidence.get("weekly_report") or {}
     report_asset = report.get("asset")
     report_points = (
@@ -1000,10 +925,17 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             ),
             5,
         ),
-        "Market breadth": (award(12, breadth.get("position") == position), 12),
+        "Market breadth": (
+            award(
+                12 if btc_position == position else 6,
+                breadth.get("position") == position
+                and btc_position in (Position.long, Position.short),
+            ),
+            12,
+        ),
         "Flow agreement": (
-            award(1, agreeing_votes >= 2) + award(3, agreeing_votes >= 3),
-            4,
+            award(4, agreeing_votes >= 2) + award(12, agreeing_votes >= 3),
+            16,
         ),
         "Book pressure": (award(9, votes["book_pressure"]), 9),
         "Recent tape": (
@@ -1040,10 +972,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             3,
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
-        "Directional rank climb": (
-            award(3, places_gained >= 1) + award(3, places_gained >= 3),
-            6,
-        ),
         "Limited retreat from hourly extreme": (
             award(
                 2, action.get("retreat_from_one_hour_extreme_pct", inf) < SPIKE_FADE_PCT
@@ -1051,18 +979,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             2,
         ),
         ENTRY_QUOTE_SCORE_FACTOR: (0, 1),
-        "Room before momentum stretches": (
-            award(
-                4,
-                sum((rsi < 70 if direction > 0 else rsi > 30) for rsi in rsi_values)
-                >= 2,
-            ),
-            4,
-        ),
-        "Estimated swing stop distance": (
-            award(3, risk_pct <= 5) + award(3, risk_atr <= 3),
-            6,
-        ),
         "Weekly report": (report_points, 2),
     }
     return {

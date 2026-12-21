@@ -61,12 +61,10 @@ If the user explicitly requests a single run without scheduling, follow these
 steps; the background worker uses the same preparation and decision functions.
 
 1. Run `uv run python -m agent.entry.main prepare`, optionally with
-   `--symbol SYMBOL`. Preparation assesses ranks 1–10 on both Rising and
-   Falling along with the top five symbols by relative turnover above 1×
-   baseline from the latest fresh activity snapshot. A turnover-only symbol
-   uses the sampled 15m price direction. Flat or unavailable price changes
-   cannot set a direction. A symbol already selected by a mover rank keeps
-   that direction and is assessed once for the turnover source.
+   `--symbol SYMBOL`. Preparation assesses one-hour ranks 6–12 on both Rising
+   and Falling. It also assesses ranks 6–12 when symbols are ordered by
+   improvement on the same list since the previous snapshot. Movement toward
+   rank 1 on Falling means a stronger decline. Each symbol is assessed once.
 2. Report `held` and `error` reasons. Process `ready` results in descending
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
@@ -93,8 +91,8 @@ Load the existing binquant root `.env` and optional `.env.local` through
 snapshot (contract, order book, trade tape and completed candles) comes from
 KuCoin's public futures API through pybinbot's `KucoinFutures`, and its candles
 are primary. Each candidate preparation fetches a trade tape directly from
-KuCoin. The order-book timestamp and newest trade may be up to five minutes
-old when the entry is assessed or submitted. If a symbol's 1m, 3m, 5m, 15m, 30m
+KuCoin. Entry evidence allows an order book up to three minutes old and a newest
+trade up to five minutes old. If a symbol's 1m, 3m, 5m, 15m, 30m
 or 1h candles are missing, stale or incomplete, `prepare` fills
 those intervals from KuCoin's public UTA futures Kline endpoint using native
 bars. It does not aggregate or reconstruct candles. The evidence records the
@@ -132,7 +130,7 @@ Each cycle also reads the latest weekly research report from Binbot's public
 listed symbol earns 2 points for a stronger long candidate or 1 for another
 long candidate. A missing, unreadable or stale report (more than 7 days old)
 earns no points. Scores start at zero. The six-hour 15m crossing count can earn
-13 points, breadth 12, and aligned live price five. Book pressure can earn nine
+13 points, the Market breadth factor 12, and aligned live price five. Book pressure can earn nine
 points. Supporting tape earns six points with at least 20 trades over at
 least 60 seconds, or two points for a thinner sample. Symbol CVD can earn three.
 Open interest is read directly from KuCoin's 5m history in each candidate's
@@ -141,15 +139,15 @@ vote and earns three points when the latest 5m change is positive and faster
 than the one before, the same 5m candle moved in the entry direction, and the
 live level has not fallen below the latest point. The mandatory flow agreement
 needs two of four votes: book pressure, tape, CVD and open interest.
-Flow agreement earns one point at two supporting votes and four points at
+Flow agreement earns four points at two supporting votes and 16 points at
 three or four supporting votes.
-Each preparation also shares one read of authenticated Binbot
-`/charts/futures-market-activity` for relative turnover ranking and context.
-The sample can be up to 20 minutes old.
-The worker compares ranks on the same side of the 24h futures leaderboard
-across its latest two distinct snapshots, up to 45 minutes apart. A climb of
-one or two places earns three points and a climb of three or more earns six.
-A symbol needs a rank in both snapshots to earn this bonus.
+Each cycle shares the latest two completed hourly KuCoin BTC futures candles.
+The Market breadth factor earns 12 points when the BTC close-to-close move
+and symbol breadth both support the entry. When they disagree, following
+breadth earns six. Neutral or unavailable direction earns zero.
+The current 24h leaderboard rank can earn three points for ranks 4–10 on
+the trade's side. The notice can show how that rank changed since the previous
+snapshot.
 Other points come from trend, liquidity, ranking and entry quality. See the
 [decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is

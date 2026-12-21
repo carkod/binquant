@@ -95,13 +95,6 @@ def gate_description(evidence: dict) -> list[str]:
     agreeing = _number(confirmation.get("agreeing"))
     if agreeing is not None:
         lines.append(f"Flow agreement: {agreeing:g}/4 (2 required)")
-    activity = _mapping(evidence.get("market_activity"))
-    change = _number(activity.get("candle_price_change"))
-    turnover = _number(activity.get("relative_turnover"))
-    if change is not None and turnover is not None:
-        lines.append(
-            f"Relative turnover: {turnover:.2f}× baseline, 15m price {change:+.2f}%"
-        )
     liquidity = _mapping(evidence.get("liquidity"))
     tape = _mapping(liquidity.get("tape"))
     count = _number(tape.get("count"))
@@ -136,9 +129,10 @@ def gate_description(evidence: dict) -> list[str]:
             f"Trend quality: efficiency {efficiency:.2f}{wick_detail} (score only)"
         )
     if "rank" in candidate:
-        lines.append(
-            f"Ranking: {candidate.get('side', 'unknown')} #{candidate['rank']} (score context)"
-        )
+        side = candidate.get("side", "unknown")
+        if candidate.get("rank_source") == "rank_change":
+            side = f"{side} one-hour rank change"
+        lines.append(f"Ranking: {side} #{candidate['rank']} (score context)")
     if leader_context := candidate.get("leader_score_context"):
         lines.append(str(leader_context))
     previous_rank = _number(candidate.get("previous_leader_rank"))
@@ -161,6 +155,13 @@ def gate_description(evidence: dict) -> list[str]:
     gainers, losers = _number(breadth.get("gainers")), _number(breadth.get("losers"))
     if gainers is not None and losers is not None:
         lines.append(f"Breadth: {gainers:g} rising / {losers:g} falling (optional)")
+    if "btc_trend" in evidence:
+        btc_change = _number(_mapping(evidence["btc_trend"]).get("change_pct"))
+        lines.append(
+            f"BTC 1h close-to-close: {btc_change:+.2f}%"
+            if btc_change is not None
+            else "BTC 1h trend unavailable"
+        )
     soft_gates = evidence.get("soft_gates")
     soft_gates = soft_gates if isinstance(soft_gates, list) else []
     crossing_penalties = crossings.get("soft_penalties", [])

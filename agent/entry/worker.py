@@ -28,12 +28,13 @@ from agent.entry.proposals import (
     send_entry_notice,
 )
 from agent.entry.rules import (
-    ENTRY_CANDIDATE_LIMIT,
+    ENTRY_MOVER_SNAPSHOT_LIMIT,
     ENTRY_QUOTE_SCORE_FACTOR,
     ENTRY_SCORING_REVISION,
     MIN_ENTRY_SCORE,
     PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
+    entry_btc_trend,
     entry_confirmation,
     entry_eligibility_deadline,
     entry_leverage_for_score,
@@ -42,7 +43,6 @@ from agent.entry.rules import (
     entry_quote_proximity,
     entry_structure,
     entry_score_breakdown,
-    market_activity_evidence,
     open_interest_evidence,
     price_action_quality,
     price_crossing_quality,
@@ -66,15 +66,14 @@ from agent.shared.context import (
 )
 from agent.shared.market_wide import (
     BREADTH,
+    BTC_HOURLY_CANDLES,
     FASTEST_MOVERS,
     GAINERS_LOSERS,
-    MARKET_ACTIVITY,
     MarketWideCache,
 )
 from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
-    MARKET_ACTIVITY_DEADLINE_SECONDS,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -316,15 +315,19 @@ async def read_weekly_report(api: ProductionApi) -> dict | None:
         return None
 
 
-async def read_market_activity(api: ProductionApi) -> dict | None:
-    """Bound the optional activity read so it cannot block candidate preparation."""
+async def read_btc_hourly_candles(api: ProductionApi, closed_at: int) -> list | None:
+    """Fetch the two BTC closes used by the shared breadth score."""
     try:
-        async with asyncio.timeout(MARKET_ACTIVITY_DEADLINE_SECONDS):
-            return await asyncio.to_thread(api.futures_market_activity)
-    except (ProductionApiError, TimeoutError) as error:
-        logger.warning(
-            "Futures market activity unavailable (%s)", str(error) or "timed out"
-        )
+        async with asyncio.timeout(5):
+            return await asyncio.to_thread(
+                api.kucoin_futures.get_completed_klines,
+                "XBTUSDTM",
+                60,
+                2,
+                closed_at * 1000,
+            )
+    except Exception as error:
+        logger.warning("BTC hourly candles unavailable (%s)", type(error).__name__)
         return None
 
 
@@ -350,7 +353,7 @@ async def prepare_entries(
             # valid snapshots independently of account and other market reads.
             current = await shared.get(
                 FASTEST_MOVERS,
-                lambda: api.client.get_fastest_movers(limit=ENTRY_CANDIDATE_LIMIT),
+                lambda: api.client.get_fastest_movers(limit=ENTRY_MOVER_SNAPSHOT_LIMIT),
             )
             validate_ranking(current, time())
     except (ProductionApiError, ValueError, TimeoutError, ClientError) as error:
@@ -375,7 +378,6 @@ async def prepare_entries(
             history_rows,
             tradeable_symbols,
             weekly_report,
-            activity,
         ) = await asyncio.gather(
             shared.get(BREADTH, lambda: api.client.get_market_breadth(size=14)),
             shared.get(
@@ -384,7 +386,6 @@ async def prepare_entries(
             ),
             asyncio.to_thread(api.client.get_symbols, active=True),
             read_weekly_report(api),
-            shared.get(MARKET_ACTIVITY, lambda: read_market_activity(api)),
         )
         tradeable = {symbol.id for symbol in tradeable_symbols}
         if series is None:
@@ -392,9 +393,7 @@ async def prepare_entries(
         breadth = entry_breadth(series.model_dump(mode="json"), time())
         history = [row.model_dump(mode="json") for row in history_rows]
     try:
-        candidates = ranked_candidates(
-            current, previous, history, breadth, time(), activity=activity
-        )
+        candidates = ranked_candidates(current, previous, history, breadth, time())
     except ValueError as error:
         return [{"status": "held", "reason": str(error), "breadth": breadth}]
     if symbol:
@@ -403,11 +402,14 @@ async def prepare_entries(
         return [
             {
                 "status": "held",
-                "reason": "No candidates in Rising, Falling or relative turnover",
+                "reason": "No candidates in Rising or Falling",
                 "breadth": breadth,
             }
         ]
-    active = {bot.pair for bot in await asyncio.to_thread(api.active_futures_bots)}
+    active_bots = await asyncio.to_thread(api.active_futures_bots)
+    active = {bot.pair for bot in active_bots}
+    btc_closed_at = None
+    btc_trend = None
     results = []
     for candidate in candidates:
         pair = candidate["symbol"]
@@ -620,9 +622,15 @@ async def prepare_entries(
                     evidence["weekly_report"] = weekly_report_evidence(
                         pair, weekly_report, time()
                     )
-                    evidence["market_activity"] = market_activity_evidence(
-                        pair, activity, time()
-                    )
+                    # Check again after the read in case it straddled the close.
+                    while (closed_at := int(time()) // 3600 * 3600) != btc_closed_at:
+                        btc_candles = await shared.get(
+                            f"{BTC_HOURLY_CANDLES}:{closed_at}",
+                            partial(read_btc_hourly_candles, api, closed_at),
+                        )
+                        btc_trend = entry_btc_trend(btc_candles, closed_at)
+                        btc_closed_at = closed_at
+                    evidence["btc_trend"] = btc_trend
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown
                     evidence["scoring_revision"] = ENTRY_SCORING_REVISION
@@ -902,6 +910,15 @@ async def submit_entry(
         raise ValueError("No prepared entry evidence; run prepare first")
     evidence = json.loads(path.read_text())["evidence"]
     candidate = evidence["candidate"]
+    if decision.action == "ENTER" and candidate.get("side") == "Relative turnover":
+        raise ValueError("Entry candidate source is no longer eligible; prepare again")
+    scoring_revision = evidence.get("scoring_revision")
+    if (
+        decision.action == "ENTER"
+        and scoring_revision is not None
+        and scoring_revision != ENTRY_SCORING_REVISION
+    ):
+        raise ValueError("Entry scoring has changed; prepare again")
     link = f"{config.terminal_url}/bots/futures/new/{symbol}"
     prepared_score = evidence.get("score")
     if (

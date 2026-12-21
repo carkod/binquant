@@ -26,7 +26,8 @@ from pydantic import BaseModel
 
 from agent.api.constants import (
     ENTRY_30M_MIN_CANDLE_COVERAGE,
-    ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+    ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
+    ENTRY_TAPE_MAX_AGE_SECONDS,
 )
 from agent.shared.models import FuturesMarketSnapshot
 from agent.shared.analysis import recommend, structure
@@ -580,9 +581,11 @@ async def build_market_context(
         )
         book_time = evidence["liquidity"]["book"]["exchange_at"]
         tape_time = evidence["liquidity"]["tape"]["newest_at"]
-        max_exchange_age = ENTRY_EXCHANGE_MAX_AGE_SECONDS if bot is None else 180
-        if not all(
-            -10 <= now - stamp <= max_exchange_age for stamp in (book_time, tape_time)
+        book_max_age = ENTRY_ORDER_BOOK_MAX_AGE_SECONDS if bot is None else 180
+        tape_max_age = ENTRY_TAPE_MAX_AGE_SECONDS if bot is None else 180
+        if not (
+            -10 <= now - book_time <= book_max_age
+            and -10 <= now - tape_time <= tape_max_age
         ):
             blockers.append("Order book or trade tape is stale or future-dated")
     except KeyError, TypeError, ValueError:

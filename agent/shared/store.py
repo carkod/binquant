@@ -570,19 +570,39 @@ class WorkflowStore:
             raise ValueError("Ranking timestamp unavailable")
         stamp = snapshot.recorded_at.timestamp()
         with closing(connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             latest = db.execute("SELECT MAX(recorded_at) FROM snapshots").fetchone()[0]
             if latest is not None and stamp < latest:
                 raise ValueError("Fastest-mover ranking moved backwards")
             existing = db.execute(
                 "SELECT payload FROM snapshots WHERE recorded_at = ?", (stamp,)
             ).fetchone()
-            if (
-                existing
-                and FastestMoversSnapshot.model_validate_json(existing[0]) != snapshot
-            ):
-                raise ValueError("Conflicting rankings at the same observation time")
+            if existing:
+                stored = FastestMoversSnapshot.model_validate_json(existing[0])
+                gainers = min(len(stored.gainers), len(snapshot.gainers))
+                losers = min(len(stored.losers), len(snapshot.losers))
+                if (
+                    stored.model_dump(exclude={"gainers", "losers"})
+                    != snapshot.model_dump(exclude={"gainers", "losers"})
+                    or bool(stored.gainers) != bool(snapshot.gainers)
+                    or bool(stored.losers) != bool(snapshot.losers)
+                    or stored.gainers[:gainers] != snapshot.gainers[:gainers]
+                    or stored.losers[:losers] != snapshot.losers[:losers]
+                ):
+                    raise ValueError(
+                        "Conflicting rankings at the same observation time"
+                    )
+                # A deeper fetch can extend a snapshot saved by an older worker.
+                snapshot = snapshot.model_copy(
+                    update={
+                        "gainers": max(stored.gainers, snapshot.gainers, key=len),
+                        "losers": max(stored.losers, snapshot.losers, key=len),
+                    }
+                )
             db.execute(
-                "INSERT OR IGNORE INTO snapshots VALUES (?, ?)",
+                "INSERT INTO snapshots VALUES (?, ?) "
+                "ON CONFLICT(recorded_at) DO UPDATE SET payload = excluded.payload "
+                "WHERE snapshots.payload <> excluded.payload",
                 (stamp, snapshot.model_dump_json()),
             )
             previous = db.execute(

@@ -152,7 +152,7 @@ include a dashboard link and an expandable scoring breakdown. Trailing is always
 on for new entry bots, with activation and deviation percentages from the skill
 decision. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
-61–80 gives 3x and 81–100 gives 5x. The worker checks available funds again, creates and activates an `agent` futures
+61–80 gives 3x and 81 or higher gives 5x. The worker checks available funds again, creates and activates an `agent` futures
 bot using the displayed size and settings, then reports the result. Auto-approval
 has no expiry window; evidence and proposal freshness deadlines still apply. Failed
 or uncertain writes are reported for inspection and never retried automatically.
@@ -160,21 +160,22 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts
-and includes the top five symbols with relative turnover strictly above 1×
-their 24h baseline when the activity snapshot is fresh. A turnover-only
-candidate follows the sampled 15m price move and requires a nonzero change.
-Symbols already selected by a mover rank keep their direction. Eligible
-candidates start at zero and earn up to 100 points for observed evidence.
-Shorts can earn up to 98 because the weekly report contributes to longs only.
+Each entry cycle inspects one-hour ranks 6–12 on both the Rising and Falling
+lists. It also adds positions 6–12 in each list ordered by places gained since
+the previous snapshot. For Falling, moving toward rank 1 means the symbol's
+one-hour performance deteriorated relative to other losers. Symbols already
+selected by one-hour rank keep their direction.
+Eligible candidates start at zero and earn up to 96 points for observed
+evidence.
+Shorts can earn up to 94 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
 | Clean six-hour price crossings on 15m candles | 13 |
 | Aligned live price versus the last completed candle | 5 |
-| Market breadth | 12 |
-| Flow agreement (one point at two supporting votes, four points at three or four) | 4 |
+| Market breadth and BTC hourly trend | 12 |
+| Flow agreement (4 points at two supporting votes, 16 at three or four) | 16 |
 | Book pressure | 9 |
 | Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
 | Symbol CVD | 3 |
@@ -182,20 +183,19 @@ Telegram shows earned and possible points in an expandable section.
 | Completed candle trend (5), confirmed swing (3) and one-hour trend quality (4) | 12 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
-| Climb on the 24h directional leaderboard (+3 for 1–2 places, +6 for 3 or more) | 6 |
-| Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
+| Limited retreat from the hourly extreme | 2 |
 | Proposed entry near the executable quote | 1 |
-| Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
 | Fresh weekly research report support for longs | 2 |
 
 Entry requires aligned momentum from the completed 15m sequence and agreement
 from at least two of book pressure, recent tape, symbol CVD and 5m open interest. The 30m fallback
 requires 85% recent coverage and two consecutive completed candles for the
 latest hour.
-The score checks estimated risk before the model chooses a stop, awarding
-points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
-move can leave points unearned. Historical Rising/Falling membership is only
-available for locally observed snapshots. These rules apply to the local agent.
+The Market breadth factor earns 12 points when BTC's latest completed hourly
+close-to-close move and breadth both support the trade. When they disagree,
+following breadth earns 6 points. Neutral or unavailable direction earns zero.
+Historical Rising/Falling membership is available for locally observed
+snapshots. These rules apply to the local agent.
 
 Stretched entries wait for a completed 5m pullback and a resumption close
 while the executable quote stays near the trigger. An intact 5m swing inside

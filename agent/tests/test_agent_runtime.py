@@ -334,9 +334,16 @@ async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["book", "trades"])
-@pytest.mark.parametrize("age,blocked", [(300, False), (301, True)])
-async def test_entry_allows_exchange_timestamps_up_to_five_minutes(
+@pytest.mark.parametrize(
+    "source,age,blocked",
+    [
+        ("book", 180, False),
+        ("book", 181, True),
+        ("trades", 300, False),
+        ("trades", 301, True),
+    ],
+)
+async def test_entry_checks_order_book_and_tape_against_separate_age_limits(
     monkeypatch, source, age, blocked
 ):
     now = int(time())

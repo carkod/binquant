@@ -44,7 +44,6 @@ from agent.api.constants import (
     ENTRY_BOT_NAME,
     KUCOIN_FUTURES_URL,
     MANAGED_MANUAL_BOT_NAMES,
-    MARKET_ACTIVITY_REQUEST_TIMEOUT,
     MARKET_CANDLE_WINDOWS,
     OPEN_INTEREST_HISTORY_POINTS,
     PERCENT_DECIMALS,
@@ -80,23 +79,6 @@ class ProductionApi:
             .get_market_api()
         )
         self.weekly_report_url = f"{config.api_base_url}/charts/weekly-report"
-        self.market_activity_url = (
-            f"{config.api_base_url}/charts/futures-market-activity"
-        )
-
-    def futures_market_activity(self) -> dict[str, Any]:
-        """Read one authenticated market-wide snapshot from Binbot."""
-        with production_errors("futures market activity read"):
-            response = self.client.request(
-                url=self.market_activity_url,
-                timeout=MARKET_ACTIVITY_REQUEST_TIMEOUT,
-            )
-        data = response.get("data") if isinstance(response, dict) else None
-        if not isinstance(data, dict) or not isinstance(data.get("symbols"), list):
-            raise ProductionApiError(
-                "Production returned invalid futures market activity"
-            )
-        return data
 
     def weekly_report(self, report_date: date | None = None) -> dict[str, Any] | None:
         """Read the stored weekly research report, or None when none is stored.
