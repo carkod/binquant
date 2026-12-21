@@ -5,7 +5,8 @@ from aiohttp import ClientTimeout
 ENTRY_BOT_NAME = "agent"
 ENTRY_RISK_USDT = 1.50
 MAX_ENTRY_STOP_RISK_USDT = 3.00
-ENTRY_EXCHANGE_MAX_AGE_SECONDS = 5 * 60
+ENTRY_ORDER_BOOK_MAX_AGE_SECONDS = 3 * 60
+ENTRY_TAPE_MAX_AGE_SECONDS = 5 * 60
 ENTRY_30M_MIN_CANDLE_COVERAGE = 0.85
 MANAGED_MANUAL_BOT_NAMES = frozenset({"terminal", ENTRY_BOT_NAME})
 # Bot percentages are settings, not exchange values. Two decimals keep entry-created

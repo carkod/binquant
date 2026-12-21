@@ -91,8 +91,8 @@ Load the existing binquant root `.env` and optional `.env.local` through
 snapshot (contract, order book, trade tape and completed candles) comes from
 KuCoin's public futures API through pybinbot's `KucoinFutures`, and its candles
 are primary. Each candidate preparation fetches a trade tape directly from
-KuCoin. The order-book timestamp and newest trade may be up to five minutes
-old when the entry is assessed or submitted. If a symbol's 1m, 3m, 5m, 15m, 30m
+KuCoin. Entry evidence allows an order book up to three minutes old and a newest
+trade up to five minutes old. If a symbol's 1m, 3m, 5m, 15m, 30m
 or 1h candles are missing, stale or incomplete, `prepare` fills
 those intervals from KuCoin's public UTA futures Kline endpoint using native
 bars. It does not aggregate or reconstruct candles. The evidence records the
@@ -141,10 +141,9 @@ live level has not fallen below the latest point. The mandatory flow agreement
 needs two of four votes: book pressure, tape, CVD and open interest.
 Flow agreement earns one point at two supporting votes and four points at
 three or four supporting votes.
-The worker compares ranks on the same side of the 24h futures leaderboard
-across its latest two distinct snapshots, up to 45 minutes apart. A climb of
-one or two places earns three points and a climb of three or more earns six.
-A symbol needs a rank in both snapshots to earn this bonus.
+The current 24h leaderboard rank can earn three points for ranks 4–10 on
+the trade's side. The notice can show how that rank changed since the previous
+snapshot.
 Other points come from trend, liquidity, ranking and entry quality. See the
 [decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is

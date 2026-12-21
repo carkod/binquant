@@ -43,11 +43,8 @@ book pressure earns nine points. Aligned live price earns five points.
 Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,
 neutral or unavailable evidence earns no points. The weekly report
-can support longs and concerns a multi-year thesis. The swing stop distance
-score is an estimate from the fresh quote, confirmed swing and 5m ATR. It is
-available before the model sets the actual invalidation.
-The 5m RSI and ATR contribute points only with at least 20 completed candles
-in the latest 25 slots. A thinner sample earns no points from these indicators.
+can support longs and concerns a multi-year thesis. The worker uses the 5m RSI
+for scoring when at least 20 of the latest 25 candle slots are complete.
 
 When the mandatory gates pass, return ENTER with an entry mode and concrete invalidation if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors

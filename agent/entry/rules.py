@@ -18,7 +18,10 @@ from pybinbot import (
     timestamp_sort_key,
 )
 
-from agent.api.constants import ENTRY_EXCHANGE_MAX_AGE_SECONDS
+from agent.api.constants import (
+    ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
+    ENTRY_TAPE_MAX_AGE_SECONDS,
+)
 from agent.shared.context import completed_candles
 from agent.shared.models import MarketObservation
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
@@ -37,13 +40,13 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
-ENTRY_SCORING_REVISION = "entry-v1"
+ENTRY_SCORING_REVISION = "entry-v2"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
 PREVIOUS_TOP_MOVERS_LIMIT = 10
 PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
-LEADER_RANK_CLIMB_MAX_GAP_SECONDS = 45 * 60
+PREVIOUS_LEADER_RANK_MAX_GAP_SECONDS = 45 * 60
 PRICE_CROSSING_LIMIT = 4
 PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
@@ -270,8 +273,8 @@ def entry_eligibility_deadline(evidence: dict) -> float:
             evidence["source_times"][source] + 180
             for source in ("contract", "book", "trades")
         ),
-        evidence["liquidity"]["book"]["exchange_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
-        evidence["liquidity"]["tape"]["newest_at"] + ENTRY_EXCHANGE_MAX_AGE_SECONDS,
+        evidence["liquidity"]["book"]["exchange_at"] + ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
+        evidence["liquidity"]["tape"]["newest_at"] + ENTRY_TAPE_MAX_AGE_SECONDS,
         entry_momentum_deadline(evidence),
     ]
     open_interest = evidence.get("open_interest") or {}
@@ -335,15 +338,6 @@ def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
         )
 
 
-def directional_rank_climb(
-    previous_rank: int | None, current_rank: int | None
-) -> int | None:
-    """Return places gained on the same leaderboard when both ranks are known."""
-    if previous_rank is None or current_rank is None:
-        return None
-    return previous_rank - current_rank
-
-
 def ranked_candidates(
     current: FastestMoversSnapshot,
     previous: FastestMoversSnapshot | None,
@@ -387,7 +381,7 @@ def ranked_candidates(
             (older_stamp, row)
             for older_stamp, row in timed
             if older_stamp is not None
-            and 0 < stamp - older_stamp <= LEADER_RANK_CLIMB_MAX_GAP_SECONDS
+            and 0 < stamp - older_stamp <= PREVIOUS_LEADER_RANK_MAX_GAP_SECONDS
         ),
         key=lambda item: item[0],
         default=None,
@@ -493,9 +487,6 @@ def ranked_candidates(
                 "leader_ranking_recorded_at": stamp,
                 "leader_rank": leader_rank,
                 "previous_leader_rank": previous_leader_rank,
-                "leader_rank_climb": directional_rank_climb(
-                    previous_leader_rank, leader_rank
-                ),
                 "mover": mover_evidence,
                 "soft_gates": soft_gates,
             }
@@ -895,8 +886,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     )
     previous_flags = candidate.get("soft_gates", [])
     leader_rank = candidate.get("leader_rank")
-    leader_rank_climb = candidate.get("leader_rank_climb")
-    places_gained = leader_rank_climb if isinstance(leader_rank_climb, int) else 0
     rsi_values = [
         rsi
         for minutes in ("3", "5", "15")
@@ -907,19 +896,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         )
         and isfinite(rsi)
     ]
-    # Estimate risk from the observed quote and confirmed swing. The model
-    # chooses its actual invalidation later; it cannot change the prepared score.
-    quote = book.get("bid" if direction < 0 else "ask")
-    swing = (pattern or {}).get("second_swing_price")
-    atr = (five_minute.get("indicators") or {}).get("14_ATR") if usable_5m else None
-    risk_pct = risk_atr = inf
-    if quote and swing and atr and min(quote, swing, atr) > 0:
-        distance = (quote - swing) * direction
-        if distance > 0:
-            buffered_distance = distance + 0.5 * atr
-            risk_pct = buffered_distance / quote * 100
-            risk_atr = buffered_distance / atr
-
     report = evidence.get("weekly_report") or {}
     report_asset = report.get("asset")
     report_points = (
@@ -980,10 +956,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
             3,
         ),
         "Directional leaderboard": (award(3, leader_rank in range(4, 11)), 3),
-        "Directional rank climb": (
-            award(3, places_gained >= 1) + award(3, places_gained >= 3),
-            6,
-        ),
         "Limited retreat from hourly extreme": (
             award(
                 2, action.get("retreat_from_one_hour_extreme_pct", inf) < SPIKE_FADE_PCT
@@ -998,10 +970,6 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
                 >= 2,
             ),
             4,
-        ),
-        "Estimated swing stop distance": (
-            award(3, risk_pct <= 5) + award(3, risk_atr <= 3),
-            6,
         ),
         "Weekly report": (report_points, 2),
     }

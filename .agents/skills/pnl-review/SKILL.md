@@ -50,8 +50,8 @@ end time once and report the window. Keep results in the conversation.
   Describe associations without assigning causation to a score factor.
 - Propose explicit current and revised point awards, including any affected
   tiers. Read the current weights from `agent/entry/rules.py` and balance
-  proposed reallocations to 100 points. Leave factors unchanged where the
-  evidence is sparse, mixed, or driven by one trade.
+  proposed reallocations against the current score budget. Leave factors
+  unchanged where the evidence is sparse, mixed, or driven by one trade.
 
 Report recommendations only. Reading a notice or reviewing its outcome does
 not authorize changing live weights, running entry or exit commands, or

@@ -152,7 +152,7 @@ include a dashboard link and an expandable scoring breakdown. Trailing is always
 on for new entry bots, with activation and deviation percentages from the skill
 decision. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
-61–80 gives 3x and 81–100 gives 5x. The worker checks available funds again, creates and activates an `agent` futures
+61–80 gives 3x and 81 or higher gives 5x. The worker checks available funds again, creates and activates an `agent` futures
 bot using the displayed size and settings, then reports the result. Auto-approval
 has no expiry window; evidence and proposal freshness deadlines still apply. Failed
 or uncertain writes are reported for inspection and never retried automatically.
@@ -165,9 +165,9 @@ lists. It also adds positions 6–12 in each list ordered by places gained since
 the previous snapshot. For Falling, moving toward rank 1 means the symbol's
 one-hour performance deteriorated relative to other losers. Symbols already
 selected by one-hour rank keep their direction.
-Eligible candidates start at zero and earn up to 100 points for observed
+Eligible candidates start at zero and earn up to 88 points for observed
 evidence.
-Shorts can earn up to 98 because the weekly report contributes to longs only.
+Shorts can earn up to 86 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
@@ -183,20 +183,16 @@ Telegram shows earned and possible points in an expandable section.
 | Completed candle trend (5), confirmed swing (3) and one-hour trend quality (4) | 12 |
 | Spread and displayed depth | 6 |
 | Fresh one-hour mover and directional leaderboard rank 4–10 | 6 |
-| Climb on the 24h directional leaderboard (+3 for 1–2 places, +6 for 3 or more) | 6 |
 | Limited retreat from the hourly extreme and RSI room on short intervals | 6 |
 | Proposed entry near the executable quote | 1 |
-| Estimated stop distance from the quote to the confirmed swing plus half a 5m ATR | 6 |
 | Fresh weekly research report support for longs | 2 |
 
 Entry requires aligned momentum from the completed 15m sequence and agreement
 from at least two of book pressure, recent tape, symbol CVD and 5m open interest. The 30m fallback
 requires 85% recent coverage and two consecutive completed candles for the
 latest hour.
-The score checks estimated risk before the model chooses a stop, awarding
-points at up to 5% distance and up to three 5m ATRs. A wide stop or stretched
-move can leave points unearned. Historical Rising/Falling membership is only
-available for locally observed snapshots. These rules apply to the local agent.
+Historical Rising/Falling membership is available for locally observed
+snapshots. These rules apply to the local agent.
 
 Stretched entries wait for a completed 5m pullback and a resumption close
 while the executable quote stays near the trigger. An intact 5m swing inside

@@ -542,20 +542,16 @@ def test_directional_leaderboard_rank(position, side, leader_field, leader_rank)
     [("rising", "gainers", "losers"), ("falling", "losers", "gainers")],
 )
 @pytest.mark.parametrize(
-    "old_rank,new_rank,gap_minutes,climb,points",
+    "old_rank,new_rank,gap_minutes",
     [
-        (8, 7, 30, 1, 3),
-        (8, 6, 30, 2, 3),
-        (8, 5, 30, 3, 6),
-        (8, 1, 30, 7, 6),
-        (8, 8, 30, 0, 0),
-        (8, 9, 30, -1, 0),
-        (None, 5, 30, None, 0),
-        (8, None, 30, None, 0),
-        (8, 5, 60, None, 0),
+        (8, 5, 30),
+        (8, 9, 30),
+        (None, 5, 30),
+        (8, None, 30),
+        (8, 5, 60),
     ],
 )
-def test_directional_rank_climb(
+def test_24h_rank_movement_remains_notice_context_without_points(
     reward_evidence,
     side,
     leader_field,
@@ -563,8 +559,6 @@ def test_directional_rank_climb(
     old_rank,
     new_rank,
     gap_minutes,
-    climb,
-    points,
 ):
     def symbols_at_rank(rank):
         if rank is None:
@@ -588,16 +582,12 @@ def test_directional_rank_climb(
     )[0]
     reward_evidence["candidate"] = candidate
 
-    assert candidate["leader_rank_climb"] == climb
-    assert entry_score_breakdown(reward_evidence)["Directional rank climb"] == {
-        "earned": points,
-        "possible": 6,
-    }
-    if climb is not None:
-        assert (
-            f"Directional leaderboard: #{old_rank} → #{new_rank}"
-            in gate_description(reward_evidence)
-        )
+    assert "Directional rank climb" not in entry_score_breakdown(reward_evidence)
+    details = gate_description(reward_evidence)
+    if old_rank is not None and new_rank is not None and gap_minutes <= 45:
+        assert f"Directional leaderboard: #{old_rank} → #{new_rank}" in details
+    else:
+        assert not any(line.startswith("Directional leaderboard") for line in details)
 
 
 def weekly_report(report_date="2026-11-29", **asset):
@@ -1505,7 +1495,7 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
     if source == "cvd":
         evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=80)).isoformat()
     elif source == "book_exchange":
-        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 290
+        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
     elif source == "trade_execution":
         evidence["liquidity"]["tape"]["newest_at"] = STAMP - 290
     else:
@@ -1647,6 +1637,18 @@ async def test_turnover_only_evidence_cannot_open_a_bot(config, prepared):
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
 
     with pytest.raises(ValueError, match="candidate source is no longer eligible"):
+        await worker.submit_entry(config, api, store, AsyncMock(), SYMBOL, decision())
+
+    api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_prepared_entry_with_retired_scoring_cannot_open_a_bot(config, prepared):
+    api, store, evidence = prepared
+    evidence["scoring_revision"] = "entry-v1"
+    worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
+
+    with pytest.raises(ValueError, match="Entry scoring has changed"):
         await worker.submit_entry(config, api, store, AsyncMock(), SYMBOL, decision())
 
     api.open_entry.assert_not_called()
@@ -2074,7 +2076,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     assert evidence["candles"]["5"]["indicators"]["14_ATR"] == 1
     points = evidence["score_breakdown"]
     assert points["Room before momentum stretches"]["earned"] == (0 if sparse_5m else 4)
-    assert points["Estimated swing stop distance"]["earned"] == (0 if sparse_5m else 6)
+    assert "Estimated swing stop distance" not in points
     assert evidence["eligible_until"] == STAMP + 90
     assert evidence["blockers"] == []
 
@@ -2320,7 +2322,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
-    assert sum(item["possible"] for item in breakdown.values()) == 100
+    assert sum(item["possible"] for item in breakdown.values()) == 88
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert "market_activity" not in evidence
     assert evidence["open_interest"]["agrees"] is True
@@ -2630,16 +2632,14 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_87_before_the_entry_quote_bonus(
     reward_evidence,
 ):
-    reward_evidence["candidate"]["leader_rank_climb"] = 3
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 99
-    assert sum(row["possible"] for row in score.values()) == 100
+    assert sum(row["earned"] for row in score.values()) == 87
+    assert sum(row["possible"] for row in score.values()) == 88
     assert score["15m crossings"] == {"earned": 13, "possible": 13}
     assert score["Market breadth"] == {"earned": 12, "possible": 12}
-    assert score["Directional rank climb"] == {"earned": 6, "possible": 6}
     assert score["Book pressure"] == {"earned": 9, "possible": 9}
     assert score["Recent tape"] == {"earned": 6, "possible": 6}
     assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
@@ -2669,7 +2669,6 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
     reward_evidence["liquidity"]["tape"]["count"] = 19
     reward_evidence["candidate"]["leader_rank"] = 3
     reward_evidence["candles"]["3"]["indicators"]["rsi"] = 73
-    reward_evidence["entry_structure"]["second_swing_price"] = 93
     reward_evidence["weekly_report"] = {}
     score = entry_score_breakdown(reward_evidence)
     assert score["Recent tape"]["earned"] == 2
@@ -2680,7 +2679,6 @@ def test_unsupported_factors_do_not_earn_points(reward_evidence):
         "Book pressure",
         "Directional leaderboard",
         "Room before momentum stretches",
-        "Estimated swing stop distance",
         "Weekly report",
     ):
         assert score[factor]["earned"] == 0

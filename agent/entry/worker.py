@@ -882,6 +882,13 @@ async def submit_entry(
     candidate = evidence["candidate"]
     if decision.action == "ENTER" and candidate.get("side") == "Relative turnover":
         raise ValueError("Entry candidate source is no longer eligible; prepare again")
+    scoring_revision = evidence.get("scoring_revision")
+    if (
+        decision.action == "ENTER"
+        and scoring_revision is not None
+        and scoring_revision != ENTRY_SCORING_REVISION
+    ):
+        raise ValueError("Entry scoring has changed; prepare again")
     link = f"{config.terminal_url}/bots/futures/new/{symbol}"
     prepared_score = evidence.get("score")
     if (
