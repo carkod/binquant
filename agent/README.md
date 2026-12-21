@@ -160,7 +160,11 @@ Detailed rationale remains in local history. Logs, launchd files and latest resu
 live in `agent/runtime/schedules/`. Explicit single assessments still use
 `prepare` and `decide` without installing a schedule.
 
-Each entry cycle inspects ranks 1–10 for both Rising longs and Falling shorts.
+Each entry cycle inspects one-hour ranks 6–12 on both the Rising and Falling
+lists. It also adds positions 6–12 in each list ordered by places gained since
+the previous snapshot. For Falling, moving toward rank 1 means the symbol's
+one-hour performance deteriorated relative to other losers. Symbols already
+selected by one-hour rank keep their direction.
 Eligible candidates start at zero and earn up to 100 points for observed
 evidence.
 Shorts can earn up to 98 because the weekly report contributes to longs only.

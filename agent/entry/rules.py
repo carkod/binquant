@@ -39,7 +39,9 @@ ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
 ENTRY_SCORING_REVISION = "entry-v1"
 MIN_ENTRY_SCORE = 20
-ENTRY_CANDIDATE_LIMIT = 10
+ENTRY_CANDIDATE_RANKS = range(6, 13)
+ENTRY_MOVER_SNAPSHOT_LIMIT = 50
+PREVIOUS_TOP_MOVERS_LIMIT = 10
 PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
 LEADER_RANK_CLIMB_MAX_GAP_SECONDS = 45 * 60
 PRICE_CROSSING_LIMIT = 4
@@ -391,6 +393,13 @@ def ranked_candidates(
         default=None,
     )
     candidates: list[dict] = []
+    seen: set[str] = set()
+    start, stop = ENTRY_CANDIDATE_RANKS.start - 1, ENTRY_CANDIDATE_RANKS.stop - 1
+    one_hour_symbols = {
+        mover.symbol
+        for side in (current.gainers, current.losers)
+        for mover in side[start:stop]
+    }
     # Breadth determines assessment order, not an exclusive trade direction.
     positions = (
         (Position.short, Position.long)
@@ -402,7 +411,33 @@ def ranked_candidates(
         side = "Falling" if short else "Rising"
         movers = current.losers if short else current.gainers
         old_movers = previous.losers if short else previous.gainers
-        old_members = {row.symbol for row in old_movers[:ENTRY_CANDIDATE_LIMIT]}
+        old_members = {row.symbol for row in old_movers[:PREVIOUS_TOP_MOVERS_LIMIT]}
+        prior_ranks = {row.symbol: rank for rank, row in enumerate(old_movers, 1)}
+        current_ranks = {row.symbol: rank for rank, row in enumerate(movers, 1)}
+        improvements = sorted(
+            (
+                symbol
+                for symbol, rank in current_ranks.items()
+                if symbol in prior_ranks and prior_ranks[symbol] > rank
+            ),
+            key=lambda symbol: (
+                current_ranks[symbol] - prior_ranks[symbol],
+                current_ranks[symbol],
+            ),
+        )
+        change_ranks = {
+            symbol: rank
+            for rank, symbol in enumerate(improvements[start:stop], start + 1)
+        }
+        selected = [
+            (rank, mover, "one_hour")
+            for rank, mover in enumerate(movers[start:stop], start + 1)
+        ]
+        selected.extend(
+            (rank, movers[current_ranks[symbol] - 1], "rank_change")
+            for symbol, rank in change_ranks.items()
+            if symbol not in one_hour_symbols
+        )
         leaders = {
             row.symbol: rank
             for rank, row in enumerate(
@@ -422,8 +457,11 @@ def ranked_candidates(
                 )
             }
         direction = position_direction(position)
-        for rank, mover in enumerate(movers[:ENTRY_CANDIDATE_LIMIT], 1):
+        for rank, mover, rank_source in selected:
             symbol = mover.symbol
+            if symbol in seen:
+                continue
+            seen.add(symbol)
             soft_gates = []
             mover_evidence = mover.model_dump(mode="json")
             mover_evidence.pop("price_change_3h_percent", None)
@@ -445,6 +483,8 @@ def ranked_candidates(
                 if breadth["position"] is None
                 else ("aligned" if position == breadth["position"] else "opposed"),
                 "rank": rank,
+                "rank_source": rank_source,
+                "rank_change_rank": change_ranks.get(symbol),
                 "snapshot_recorded_at": current.recorded_at.timestamp(),
                 "comparison_at": current.comparison_at.timestamp()
                 if current.comparison_at

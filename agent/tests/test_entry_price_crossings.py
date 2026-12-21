@@ -21,7 +21,15 @@ from agent.tests.test_agent_runtime import (
     mock_production,
     set_exchange_position,
 )
-from agent.tests.test_entry import NOW, STAMP, SYMBOL, breadth, leader, snapshot
+from agent.tests.test_entry import (
+    NOW,
+    STAMP,
+    SYMBOL,
+    breadth,
+    entry_snapshot,
+    leader,
+    snapshot,
+)
 from agent.tests.test_entry import prepared as prepared
 from agent.tests.test_entry import decision, mock_entry_parameters
 
@@ -112,7 +120,7 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=(), public_fallback=Fal
     api.market_snapshot.return_value = market
     mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
     set_exchange_position(api, SYMBOL, 0)
-    api.client.get_fastest_movers.return_value = snapshot(rising=(SYMBOL,))
+    api.client.get_fastest_movers.return_value = entry_snapshot(rising=(SYMBOL,))
     api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
         breadth(30, 20)
     )

@@ -28,7 +28,7 @@ from agent.entry.proposals import (
     send_entry_notice,
 )
 from agent.entry.rules import (
-    ENTRY_CANDIDATE_LIMIT,
+    ENTRY_MOVER_SNAPSHOT_LIMIT,
     ENTRY_QUOTE_SCORE_FACTOR,
     ENTRY_SCORING_REVISION,
     MIN_ENTRY_SCORE,
@@ -335,7 +335,7 @@ async def prepare_entries(
             # valid snapshots independently of account and other market reads.
             current = await shared.get(
                 FASTEST_MOVERS,
-                lambda: api.client.get_fastest_movers(limit=ENTRY_CANDIDATE_LIMIT),
+                lambda: api.client.get_fastest_movers(limit=ENTRY_MOVER_SNAPSHOT_LIMIT),
             )
             validate_ranking(current, time())
     except (ProductionApiError, ValueError, TimeoutError, ClientError) as error:

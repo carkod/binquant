@@ -106,7 +106,7 @@ async def test_unfunded_preparation_skips_market_analysis_and_removes_old_eviden
     monkeypatch.setattr(worker, "time", lambda: STAMP)
     api = Mock()
     api.entry_required_margin.return_value = 10
-    current = snapshot(falling=(SYMBOL,))
+    current = entry_snapshot(falling=(SYMBOL,))
     api.client.get_fastest_movers = AsyncMock(return_value=current)
     if available is None:
         api.available_funds.side_effect = ProductionApiError("Unavailable")
@@ -122,7 +122,7 @@ async def test_unfunded_preparation_skips_market_analysis_and_removes_old_eviden
     assert "funds" in result[0]["reason"]
     assert not path.exists()
     api.market_snapshot.assert_not_called()
-    api.client.get_fastest_movers.assert_awaited_once_with(limit=10)
+    api.client.get_fastest_movers.assert_awaited_once_with(limit=50)
     assert store.observe(snapshot(NOW + timedelta(minutes=15))) == current
     api.client.get_market_breadth.assert_not_called()
     api.client.get_gainers_losers_series.assert_not_called()
@@ -145,7 +145,7 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     for minutes in range(0, 61, 15):
         at = NOW + timedelta(minutes=minutes)
         clock[0] = at.timestamp()
-        latest = snapshot(at, falling=(SYMBOL,))
+        latest = entry_snapshot(at, falling=(SYMBOL,))
         api.client.get_fastest_movers.return_value = latest
         result = await worker.prepare_entries(api, WorkflowStore(database))
         assert result[0]["status"] == "held"
@@ -156,7 +156,7 @@ async def test_rankings_stay_continuous_across_unfunded_cycles_and_restart(
     at = NOW + timedelta(minutes=75)
     clock[0] = at.timestamp()
     api.available_funds.return_value = 10
-    api.client.get_fastest_movers.return_value = snapshot(at, falling=(SYMBOL,))
+    api.client.get_fastest_movers.return_value = entry_snapshot(at, falling=(SYMBOL,))
     api.client.get_market_breadth = AsyncMock(
         return_value=MarketBreadthSeries.model_validate(breadth(at=at))
     )
@@ -185,7 +185,9 @@ async def test_stalled_weekly_report_still_lets_preparation_select_candidates(
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
-    api.client.get_fastest_movers = AsyncMock(return_value=snapshot(falling=(SYMBOL,)))
+    api.client.get_fastest_movers = AsyncMock(
+        return_value=entry_snapshot(falling=(SYMBOL,))
+    )
     api.client.get_market_breadth = AsyncMock(
         return_value=MarketBreadthSeries.model_validate(breadth())
     )
@@ -288,6 +290,16 @@ def snapshot(at=NOW, rising=(), falling=()):
             "gainers": movers(rising, 1),
             "losers": movers(falling, -1),
         }
+    )
+
+
+def entry_snapshot(at=NOW, rising=(), falling=()):
+    rising_prefix = tuple(f"TOPRISE{i}USDTM" for i in range(1, 6))
+    falling_prefix = tuple(f"TOPFALL{i}USDTM" for i in range(1, 6))
+    return snapshot(
+        at,
+        rising=(*rising_prefix, *rising) if rising else (),
+        falling=(*falling_prefix, *falling) if falling else (),
     )
 
 
@@ -415,29 +427,61 @@ def test_native_short_momentum_uses_a_complete_one_hour_window():
 
 @pytest.mark.parametrize("position,side", [("long", "rising"), ("short", "falling")])
 def test_new_selected_top_ten_member_is_an_entry_candidate(position, side):
-    current = snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
+    current = entry_snapshot(**{side: ("OTHERUSDTM", SYMBOL)})
     previous = snapshot(NOW - timedelta(minutes=15), **{side: ("OTHERUSDTM",)})
     counts = entry_breadth(breadth(30, 20) if position == "long" else breadth(), STAMP)
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
     assert rows[0]["soft_gates"] == ["Already in the previous top ten"]
     assert rows[1]["soft_gates"] == []
-    assert rows[1]["rank"] == 2
+    assert rows[1]["rank"] == 7
     assert rows[1]["position"] == position
     assert rows[1]["strategy"] == ("moonshot" if position == "long" else "skyfall")
     assert "price_change_3h_percent" not in rows[1]["mover"]
 
 
-def test_entry_assesses_the_top_ten_movers_on_both_sides():
-    rising = tuple(f"RISE{i}USDTM" for i in range(1, 12))
-    falling = tuple(f"FALL{i}USDTM" for i in range(1, 12))
+def test_entry_assesses_one_hour_ranks_six_through_twelve_on_both_sides():
+    rising = tuple(f"RISE{i}USDTM" for i in range(1, 14))
+    falling = tuple(f"FALL{i}USDTM" for i in range(1, 14))
     current = snapshot(rising=rising, falling=falling)
     previous = snapshot(NOW - timedelta(minutes=15))
     counts = entry_breadth(breadth(30, 20), STAMP)
 
     rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
 
-    assert [row["symbol"] for row in rows] == [*rising[:10], *falling[:10]]
-    assert [row["rank"] for row in rows] == list(range(1, 11)) * 2
+    assert [row["symbol"] for row in rows] == [*rising[5:12], *falling[5:12]]
+    assert [row["rank"] for row in rows] == list(range(6, 13)) * 2
+
+
+@pytest.mark.parametrize("side,position", [("rising", "long"), ("falling", "short")])
+@pytest.mark.parametrize("fixed", [4, 12])
+def test_rank_change_band_adds_candidates_and_preserves_one_hour_priority(
+    side, position, fixed
+):
+    symbols = tuple(f"MOVER{i}USDTM" for i in range(1, 31))
+    old_order = (*symbols[:fixed], *symbols[-4:], *symbols[fixed:-4])
+    current = snapshot(**{side: symbols})
+    previous = snapshot(NOW - timedelta(minutes=15), **{side: old_order})
+    counts = entry_breadth(breadth(), STAMP)
+
+    rows = ranked_candidates(current, previous, [leader()], counts, STAMP)
+
+    ranked_by_move = symbols[5:12]
+    ranked_by_change = symbols[fixed + 5 : fixed + 12]
+    assert [row["symbol"] for row in rows] == [
+        *ranked_by_move,
+        *(symbol for symbol in ranked_by_change if symbol not in ranked_by_move),
+    ]
+    assert all(row["position"] == position for row in rows)
+    assert all(row["rank_source"] == "one_hour" for row in rows[:7])
+    assert all(row["rank_source"] == "rank_change" for row in rows[7:])
+    assert {
+        row["symbol"]: row["rank_change_rank"]
+        for row in rows
+        if row["rank_change_rank"] is not None
+    } == {symbol: rank for rank, symbol in enumerate(ranked_by_change, 6)}
+    assert "one-hour rank change" in "\n".join(
+        gate_description({"candidate": rows[-1]})
+    )
 
 
 @pytest.mark.parametrize("returning,points", [(True, 2), (False, 3)])
@@ -451,9 +495,9 @@ def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, 
         entry_breadth(breadth(), STAMP),
         STAMP,
     )
-    reward_evidence["candidate"] = candidates[7]
+    reward_evidence["candidate"] = candidates[2]
 
-    assert candidates[7]["rank"] == 8
+    assert candidates[2]["rank"] == 8
     assert (
         entry_score_breakdown(reward_evidence)["Fresh one-hour mover"]["earned"]
         == points
@@ -470,7 +514,7 @@ def test_rank_eight_mover_earns_novelty_only_if_new(reward_evidence, returning, 
 )
 def test_directional_leaderboard_rank(position, side, leader_field, leader_rank):
     symbol = "BILLUSDTM"
-    movers = snapshot(**{side: (symbol,)})
+    movers = entry_snapshot(**{side: (symbol,)})
     previous = snapshot(NOW - timedelta(minutes=15))
     if leader_rank is None:
         ranked_symbols: tuple[str, ...] = ()
@@ -536,7 +580,7 @@ def test_directional_rank_climb(
         },
     )
     candidate = ranked_candidates(
-        snapshot(**{side: (SYMBOL,)}),
+        entry_snapshot(**{side: (SYMBOL,)}),
         snapshot(NOW - timedelta(minutes=15)),
         [latest, older, latest],
         entry_breadth(breadth(), STAMP),
@@ -633,7 +677,7 @@ async def test_stalled_weekly_report_does_not_stop_the_assessment(monkeypatch):
 
 def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
     rows = ranked_candidates(
-        snapshot(rising=("A", "B", "C"), falling=(SYMBOL,)),
+        entry_snapshot(rising=("A", "B", "C"), falling=(SYMBOL,)),
         snapshot(NOW - timedelta(minutes=15)),
         [leader()],
         entry_breadth(breadth(), STAMP),
@@ -648,7 +692,7 @@ def test_down_market_prioritizes_shorts_but_also_assesses_rising_longs():
 
 def test_neutral_breadth_assesses_both_sides_without_inventing_market_direction():
     rows = ranked_candidates(
-        snapshot(rising=("BILLUSDTM",), falling=(SYMBOL,)),
+        entry_snapshot(rising=("BILLUSDTM",), falling=(SYMBOL,)),
         snapshot(NOW - timedelta(minutes=15)),
         [leader()],
         entry_breadth(breadth(25, 25), STAMP),
@@ -670,8 +714,8 @@ def test_neutral_breadth_assesses_both_sides_without_inventing_market_direction(
     ],
 )
 def test_three_hour_mover_change_is_not_an_entry_gate(change):
-    current = snapshot(falling=(SYMBOL,))
-    current.losers[0].price_change_3h_percent = -change if change is not None else None
+    current = entry_snapshot(falling=(SYMBOL,))
+    current.losers[5].price_change_3h_percent = -change if change is not None else None
     rows = ranked_candidates(
         current,
         snapshot(NOW - timedelta(minutes=15)),
@@ -684,8 +728,8 @@ def test_three_hour_mover_change_is_not_an_entry_gate(change):
 
 @pytest.mark.parametrize("move", [0, 4, float("nan")])
 def test_opposing_or_unavailable_one_hour_move_adds_soft_penalty(move):
-    current = snapshot(falling=(SYMBOL,))
-    current.losers[0].price_change_1h_percent = move
+    current = entry_snapshot(falling=(SYMBOL,))
+    current.losers[5].price_change_1h_percent = move
     rows = ranked_candidates(
         current,
         snapshot(NOW - timedelta(minutes=15)),
@@ -703,7 +747,7 @@ def test_new_fastest_mover_can_also_be_a_24h_leader_against_breadth(position):
     leaders = "gainers" if position == Position.long else "losers"
     counts = breadth() if position == Position.long else breadth(30, 20)
     rows = ranked_candidates(
-        snapshot(**{side: (symbol,)}),
+        entry_snapshot(**{side: (symbol,)}),
         snapshot(NOW - timedelta(minutes=15)),
         [leader(**{leaders: (symbol,)}), leader(NOW - timedelta(minutes=30))],
         entry_breadth(counts, STAMP),
@@ -729,7 +773,7 @@ def test_new_fastest_mover_can_also_be_a_24h_leader_against_breadth(position):
     ],
 )
 def test_entry_requires_fresh_continuous_production_rankings(invalid):
-    current = snapshot(falling=(SYMBOL,))
+    current = entry_snapshot(falling=(SYMBOL,))
     previous = snapshot(NOW - timedelta(minutes=15))
     history = [leader()]
     if invalid == "warmup":
@@ -766,6 +810,19 @@ def test_observed_rankings_preserve_previous_across_repeats_and_processes(tmp_pa
         WorkflowStore(path).observe(old)
     with pytest.raises(ValueError, match="Conflicting"):
         WorkflowStore(path).observe(snapshot(observed_at, rising=(SYMBOL,)))
+
+
+def test_deeper_fetch_extends_an_existing_observation_without_losing_ranks(tmp_path):
+    store = WorkflowStore(tmp_path / "entries.sqlite3")
+    now = datetime.now(UTC)
+    movers = tuple(f"MOVER{i}USDTM" for i in range(50))
+    short_snapshot = snapshot(now, rising=movers[:10])
+    deep_snapshot = snapshot(now, rising=movers)
+    store.observe(short_snapshot)
+    store.observe(deep_snapshot)
+    store.observe(short_snapshot)
+
+    assert store.observe(snapshot(now + timedelta(minutes=15))) == deep_snapshot
 
 
 @pytest.mark.parametrize("position", ["long", "short"])
@@ -1961,7 +2018,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
 
     monkeypatch.setattr(context, "candle_context", candle_context_with_known_indicators)
 
-    current = snapshot(rising=(SYMBOL,))
+    current = entry_snapshot(rising=(SYMBOL,))
     store = WorkflowStore(tmp_path / "entries.sqlite3")
     store.observe(snapshot(NOW - timedelta(minutes=15)))
     market = market_snapshot(STAMP).model_copy(update={"symbol": SYMBOL}, deep=True)
@@ -2135,7 +2192,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     monkeypatch.setattr(worker, "stop_anchor_issue", lambda *_: None)
     side = "rising" if position == Position.long else "falling"
-    current = snapshot(**{side: (SYMBOL,)})
+    current = entry_snapshot(**{side: (SYMBOL,)})
     counts = breadth(30, 20) if position == Position.long else breadth()
     if counter_breadth:
         counts = breadth() if position == Position.long else breadth(30, 20)
@@ -2339,7 +2396,7 @@ async def test_prepare_warmup_persists_snapshot_and_holds_for_next_observation(
 ):
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(worker, "time", lambda: STAMP)
-    current = snapshot(falling=(SYMBOL,))
+    current = entry_snapshot(falling=(SYMBOL,))
     api = Mock()
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100

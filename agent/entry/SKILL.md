@@ -61,8 +61,10 @@ If the user explicitly requests a single run without scheduling, follow these
 steps; the background worker uses the same preparation and decision functions.
 
 1. Run `uv run python -m agent.entry.main prepare`, optionally with
-   `--symbol SYMBOL`. Preparation assesses ranks 1–10 on both Rising and
-   Falling.
+   `--symbol SYMBOL`. Preparation assesses one-hour ranks 6–12 on both Rising
+   and Falling. It also assesses ranks 6–12 when symbols are ordered by
+   improvement on the same list since the previous snapshot. Movement toward
+   rank 1 on Falling means a stronger decline. Each symbol is assessed once.
 2. Report `held` and `error` reasons. Process `ready` results in descending
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`

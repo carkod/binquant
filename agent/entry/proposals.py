@@ -129,9 +129,10 @@ def gate_description(evidence: dict) -> list[str]:
             f"Trend quality: efficiency {efficiency:.2f}{wick_detail} (score only)"
         )
     if "rank" in candidate:
-        lines.append(
-            f"Ranking: {candidate.get('side', 'unknown')} #{candidate['rank']} (score context)"
-        )
+        side = candidate.get("side", "unknown")
+        if candidate.get("rank_source") == "rank_change":
+            side = f"{side} one-hour rank change"
+        lines.append(f"Ranking: {side} #{candidate['rank']} (score context)")
     if leader_context := candidate.get("leader_score_context"):
         lines.append(str(leader_context))
     previous_rank = _number(candidate.get("previous_leader_rank"))
