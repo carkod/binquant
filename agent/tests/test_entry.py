@@ -2082,6 +2082,59 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     assert evidence["blockers"] == []
 
 
+@pytest.mark.asyncio
+async def test_prepare_refreshes_btc_breadth_after_hourly_close(tmp_path, monkeypatch):
+    before = STAMP - 2
+    after = STAMP + 10
+    now = before
+    symbols = (SYMBOL, "ETHUSDTM", "XRPUSDTM")
+    monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(worker, "time", lambda: now)
+    monkeypatch.setattr("agent.shared.context.time", lambda: now)
+    monkeypatch.setattr(worker, "entry_pullback", lambda *_: {"hold": False})
+    store = WorkflowStore(tmp_path / "entries.sqlite3")
+    store.observe(snapshot(NOW - timedelta(minutes=15)))
+    at = datetime.fromtimestamp(before, UTC)
+    api = Mock()
+    mock_production(api, before, SimpleNamespace(pair=SYMBOL))
+    set_exchange_position(api, SYMBOL, 0)
+    api.active_futures_bots.return_value = []
+    api.client.get_symbols.return_value = [SimpleNamespace(id=pair) for pair in symbols]
+    api.client.get_fastest_movers.return_value = entry_snapshot(at, rising=symbols)
+    api.client.get_market_breadth.return_value = MarketBreadthSeries.model_validate(
+        breadth(30, 20, at)
+    )
+    api.client.get_gainers_losers_series.return_value = [
+        GainersLosersSnapshot.model_validate(leader(at))
+    ]
+
+    def snapshot_for(pair):
+        nonlocal now
+        now = before if pair == SYMBOL else after
+        market = market_snapshot(now)
+        market.symbol = pair
+        market.sources["contract"].data["symbol"] = pair
+        return market
+
+    api.market_snapshot.side_effect = snapshot_for
+    api.kucoin_futures.get_completed_klines.side_effect = (
+        lambda _symbol, minutes, count, cutoff_ms: candle_rows(
+            cutoff_ms / 1000, minutes, count
+        )
+    )
+
+    results = await worker.prepare_entries(api, store)
+
+    assert [(row["symbol"], row["status"]) for row in results] == [
+        (pair, "ready") for pair in symbols
+    ]
+    for pair, close in zip(symbols, (STAMP - 3600, STAMP, STAMP), strict=True):
+        evidence = json.loads(worker.evidence_path(pair).read_text())["evidence"]
+        assert evidence["score_breakdown"]["Market breadth"]["earned"] == 12
+        assert evidence["btc_trend"]["closed_at"] == close
+    assert api.kucoin_futures.get_completed_klines.call_count == 2
+
+
 @pytest.fixture
 def flow_evidence():
     return {

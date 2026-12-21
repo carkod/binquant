@@ -315,7 +315,7 @@ async def read_weekly_report(api: ProductionApi) -> dict | None:
         return None
 
 
-async def read_btc_hourly_candles(api: ProductionApi) -> list | None:
+async def read_btc_hourly_candles(api: ProductionApi, closed_at: int) -> list | None:
     """Fetch the two BTC closes used by the shared breadth score."""
     try:
         async with asyncio.timeout(5):
@@ -324,7 +324,7 @@ async def read_btc_hourly_candles(api: ProductionApi) -> list | None:
                 "XBTUSDTM",
                 60,
                 2,
-                int(time() * 1000),
+                closed_at * 1000,
             )
     except Exception as error:
         logger.warning("BTC hourly candles unavailable (%s)", type(error).__name__)
@@ -406,11 +406,10 @@ async def prepare_entries(
                 "breadth": breadth,
             }
         ]
-    active_bots, btc_candles = await asyncio.gather(
-        asyncio.to_thread(api.active_futures_bots),
-        shared.get(BTC_HOURLY_CANDLES, lambda: read_btc_hourly_candles(api)),
-    )
+    active_bots = await asyncio.to_thread(api.active_futures_bots)
     active = {bot.pair for bot in active_bots}
+    btc_closed_at = None
+    btc_trend = None
     results = []
     for candidate in candidates:
         pair = candidate["symbol"]
@@ -623,7 +622,15 @@ async def prepare_entries(
                     evidence["weekly_report"] = weekly_report_evidence(
                         pair, weekly_report, time()
                     )
-                    evidence["btc_trend"] = entry_btc_trend(btc_candles, time())
+                    # Check again after the read in case it straddled the close.
+                    while (closed_at := int(time()) // 3600 * 3600) != btc_closed_at:
+                        btc_candles = await shared.get(
+                            f"{BTC_HOURLY_CANDLES}:{closed_at}",
+                            partial(read_btc_hourly_candles, api, closed_at),
+                        )
+                        btc_trend = entry_btc_trend(btc_candles, closed_at)
+                        btc_closed_at = closed_at
+                    evidence["btc_trend"] = btc_trend
                     breakdown = entry_score_breakdown(evidence)
                     evidence["score_breakdown"] = breakdown
                     evidence["scoring_revision"] = ENTRY_SCORING_REVISION
