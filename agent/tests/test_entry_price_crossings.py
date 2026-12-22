@@ -449,6 +449,65 @@ async def test_merged_candles_can_invalidate_a_retained_primary_swing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("primary_has_close", [False, True])
+async def test_older_merged_close_is_checked_against_a_30m_stop(
+    config, tmp_path, monkeypatch, primary_has_close
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    monkeypatch.setattr(worker, "stop_anchor_issue", stop_anchor_issue)
+    market = api.market_snapshot.return_value
+    primary = market.sources["candles_15"]
+    fallback = deepcopy(primary.data)
+    older_bar = fallback[-48]
+    primary_close = older_bar[4]
+    older_bar[1:5] = [100, 102, 96, 97]
+    del fallback[-3]
+    if not primary_has_close:
+        del primary.data[-48]
+    del primary.data[-1]
+    api.market_candle_fallbacks.return_value = {
+        15: {"observed_at": STAMP, "data": fallback, "source_interval": "15min"}
+    }
+    rows_30m = candle_rows(STAMP, 30)
+    pivot = rows_30m[-28]
+    pivot[3] = 98
+    market.sources["candles_30"] = primary.model_copy(update={"data": rows_30m})
+
+    results = await worker.prepare_entries(api, store)
+
+    assert results[0]["status"] == "ready"
+    evidence = saved_evidence()
+    assert evidence["entry_context_interval"] == 15
+    assert all(
+        row[0] != older_bar[0] for row in evidence["candles"]["15"]["recent_candles"]
+    )
+    anchor = {"open_time": pivot[0], "price": 98}
+    assert (anchor in evidence["stop_anchors"]["30"]) is primary_has_close
+    closes = dict(evidence["fallback_stop_closes"]["15"])
+    assert closes[older_bar[0] + 900_000] == (
+        primary_close if primary_has_close else 97
+    )
+
+    choice = decision(invalidation=97).model_copy(
+        update={
+            "score": evidence["score"],
+            "stop_anchor": StopAnchor(interval_minutes=30, open_time_ms=pivot[0]),
+        }
+    )
+    outcome = await worker.submit_entry(config, api, store, None, SYMBOL, choice)
+
+    if primary_has_close:
+        assert outcome["action"] == "ENTER"
+    else:
+        assert outcome["action"] == "HOLD"
+        assert (
+            "A later completed 15m candle closed beyond the stop anchor at 98"
+            in (outcome["reason"])
+        )
+        api.open_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_fresh_range_can_anchor_stop_despite_older_candle_gaps(
     tmp_path, monkeypatch
 ):
