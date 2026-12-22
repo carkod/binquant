@@ -193,6 +193,11 @@ Entry momentum comes from the latest contiguous hour of completed 15m
 candles ending at the latest 15m close. The worker uses its 30m fallback when
 the 15m sequence is unavailable or incomplete. The fallback requires 85%
 recent coverage and two consecutive candles ending at the latest 30m close.
+When neither KuCoin read alone qualifies, the worker can combine completed
+native candles of the same interval by open time. It keeps valid primary
+candles at shared timestamps and validates the combined history against the
+same requirements. The 15m crossings check also tries the combined history
+if neither source covers the whole six-hour window.
 Entry evidence expires at the next close of the selected momentum interval
 or earlier if another source expires first. Stop anchors use their own
 freshness, coverage and swing checks.

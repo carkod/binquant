@@ -440,6 +440,7 @@ async def prepare_entries(
                 contract = market.sources.get("contract")
                 primary_15m = market.sources.get("candles_15")
                 fallback_15m = None
+                merged_15m = None
                 if contract is not None and isinstance(contract.data, dict):
                     now = time()
                     crossing_history = price_crossing_quality(
@@ -476,33 +477,64 @@ async def prepare_entries(
                         )
                         if minutes == 15:
                             fallback_15m = observation
+                        now = time()
+                        primary = market.sources.get(source)
+                        merged = (
+                            _merge_candle_observations(
+                                primary, observation, minutes, now
+                            )
+                            if minutes in (15, 30) and primary is not None
+                            else None
+                        )
+                        if minutes == 15:
+                            merged_15m = merged
                         fallback_market = market.model_copy(
                             update={"sources": {**market.sources, source: observation}}
                         )
-                        now = time()
-                        if not has_recent_candles(
+                        fallback_ready = has_recent_candles(
                             fallback_market, minutes, now, entry_use="momentum"
-                        ) and (
-                            has_recent_candles(
+                        )
+                        selected = observation
+                        selected_source = "kucoin_futures_uta"
+                        if not fallback_ready:
+                            primary_ready = has_recent_candles(
                                 market, minutes, now, entry_use="momentum"
                             )
-                            or (
+                            if (
+                                merged is not None
+                                and not primary_ready
+                                and has_recent_candles(
+                                    market.model_copy(
+                                        update={
+                                            "sources": {
+                                                **market.sources,
+                                                source: merged,
+                                            }
+                                        }
+                                    ),
+                                    minutes,
+                                    now,
+                                    entry_use="momentum",
+                                )
+                            ):
+                                selected = merged
+                                selected_source = "kucoin_futures_and_uta"
+                            elif primary_ready or (
                                 not has_recent_candles(
                                     fallback_market, minutes, now, entry_use="stop"
                                 )
                                 and has_recent_candles(
                                     market, minutes, now, entry_use="stop"
                                 )
-                            )
-                        ):
-                            unused_fallbacks[minutes] = observation
-                            continue
-                        market.sources[source] = observation
+                            ):
+                                unused_fallbacks[minutes] = observation
+                                continue
+                        market.sources[source] = selected
                         candle_fallbacks[str(minutes)] = {
-                            "source": "kucoin_futures_uta",
+                            "source": selected_source,
                             "interval": candle_data["source_interval"],
-                            "observed_at": candle_data["observed_at"],
-                            "bars": len(candle_data["data"]),
+                            "observed_at": selected.observed_at,
+                            "bars": len(selected.data),
                         }
                 evidence.update(
                     await build_market_context(
@@ -554,12 +586,19 @@ async def prepare_entries(
                     crossings = price_crossing_quality(
                         crossing_candles(primary_15m, now), price, now
                     )
-                    if crossings["counts"]["15"] is None and fallback_15m is not None:
+                    for source, crossing_observation in (
+                        ("kucoin_futures_uta", fallback_15m),
+                        ("kucoin_futures_and_uta", merged_15m),
+                    ):
+                        if crossings["counts"]["15"] is not None:
+                            break
+                        if crossing_observation is None:
+                            continue
                         crossings = price_crossing_quality(
-                            crossing_candles(fallback_15m, now), price, now
+                            crossing_candles(crossing_observation, now), price, now
                         )
                         if crossings["counts"]["15"] is not None:
-                            crossings["source"] = "kucoin_futures_uta"
+                            crossings["source"] = source
                     evidence["price_crossings"] = crossings
                     blockers.extend(crossings["blockers"])
                     pattern = (
@@ -700,20 +739,20 @@ def crossing_candles(observation: MarketObservation | None, now: float) -> list:
     return observation.data
 
 
-def _additional_fallback_closes(
-    observation: MarketObservation, minutes: int, primary_rows: list | tuple, now: float
-) -> list[tuple[int, float]]:
-    """Keep valid close times absent from the retained candle evidence."""
+def _valid_observed_candles(
+    observation: MarketObservation, minutes: int, now: float
+) -> dict[int, list]:
+    """Use valid native candles already closed when their source was read."""
     if (
-        not isfinite(observation.observed_at)
+        observation.error
+        or not isfinite(observation.observed_at)
         or observation.observed_at > now + 10
         or not isinstance(observation.data, list)
     ):
-        return []
+        return {}
     interval_ms = minutes * 60_000
     cutoff = min(now, observation.observed_at)
-    primary_opens = {row[0] for row in primary_rows}
-    closes: dict[int, float] = {}
+    candles = {}
     for raw in observation.data:
         if not isinstance(raw, (list, tuple)):
             continue
@@ -721,15 +760,46 @@ def _additional_fallback_closes(
             rows = completed_candles([raw], minutes, cutoff)
         except TypeError, ValueError, OverflowError:
             continue
-        for opened_at, open_price, high, low, close, _ in rows:
+        for row in rows:
+            opened_at, open_price, high, low, close, volume = row
             if (
-                opened_at not in primary_opens
-                and opened_at % interval_ms == 0
+                opened_at % interval_ms == 0
                 and 0 < low <= min(open_price, close)
                 and max(open_price, close) <= high
+                and volume >= 0
             ):
-                closes[opened_at + interval_ms] = close
-    return sorted(closes.items())
+                candles[opened_at] = row
+    return candles
+
+
+def _merge_candle_observations(
+    primary: MarketObservation,
+    fallback: MarketObservation,
+    minutes: int,
+    now: float,
+) -> MarketObservation | None:
+    """Fill gaps with observed candles, preferring primary bars at shared opens."""
+    primary_rows = _valid_observed_candles(primary, minutes, now)
+    fallback_rows = _valid_observed_candles(fallback, minutes, now)
+    if not primary_rows or fallback_rows.keys() <= primary_rows.keys():
+        return None
+    merged = fallback_rows | primary_rows
+    return MarketObservation(
+        observed_at=max(primary.observed_at, fallback.observed_at),
+        data=[merged[opened_at] for opened_at in sorted(merged)],
+    )
+
+
+def _additional_fallback_closes(
+    observation: MarketObservation, minutes: int, primary_rows: list | tuple, now: float
+) -> list[tuple[int, float]]:
+    """Keep valid close times absent from the retained candle evidence."""
+    primary_opens = {row[0] for row in primary_rows}
+    return sorted(
+        (opened_at + minutes * 60_000, row[4])
+        for opened_at, row in _valid_observed_candles(observation, minutes, now).items()
+        if opened_at not in primary_opens
+    )
 
 
 def failure_reason(error: Exception) -> str:

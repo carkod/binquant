@@ -233,6 +233,68 @@ async def test_15m_fallback_can_block_entry_without_replacing_context(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("minutes", [15, 30])
+async def test_complementary_candle_gaps_clear_entry_history_gate(
+    tmp_path, monkeypatch, minutes
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    market = api.market_snapshot.return_value
+    rows = candle_rows(STAMP, minutes)
+    primary = deepcopy(rows)
+    del primary[-1]
+    primary[-1][5] = 1000
+    fallback = deepcopy(rows)
+    del fallback[-3 if minutes == 15 else -2]
+    fallback[-2][5] = 2000
+    market.sources[f"candles_{minutes}"] = market.sources["candles_15"].model_copy(
+        update={"data": primary}
+    )
+    if minutes == 30:
+        del market.sources["candles_15"]
+    api.market_candle_fallbacks.return_value = {
+        minutes: {
+            "observed_at": STAMP,
+            "data": fallback,
+            "source_interval": f"{minutes}min",
+        }
+    }
+
+    results = await worker.prepare_entries(api, store)
+
+    assert results[0]["status"] == "ready"
+    evidence = saved_evidence()
+    interval = str(minutes)
+    assert evidence["entry_context_interval"] == minutes
+    assert evidence["candle_fallbacks"][interval]["source"] == "kucoin_futures_and_uta"
+    assert evidence["candles"][interval]["bars"] == len(rows)
+    assert evidence["candles"][interval]["recent_candles"][-2:] == [
+        primary[-1],
+        rows[-1],
+    ]
+    if minutes == 15:
+        assert evidence["price_crossings"]["source"] == "kucoin_futures_and_uta"
+
+
+@pytest.mark.asyncio
+async def test_merged_crossings_can_block_an_entry_with_usable_primary_momentum(
+    tmp_path, monkeypatch
+):
+    api, store = preparation(
+        tmp_path, monkeypatch, {15: 4}, remove=[(15, -10)], public_fallback=True
+    )
+    fallback = candles(15, 4)
+    del fallback[-12]
+    api.market_candle_fallbacks.return_value = {
+        15: {"observed_at": STAMP, "data": fallback, "source_interval": "15min"}
+    }
+
+    results = await worker.prepare_entries(api, store)
+
+    assert results[0]["status"] == "held"
+    assert any("4 >= 4" in reason for reason in results[0]["reason"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "missing,gap,ready",
     [(13, None, True), (18, None, False), (13, -2, False), (13, -1, False)],
@@ -308,7 +370,7 @@ async def test_30m_fallback_requires_missing_15m_momentum(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("minutes", [15, 30])
 @pytest.mark.parametrize("fallback_case", ["intact", "broken", "forming", "invalid"])
-async def test_thin_fallback_closes_can_invalidate_a_retained_primary_swing(
+async def test_merged_candles_can_invalidate_a_retained_primary_swing(
     config, tmp_path, monkeypatch, minutes, fallback_case
 ):
     api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
@@ -327,7 +389,7 @@ async def test_thin_fallback_closes_can_invalidate_a_retained_primary_swing(
         update={"data": candle_rows(STAMP, 30)}
     )
     market.sources[f"candles_{minutes}"] = source.model_copy(update={"data": rows})
-    fallback = candle_rows(STAMP, minutes, count=10)
+    fallback = candle_rows(STAMP, minutes)[-10:]
     if fallback_case == "broken":
         fallback[-1][3:5] = [96, 97]
     elif fallback_case == "forming":
@@ -348,16 +410,21 @@ async def test_thin_fallback_closes_can_invalidate_a_retained_primary_swing(
     result = await worker.prepare_entries(api, store)
 
     assert minutes in api.market_candle_fallbacks.call_args.args[1]
+    if minutes == 15 and fallback_case == "broken":
+        assert result[0]["status"] == "held"
+        assert any("15m candle sequence" in reason for reason in result[0]["reason"])
+        return
     assert result[0]["status"] == "ready"
     evidence = saved_evidence()
-    assert evidence["entry_context_interval"] == (30 if minutes == 15 else 15)
+    expected_interval = 30 if minutes == 15 and fallback_case == "invalid" else 15
+    assert evidence["entry_context_interval"] == expected_interval
     context = evidence["candles"][str(minutes)]
-    assert context["last_closed_at"] == STAMP - minutes * 60
-    supplemental = evidence.get("fallback_stop_closes", {}).get(str(minutes), [])
     if fallback_case == "invalid":
-        assert supplemental == []
+        assert context["last_closed_at"] == STAMP - minutes * 60
+        assert str(minutes) not in evidence.get("fallback_stop_closes", {})
     else:
-        assert supplemental == [[STAMP * 1000, fallback[9][4]]]
+        assert context["last_closed_at"] == STAMP
+        assert context["recent_candles"][-1] == fallback[9]
 
     anchor = {"open_time": pivot[0], "price": 98}
     assert (anchor in evidence["stop_anchors"][str(minutes)]) == (
