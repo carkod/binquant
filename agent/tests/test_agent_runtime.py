@@ -339,8 +339,8 @@ async def test_wide_spread_and_thin_valid_book_are_not_entry_blockers():
     [
         ("book", 180, False),
         ("book", 181, True),
-        ("trades", 300, False),
-        ("trades", 301, True),
+        ("trades", 600, False),
+        ("trades", 601, True),
     ],
 )
 async def test_entry_checks_order_book_and_tape_against_separate_age_limits(

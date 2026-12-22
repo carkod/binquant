@@ -92,7 +92,7 @@ snapshot (contract, order book, trade tape and completed candles) comes from
 KuCoin's public futures API through pybinbot's `KucoinFutures`, and its candles
 are primary. Each candidate preparation fetches a trade tape directly from
 KuCoin. Entry evidence allows an order book up to three minutes old and a newest
-trade up to five minutes old. If a symbol's 1m, 3m, 5m, 15m, 30m
+trade up to ten minutes old. If a symbol's 1m, 3m, 5m, 15m, 30m
 or 1h candles are missing, stale or incomplete, `prepare` fills
 those intervals from KuCoin's public UTA futures Kline endpoint using native
 bars. It does not aggregate or reconstruct candles. The evidence records the
