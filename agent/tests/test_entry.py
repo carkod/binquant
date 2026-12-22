@@ -1498,7 +1498,7 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
     elif source == "book_exchange":
         evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
     elif source == "trade_execution":
-        evidence["liquidity"]["tape"]["newest_at"] = STAMP - 290
+        evidence["liquidity"]["tape"]["newest_at"] = STAMP - 590
     else:
         evidence["source_times"][source] = STAMP - 170
     evidence["eligible_until"] = entry_eligibility_deadline(evidence)
