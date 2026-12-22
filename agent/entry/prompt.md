@@ -27,7 +27,7 @@ from the last completed candle used in the one-hour path.
 Positive values support longs and negative values support shorts. Zero or
 unknown has no vote. Book pressure, tape and open interest are distinct observations. Use
 only the selected covered CVD window. Tape spans the returned trades, so
-report its actual duration. Supporting tape earns six points with at least
+report its actual duration. Supporting tape earns eight points with at least
 20 trades over at least 60 seconds, or two points for a thinner sample.
 Supporting symbol CVD earns three points.
 
@@ -44,9 +44,9 @@ Use the exact prepared `evidence.score` and its `score_breakdown`. The
 worker starts from zero and awards points for observed support. Opposing,
 neutral or unavailable evidence earns no points. The weekly report
 can support longs and concerns a multi-year thesis.
-The Market breadth factor earns 12 points when breadth and the completed BTC
+The Market breadth factor earns 14 points when breadth and the completed BTC
 hourly trend both support the trade. If they disagree, following breadth earns
-six points. Use the supplied breakdown.
+seven points. Use the supplied breakdown.
 
 When the mandatory gates pass, return ENTER with an entry mode and concrete invalidation if the
 prepared score is at least 20. Otherwise return HOLD. Keep optional factors
