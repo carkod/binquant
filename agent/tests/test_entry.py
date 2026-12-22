@@ -1646,7 +1646,7 @@ async def test_turnover_only_evidence_cannot_open_a_bot(config, prepared):
 @pytest.mark.asyncio
 async def test_prepared_entry_with_retired_scoring_cannot_open_a_bot(config, prepared):
     api, store, evidence = prepared
-    evidence["scoring_revision"] = "entry-v1"
+    evidence["scoring_revision"] = "entry-v5"
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
 
     with pytest.raises(ValueError, match="Entry scoring has changed"):
@@ -2130,7 +2130,7 @@ async def test_prepare_refreshes_btc_breadth_after_hourly_close(tmp_path, monkey
     ]
     for pair, close in zip(symbols, (STAMP - 3600, STAMP, STAMP), strict=True):
         evidence = json.loads(worker.evidence_path(pair).read_text())["evidence"]
-        assert evidence["score_breakdown"]["Market breadth"]["earned"] == 12
+        assert evidence["score_breakdown"]["Market breadth"]["earned"] == 14
         assert evidence["btc_trend"]["closed_at"] == close
     assert api.kucoin_futures.get_completed_klines.call_count == 2
 
@@ -2380,14 +2380,14 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     )
     breakdown = evidence["score_breakdown"]
     assert evidence["scoring_revision"] == ENTRY_SCORING_REVISION
-    assert sum(item["possible"] for item in breakdown.values()) == 96
+    assert sum(item["possible"] for item in breakdown.values()) == 100
     assert breakdown["Open interest"] == {"earned": 3, "possible": 3}
     assert "market_activity" not in evidence
     assert evidence["open_interest"]["agrees"] is True
     assert evidence["entry_confirmation"]["votes"]["open_interest"] is True
     assert evidence["contract"]["openInterest"] == 125
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
-    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 12)
+    assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
     assert evidence["btc_trend"]["position"] == position
     api.kucoin_futures.get_completed_klines.assert_called_once_with(
         "XBTUSDTM", 60, 2, int(STAMP * 1000)
@@ -2695,16 +2695,16 @@ def reward_evidence(flow_evidence):
     }
 
 
-def test_supported_setup_factors_earn_95_before_the_entry_quote_bonus(
+def test_supported_setup_factors_earn_99_before_the_entry_quote_bonus(
     reward_evidence,
 ):
     score = entry_score_breakdown(reward_evidence)
-    assert sum(row["earned"] for row in score.values()) == 95
-    assert sum(row["possible"] for row in score.values()) == 96
+    assert sum(row["earned"] for row in score.values()) == 99
+    assert sum(row["possible"] for row in score.values()) == 100
     assert score["15m crossings"] == {"earned": 13, "possible": 13}
-    assert score["Market breadth"] == {"earned": 12, "possible": 12}
+    assert score["Market breadth"] == {"earned": 14, "possible": 14}
     assert score["Book pressure"] == {"earned": 9, "possible": 9}
-    assert score["Recent tape"] == {"earned": 6, "possible": 6}
+    assert score["Recent tape"] == {"earned": 8, "possible": 8}
     assert score["Symbol CVD"] == {"earned": 3, "possible": 3}
     assert score["Open interest"] == {"earned": 3, "possible": 3}
     assert score["Flow agreement"] == {"earned": 16, "possible": 16}
@@ -2717,8 +2717,8 @@ def test_supported_setup_factors_earn_95_before_the_entry_quote_bonus(
 def test_market_breadth_scores_joint_btc_direction(reward_evidence, position, opposite):
     reward_evidence["candidate"]["position"] = position
     for breadth_position, btc_position, points in (
-        (position, position, 12),
-        (position, opposite, 6),
+        (position, position, 14),
+        (position, opposite, 7),
         (opposite, position, 0),
         (opposite, opposite, 0),
         (position, None, 0),
@@ -2727,7 +2727,7 @@ def test_market_breadth_scores_joint_btc_direction(reward_evidence, position, op
         reward_evidence["entry_breadth"]["position"] = breadth_position
         reward_evidence["btc_trend"]["position"] = btc_position
         score = entry_score_breakdown(reward_evidence)
-        assert score["Market breadth"] == {"earned": points, "possible": 12}
+        assert score["Market breadth"] == {"earned": points, "possible": 14}
 
 
 def test_btc_trend_requires_current_consecutive_hourly_closes():

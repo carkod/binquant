@@ -165,19 +165,19 @@ lists. It also adds positions 6–12 in each list ordered by places gained since
 the previous snapshot. For Falling, moving toward rank 1 means the symbol's
 one-hour performance deteriorated relative to other losers. Symbols already
 selected by one-hour rank keep their direction.
-Eligible candidates start at zero and earn up to 96 points for observed
+Eligible candidates start at zero and earn up to 100 points for observed
 evidence.
-Shorts can earn up to 94 because the weekly report contributes to longs only.
+Shorts can earn up to 98 because the weekly report contributes to longs only.
 Telegram shows earned and possible points in an expandable section.
 
 | Evidence | Maximum points |
 | --- | ---: |
 | Clean six-hour price crossings on 15m candles | 13 |
 | Aligned live price versus the last completed candle | 5 |
-| Market breadth and BTC hourly trend | 12 |
+| Market breadth and BTC hourly trend | 14 |
 | Flow agreement (4 points at two supporting votes, 16 at three or four) | 16 |
 | Book pressure | 9 |
-| Recent tape (6 with at least 20 trades over at least 60 seconds, otherwise 2) | 6 |
+| Recent tape (8 with at least 20 trades over at least 60 seconds, otherwise 2) | 8 |
 | Symbol CVD | 3 |
 | Rising and accelerating 5m open interest with aligned 5m price | 3 |
 | Completed candle trend (5), confirmed swing (3) and one-hour trend quality (4) | 12 |
@@ -191,9 +191,9 @@ Entry requires aligned momentum from the completed 15m sequence and agreement
 from at least two of book pressure, recent tape, symbol CVD and 5m open interest. The 30m fallback
 requires 85% recent coverage and two consecutive completed candles for the
 latest hour.
-The Market breadth factor earns 12 points when BTC's latest completed hourly
+The Market breadth factor earns 14 points when BTC's latest completed hourly
 close-to-close move and breadth both support the trade. When they disagree,
-following breadth earns 6 points. Neutral or unavailable direction earns zero.
+following breadth earns 7 points. Neutral or unavailable direction earns zero.
 Historical Rising/Falling membership is available for locally observed
 snapshots. These rules apply to the local agent.
 

@@ -40,7 +40,7 @@ ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
-ENTRY_SCORING_REVISION = "entry-v5"
+ENTRY_SCORING_REVISION = "entry-v6"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
@@ -927,11 +927,11 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Market breadth": (
             award(
-                12 if btc_position == position else 6,
+                14 if btc_position == position else 7,
                 breadth.get("position") == position
                 and btc_position in (Position.long, Position.short),
             ),
-            12,
+            14,
         ),
         "Flow agreement": (
             award(4, agreeing_votes >= 2) + award(12, agreeing_votes >= 3),
@@ -939,8 +939,8 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
         ),
         "Book pressure": (award(9, votes["book_pressure"]), 9),
         "Recent tape": (
-            award(6 if flow["tape_representative"] else 2, votes["recent_tape"]),
-            6,
+            award(8 if flow["tape_representative"] else 2, votes["recent_tape"]),
+            8,
         ),
         "Symbol CVD": (award(3, votes["symbol_cvd"]), 3),
         "Open interest": (award(3, votes["open_interest"]), 3),
