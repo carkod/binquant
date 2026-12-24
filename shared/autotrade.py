@@ -55,9 +55,13 @@ class Autotrade:
                 secret=self.config.kucoin_secret,
                 passphrase=self.config.kucoin_passphrase,
             )
-        else:
+        elif self.exchange == ExchangeId.BINANCE:
             self.api = BinanceApi(
                 key=self.config.binance_key, secret=self.config.binance_secret
+            )
+        else:
+            raise NotImplementedError(
+                f"Autotrade is not implemented for exchange {self.exchange.value}"
             )
 
         self.symbol_data = self.binbot_api.get_single_symbol(self.pair)

@@ -39,11 +39,15 @@ def build_links_msg(
 
     if exchange == ExchangeId.BINANCE:
         exchange_link = f"https://www.binance.com/en/trade/{symbol}"
-
-    if exchange == ExchangeId.KUCOIN and market_type == MarketType.FUTURES:
+    elif exchange == ExchangeId.KUCOIN and market_type == MarketType.FUTURES:
         exchange_link = f"https://www.kucoin.com/trade/futures/{symbol}"
     elif exchange == ExchangeId.KUCOIN and market_type == MarketType.SPOT:
         exchange_link = f"https://www.kucoin.com/trade/{symbol}"
+    else:
+        raise NotImplementedError(
+            f"Exchange links are not implemented for {ExchangeId(exchange).value} "
+            f"{market_type}"
+        )
 
     terminal_host = terminal_host.rstrip("/")
 

@@ -113,7 +113,7 @@ class KlinesProvider:
             self.interval_1d = KucoinKlineIntervals.ONE_DAY
             self.benchmark_symbol = "BTC-USDT"
             self.futures_benchmark_symbol = "XBTUSDTM"
-        else:
+        elif self.autotrade_settings.exchange_id == "binance":
             self.exchange = ExchangeId.BINANCE
             self.api = self.binance_api
             self.feed_interval = BinanceKlineIntervals.five_minutes
@@ -122,6 +122,11 @@ class KlinesProvider:
             self.interval_1d = BinanceKlineIntervals.one_day
             self.benchmark_symbol = "BTCUSDC"
             self.futures_benchmark_symbol = "BTCUSDTM"
+        else:
+            raise NotImplementedError(
+                "Klines are not implemented for exchange "
+                f"{self.autotrade_settings.exchange_id}"
+            )
 
         self.market_context_accumulator = LiveMarketContextAccumulator(
             state_store=self.market_state_store,

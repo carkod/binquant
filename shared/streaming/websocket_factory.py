@@ -51,11 +51,15 @@ class WebsocketClientFactory:
         self.exchange = ExchangeId(self.autotrade_settings.exchange_id)
         self.queue = queue
         self.liquidation_store = liquidation_store or LiquidationStateStore()
-        self.candlestick_interval = (
-            KucoinKlineIntervals.FIFTEEN_MINUTES
-            if self.exchange == ExchangeId.KUCOIN
-            else BinanceKlineIntervals.fifteen_minutes
-        )
+        self.candlestick_interval: KucoinKlineIntervals | BinanceKlineIntervals
+        if self.exchange == ExchangeId.KUCOIN:
+            self.candlestick_interval = KucoinKlineIntervals.FIFTEEN_MINUTES
+        elif self.exchange == ExchangeId.BINANCE:
+            self.candlestick_interval = BinanceKlineIntervals.fifteen_minutes
+        else:
+            raise NotImplementedError(
+                f"Kline streams are not implemented for exchange {self.exchange.value}"
+            )
 
     def filter_fiat_symbols(self, symbols: list[SymbolModel]) -> list[SymbolModel]:
         """
@@ -168,7 +172,10 @@ class WebsocketClientFactory:
             clients: list[StreamingClient] = list(await self.start_future_stream())
             clients.append(BinanceLiquidationStream(self.liquidation_store))
             return clients
-        else:
+        if self.exchange == ExchangeId.BINANCE:
             connector = KlinesConnector(queue=self.queue)
             await connector.start_stream()
             return list(connector.clients)
+        raise NotImplementedError(
+            f"Kline streams are not implemented for exchange {self.exchange.value}"
+        )
