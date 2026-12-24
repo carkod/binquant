@@ -40,6 +40,9 @@ class TestKlinesProvider:
     @patch("consumers.klines_provider.BinbotApi")
     @patch("consumers.klines_provider.BinanceApi")
     async def test_load_data_on_start(self, MockBinanceApi, MockBinbotApi):
+        MockBinbotApi.return_value.get_autotrade_settings.return_value = (
+            AutotradeSettingsSchema(exchange_id="binance")
+        )
         provider = KlinesProvider(calculation_pool=Mock())
         api_instance = MagicMock()
         api_instance.get_symbols.return_value = []
@@ -60,6 +63,9 @@ class TestKlinesProvider:
     async def test_load_data_on_start_survives_gainers_losers_failure(
         self, MockBinanceApi, MockBinbotApi
     ):
+        MockBinbotApi.return_value.get_autotrade_settings.return_value = (
+            AutotradeSettingsSchema(exchange_id="binance")
+        )
         provider = KlinesProvider(calculation_pool=Mock())
         api_instance = MagicMock()
         api_instance.get_active_pairs.return_value = set()
@@ -530,3 +536,13 @@ def test_refresh_latest_market_context_recovers_cached_context_on_cold_provider(
     assert result is latest_context
     assert provider.latest_market_context is latest_context
     provider.market_context_accumulator.get_latest_context.assert_called_once_with()
+
+
+def test_okx_klines_are_not_implemented_yet():
+    """OKX must not fall through to the Binance klines API."""
+    with patch("consumers.klines_provider.BinbotApi") as mock_binbot_api:
+        mock_binbot_api.return_value.get_autotrade_settings.return_value = (
+            AutotradeSettingsSchema(exchange_id="okx", fiat="USDC")
+        )
+        with pytest.raises(NotImplementedError, match="okx"):
+            KlinesProvider(calculation_pool=Mock())

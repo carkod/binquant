@@ -34,3 +34,15 @@ def test_dashboard_trade_links_use_configured_frontend_domain(
 
     assert terminal_link == f"{host}/{path}/{symbol}"
     assert exchange_link == f"https://www.kucoin.com/{exchange_path}/{symbol}"
+
+
+@pytest.mark.parametrize(
+    ("exchange", "market_type"),
+    [
+        (ExchangeId.OKX, MarketType.FUTURES),
+        (ExchangeId.KUCOIN, MarketType.MARGIN),
+    ],
+)
+def test_exchange_link_for_an_unimplemented_market_raises(exchange, market_type):
+    with pytest.raises(NotImplementedError):
+        build_links_msg("https://terminal.binbot.in", exchange, market_type, "XBTUSDTM")

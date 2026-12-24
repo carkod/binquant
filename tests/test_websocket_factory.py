@@ -327,3 +327,18 @@ class TestExchangeEnum:
         assert ExchangeId.BINANCE != ExchangeId.KUCOIN
         assert ExchangeId.BINANCE == ExchangeId.BINANCE
         assert ExchangeId.KUCOIN == ExchangeId.KUCOIN
+
+
+def test_okx_kline_streams_are_not_implemented_yet(monkeypatch):
+    """OKX must not fall through to the Binance kline connector."""
+    mock_binbot_api = MagicMock()
+    mock_binbot_api.get_autotrade_settings.return_value = AutotradeSettingsSchema(
+        exchange_id="okx", fiat="USDC"
+    )
+    monkeypatch.setattr(
+        "shared.streaming.websocket_factory.BinbotApi",
+        MagicMock(return_value=mock_binbot_api),
+    )
+
+    with pytest.raises(NotImplementedError, match="okx"):
+        WebsocketClientFactory(queue=Queue())
