@@ -155,6 +155,7 @@ async def test_schedule_sets_and_notifies_break_even_without_model_or_panic(
     api.telegram_delivery_enabled.return_value = True
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(
         decision_runner,
         "WorkflowStore",

@@ -1,4 +1,5 @@
 import logging
+from decimal import ROUND_CEILING, Decimal
 from datetime import UTC, datetime
 from time import time
 from typing import Any
@@ -25,6 +26,11 @@ from pybinbot import (
 from market_regime.grid_only_policy import GridOnlyPolicy
 from shared.autotrade import Autotrade
 from shared.config import Config
+from shared.futures_market import (
+    FuturesMarket,
+    cap_leverage,
+    hyperliquid_market,
+)
 
 
 class AutotradeConsumer:
@@ -61,17 +67,28 @@ class AutotradeConsumer:
         self.grid_ladder_attempts: dict[tuple[str, str, str, str], float] = {}
         self.grid_only_policy = GridOnlyPolicy.disabled("not_evaluated")
         self._futures_multiplier_cache: dict[str, float] = {}
+        self._kucoin_futures: KucoinFutures | None = None
 
         # API dependencies
         self.autotrade_settings = autotrade_settings
         self.exchange = autotrade_settings.exchange_id
         self.config = Config()
         self.binbot_api = binbot_api
-        self.kucoin_futures_api = KucoinFutures(
-            key=self.config.kucoin_key,
-            secret=self.config.kucoin_secret,
-            passphrase=self.config.kucoin_passphrase,
+        self.futures_api: FuturesMarket = (
+            hyperliquid_market()
+            if self.exchange == ExchangeId.HYPERLIQUID
+            else KucoinFutures(
+                key=self.config.kucoin_key,
+                secret=self.config.kucoin_secret,
+                passphrase=self.config.kucoin_passphrase,
+            )
         )
+
+    def _exchange_symbol(self, symbol: str) -> str:
+        """The market as its exchange names it, for requests to it."""
+        if self.exchange == ExchangeId.HYPERLIQUID:
+            return self.binbot_api.get_single_symbol(symbol).symbol
+        return symbol
 
     @staticmethod
     def _signal_value(bot_params: BotBase, field_name: str, fallback):
@@ -130,14 +147,22 @@ class AutotradeConsumer:
             )
             return None
 
-        futures_symbol_info = self.kucoin_futures_api.get_symbol_info(symbol)
+        contract = self.futures_api.get_contract_spec(self._exchange_symbol(symbol))
 
-        multiplier = float(futures_symbol_info.multiplier)
-        lot_size = float(futures_symbol_info.lot_size)
-        taker_fee_rate = float(futures_symbol_info.taker_fee_rate)
+        multiplier = contract.multiplier
+        taker_fee_rate = contract.taker_fee_rate or 0
+        # The smallest order is one lot, or on Hyperliquid 10 USDC of value.
+        # Orders are whole lots, so the minimum value rounds up to one.
+        lot = Decimal(str(contract.lot_size))
+        minimum_value_lots = (
+            Decimal(str(contract.min_notional))
+            / (Decimal(str(price)) * Decimal(str(multiplier)))
+            / lot
+        ).to_integral_value(rounding=ROUND_CEILING)
+        smallest_order = float(max(lot, minimum_value_lots * lot))
 
         min_step_margin = self._required_margin_for_contracts(
-            lot_size,
+            smallest_order,
             price,
             multiplier,
             futures_leverage,
@@ -193,8 +218,8 @@ class AutotradeConsumer:
         """
         kucoin_interval = BinanceKlineIntervals(interval).to_kucoin_interval()
         try:
-            klines = self.kucoin_futures_api.get_ui_klines(
-                symbol=symbol,
+            klines = self.futures_api.get_ui_klines(
+                symbol=self._exchange_symbol(symbol),
                 interval=kucoin_interval,
                 limit=self.FUTURES_ENTRY_RELIABILITY_KLINES_LIMIT,
             )
@@ -226,22 +251,35 @@ class AutotradeConsumer:
             len(self.active_bots) >= self.autotrade_settings.max_active_autotrade_bots
         )
 
-    def _futures_contract_multiplier(self, symbol: str) -> float | None:
-        """KuCoin futures order fills record `filled_size` as a contract
-        count (see binbot's futures_deal.py), not a base-asset quantity —
-        it must be scaled by the exchange's per-symbol contract multiplier
-        to get a real quote-currency PnL, exactly like grid ladders already
-        do in binbot's lifecycle.py `_realized_pnl`. Multiplier is rarely 1
-        (e.g. XBTUSDTM=0.001, ETHUSDTM=0.01) so skipping this silently
-        misstates PnL by orders of magnitude for most symbols. Cached per
-        symbol since it's static exchange metadata. Returns None on lookup
-        failure so the caller can exclude the bot rather than guess.
+    def _kucoin_market(self) -> FuturesMarket:
+        """A KuCoin client, also after autotrade moved to another exchange."""
+        if self.exchange == ExchangeId.KUCOIN:
+            return self.futures_api
+        if self._kucoin_futures is None:
+            self._kucoin_futures = KucoinFutures(
+                key=self.config.kucoin_key,
+                secret=self.config.kucoin_secret,
+                passphrase=self.config.kucoin_passphrase,
+            )
+        return self._kucoin_futures
+
+    def _futures_contract_multiplier(
+        self, symbol: str, exchange: ExchangeId
+    ) -> float | None:
+        """The multiplier on the exchange the bot traded on.
+
+        KuCoin records `filled_size` as a contract count, so it must be scaled
+        by the per-symbol multiplier to get a quote-currency PnL (XBTUSDTM is
+        0.001). Hyperliquid sizes are in the unit its price quotes, so its
+        multiplier is always 1. Returns None on lookup failure so the caller
+        can exclude the bot rather than guess.
         """
+        if exchange == ExchangeId.HYPERLIQUID:
+            return 1.0
         if symbol in self._futures_multiplier_cache:
             return self._futures_multiplier_cache[symbol]
         try:
-            info = self.kucoin_futures_api.get_symbol_info(symbol)
-            multiplier = float(info.multiplier or 1.0)
+            multiplier = self._kucoin_market().get_contract_spec(symbol).multiplier
         except Exception:
             logging.exception(
                 "Failed to fetch futures contract multiplier for %s; "
@@ -258,7 +296,7 @@ class AutotradeConsumer:
         if not deal.opening_price or not deal.closing_price or not deal.opening_qty:
             return 0.0
         if str(bot.market_type) == MarketType.FUTURES.value:
-            multiplier = self._futures_contract_multiplier(bot.pair)
+            multiplier = self._futures_contract_multiplier(bot.pair, bot.exchange_id)
             if multiplier is None:
                 return 0.0
         else:
@@ -522,7 +560,7 @@ class AutotradeConsumer:
                 return
 
             if (
-                ExchangeId(self.exchange) == ExchangeId.KUCOIN
+                ExchangeId(self.exchange) in (ExchangeId.KUCOIN, ExchangeId.HYPERLIQUID)
                 and market_type == MarketType.FUTURES
             ):
                 candlestick_interval = self._signal_value(
@@ -539,9 +577,10 @@ class AutotradeConsumer:
                     return
 
                 if "futures_leverage" not in bot_params.model_fields_set:
-                    bot_params.futures_leverage = self.binbot_api.get_single_symbol(
-                        symbol
-                    ).futures_leverage
+                    symbol_row = self.binbot_api.get_single_symbol(symbol)
+                    bot_params.futures_leverage = cap_leverage(
+                        symbol_row.futures_leverage, symbol_row
+                    )
                 effective_fiat_order_size = self._resolve_futures_order_size(
                     symbol=symbol,
                     price=float(result.current_price),

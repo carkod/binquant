@@ -21,7 +21,7 @@ class EntryProposal(BaseModel):
     model_config = ConfigDict(frozen=True, allow_inf_nan=False)
 
     id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[a-f0-9]{32}$")
-    symbol: str = Field(pattern=r"^[A-Z0-9]+USDTM$")
+    symbol: str
     parameters: BotBase
     score: int = Field(ge=0, le=100)
     available_funds: float | None = Field(default=None, ge=0)
@@ -218,13 +218,13 @@ def entry_message_text(
         "",
         "• <b>Available funds</b>: "
         + (
-            f"{proposal.available_funds:g} USDT"
+            f"{proposal.available_funds:g} {proposal.parameters.fiat}"
             if proposal.available_funds is not None
             else "unavailable"
         ),
         *(
             [
-                f"⚠️ Required margin {p.fiat_order_size:g} USDT exceeds available funds; auto-approval skipped."
+                f"⚠️ Required margin {p.fiat_order_size:g} {p.fiat} exceeds available funds; auto-approval skipped."
             ]
             if proposal.available_funds is not None
             and p.fiat_order_size > proposal.available_funds
@@ -248,13 +248,13 @@ def entry_message_text(
             else []
         ),
         f"• <b>Estimated stop</b>: {proposal.invalidation_price:g} (fill-relative)",
-        f"• <b>Margin</b>: {p.fiat_order_size:g} USDT · <b>{p.futures_leverage}x</b>",
+        f"• <b>Margin</b>: {p.fiat_order_size:g} {p.fiat} · <b>{p.futures_leverage}x</b>",
         *(
             [
                 (
-                    f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} USDT"
+                    f"• <b>Estimated loss at {proposal.risk_stop:g}</b>: {proposal.estimated_risk:.2f} {proposal.parameters.fiat}"
                     if p.entry_mode == EntryMode.conditional_limit
-                    else f"• <b>Estimated loss at stop</b>: {proposal.estimated_risk:.2f} USDT"
+                    else f"• <b>Estimated loss at stop</b>: {proposal.estimated_risk:.2f} {proposal.parameters.fiat}"
                 )
             ]
             if proposal.estimated_risk is not None and proposal.risk_stop is not None

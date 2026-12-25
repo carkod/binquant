@@ -1419,3 +1419,47 @@ async def test_worker_calculations_preserve_signal_and_keep_dispatch_on_event_lo
         context.telegram_notifier.dispatch_signal.await_args
         == baseline_context.telegram_notifier.dispatch_signal.await_args
     )
+
+
+def hyperliquid_symbol(name: str, max_leverage: int) -> SymbolModel:
+    return SymbolModel(
+        id="TESTUSDTM",
+        symbol=name,
+        exchange_id=ExchangeId.HYPERLIQUID,
+        base_asset="TEST",
+        quote_asset="USDC",
+        price_precision=4,
+        max_leverage=max_leverage,
+    )
+
+
+async def emitted_signal(monkeypatch, symbol_data: SymbolModel) -> dict[str, Any]:
+    context = make_context(gainers=make_top_gainers(price_change_percent=23.0))
+    context.current_symbol_data = symbol_data
+    monkeypatch.setattr(
+        "strategies.top_gainer_short.price_crossings_six_hours",
+        lambda *args, **kwargs: 0,
+    )
+    await TopGainerShort(cast(Any, context)).signal(135.0, 140.0, 132.0, 120.0)
+    return context.dispatch_signal_record.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_a_hip3_market_scores_lower_than_the_same_main_dex_setup(monkeypatch):
+    main = await emitted_signal(monkeypatch, hyperliquid_symbol("TEST", 40))
+    hip3 = await emitted_signal(monkeypatch, hyperliquid_symbol("xyz:TEST", 40))
+
+    assert main["indicators"]["hip3_score_penalty"] == 0
+    assert hip3["value"].score == pytest.approx(main["value"].score - 1.0)
+    assert (
+        hip3["value"].bot_params.futures_leverage
+        < main["value"].bot_params.futures_leverage
+    )
+
+
+@pytest.mark.asyncio
+async def test_signal_leverage_respects_the_symbol_limit(monkeypatch):
+    signal = await emitted_signal(monkeypatch, hyperliquid_symbol("TEST", 2))
+
+    assert signal["value"].bot_params.futures_leverage == 2
+    assert signal["indicators"]["futures_leverage"] == 2

@@ -666,7 +666,7 @@ def test_stop_widening_uses_original_budget_and_live_position(bot):
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=100, mark_price=99
     )
-    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+    api.futures_market.get_symbol_info.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
     check_stop_widening(api, bot, 5, 0.75)
@@ -690,7 +690,7 @@ def test_stop_widening_measures_a_planned_bot_from_its_entry_price(bot, planned)
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=101.5, mark_price=99
     )
-    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+    api.futures_market.get_symbol_info.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
     if planned:
@@ -732,10 +732,10 @@ def test_market_snapshot_reads_kucoin_public_data_through_pybinbot(config, monke
         return {"code": "200000", "data": data}
 
     candles = Mock(side_effect=lambda symbol, minutes, count, now_ms: [[minutes]])
-    monkeypatch.setattr(api.kucoin_futures, "public_get", public_get)
-    monkeypatch.setattr(api.kucoin_futures, "get_completed_klines", candles)
+    monkeypatch.setattr(api.futures_market, "public_get", public_get)
+    monkeypatch.setattr(api.futures_market, "get_completed_klines", candles)
     open_interest = Mock(return_value=["5m points"])
-    monkeypatch.setattr(api.kucoin_futures, "get_open_interest_history", open_interest)
+    monkeypatch.setattr(api.futures_market, "get_open_interest_history", open_interest)
     before = time()
 
     snapshot = api.market_snapshot("XBTUSDTM")
@@ -793,9 +793,9 @@ def test_failed_market_source_keeps_its_error_type_and_the_other_sources(
             raise failure
         return failure
 
-    monkeypatch.setattr(api.kucoin_futures, "public_get", public_get)
+    monkeypatch.setattr(api.futures_market, "public_get", public_get)
     monkeypatch.setattr(
-        api.kucoin_futures, "get_completed_klines", Mock(return_value=[])
+        api.futures_market, "get_completed_klines", Mock(return_value=[])
     )
 
     snapshot = api.market_snapshot("XBTUSDTM")

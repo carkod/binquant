@@ -554,7 +554,9 @@ async def build_market_context(
         evidence["derivatives"] = None
         warnings.append("Derivatives context unavailable")
     flow = evidence.get("symbol_cvd")
-    if not flow or flow["stale"] or flow["windows"]["60"]["coverage"] < 0.8:
+    if market.cvd_required and (
+        not flow or flow["stale"] or flow["windows"]["60"]["coverage"] < 0.8
+    ):
         blockers.append(
             "Fresh symbol CVD with at least 80% one-hour coverage is required"
         )

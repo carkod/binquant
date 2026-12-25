@@ -2,6 +2,7 @@ import logging
 
 from pybinbot import BinbotApi, ExchangeId, SymbolModel
 from market_regime.models import LiveMarketContext
+from shared.futures_market import cap_leverage
 
 
 class LeverageCalibrator:
@@ -112,7 +113,9 @@ class LeverageCalibrator:
                 continue
 
             current = row.futures_leverage
-            target = self.target_leverage(symbol, features.close, context)
+            target = cap_leverage(
+                self.target_leverage(symbol, features.close, context), row
+            )
 
             if target == current:
                 no_change += 1

@@ -11,6 +11,7 @@ from pybinbot import (
     BotBase,
     HABollinguerSpread,
     MarketType,
+    HyperliquidFuturesPublic,
     KucoinFutures,
     Position,
     SignalsConsumer,
@@ -21,6 +22,7 @@ from pybinbot.strategy.price_crossings import (
     price_crossings_six_hours,
 )
 
+from shared.futures_market import cap_leverage, is_hip3
 from shared.swing_protection import resolve_entry_protection
 from shared.higher_low import confirmed_higher_low
 from shared.lower_high_pattern import LowerHighPattern
@@ -38,6 +40,10 @@ LEVERAGE_TIERS = (
     (35, 2, "developing"),
     (0, 1, "weak"),
 )
+
+
+# Out of 100. See TopGainerShort.HIP3_SCORE_PENALTY for the reason.
+HIP3_SCORE_PENALTY = 10.0
 
 
 def leverage_tier(score: float) -> tuple[int, str]:
@@ -441,13 +447,13 @@ class DarkKnight:
             crossings=crossings,
         )
         api = self.ti.api
-        if not isinstance(api, KucoinFutures):
+        if not isinstance(api, (KucoinFutures, HyperliquidFuturesPublic)):
             return
         protection = await resolve_entry_protection(
             frames={15: self.ti.df_15m, 5: self.ti.df_5m},
             candle_cache=self.ti.protection_candles,
             api=api,
-            symbol=self.ti.symbol,
+            symbol=self.ti.current_symbol_data.symbol,
             position=Position.short,
             current_price=current_price,
             now_ms=int(now * 1000),
@@ -459,7 +465,18 @@ class DarkKnight:
             return
         stop = protection.stop_price
         stop_pct = protection.distance_pct
-        leverage = indicators["proposed_futures_leverage"]
+        if is_hip3(self.ti.current_symbol_data):
+            indicators["score_penalties"]["hip3"] = HIP3_SCORE_PENALTY
+            indicators["quality_score"] = round(
+                max(0.0, indicators["quality_score"] - HIP3_SCORE_PENALTY), 4
+            )
+            (
+                indicators["proposed_futures_leverage"],
+                indicators["quality_tier"],
+            ) = leverage_tier(indicators["quality_score"])
+        leverage = cap_leverage(
+            indicators["proposed_futures_leverage"], self.ti.current_symbol_data
+        )
         indicators.update(
             {
                 "observation_only": True,

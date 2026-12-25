@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
-from pybinbot import BotBase
+from pybinbot import BotBase, ExchangeId
 
 from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry import main as entry_cli
@@ -71,6 +71,127 @@ def test_watch_runs_immediately_every_15_minutes_and_retains_scope(
     ]
     assert set(job["EnvironmentVariables"]) == {"PATH"}
     launch.assert_called_once()
+
+
+def test_samples_run_on_five_minute_boundaries(scheduled, monkeypatch):
+    monkeypatch.setattr(
+        schedule,
+        "schedule_status",
+        Mock(side_effect=[{"scheduled": False}, {"scheduled": True}]),
+    )
+    monkeypatch.setattr(
+        schedule.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0))
+    )
+    schedule.start_schedule("samples")
+    with (scheduled / "samples.plist").open("rb") as stream:
+        job = plistlib.load(stream)
+    assert "StartInterval" not in job
+    assert job["StartCalendarInterval"] == [
+        {"Minute": minute} for minute in range(0, 60, 5)
+    ]
+
+
+@pytest.mark.parametrize("exchange", ["hyperliquid", "kucoin"])
+def test_watch_samples_only_on_hyperliquid(monkeypatch, exchange):
+    start = Mock(return_value={"scheduled": True})
+    monkeypatch.setattr(entry_cli, "start_schedule", start)
+    monkeypatch.setattr(
+        entry_cli, "schedule_status", Mock(return_value={"scheduled": False})
+    )
+    monkeypatch.setattr(entry_cli, "Config", Mock())
+    monkeypatch.setattr(
+        entry_cli,
+        "entry_api",
+        Mock(return_value=SimpleNamespace(exchange_id=ExchangeId(exchange))),
+    )
+    monkeypatch.setattr(sys, "argv", ["entry", "watch"])
+
+    entry_cli.main()
+
+    started = [call.args[0] for call in start.call_args_list]
+    assert started == (["samples", "entry"] if exchange == "hyperliquid" else ["entry"])
+
+
+@pytest.mark.parametrize("already_sampling", [False, True])
+def test_watch_removes_the_sampler_it_added_when_entry_cannot_start(
+    monkeypatch, already_sampling
+):
+    """Another checkout owns the entry job: do not split the jobs with it."""
+
+    def start(workflow, **_):
+        if workflow == "entry":
+            raise RuntimeError("The schedule belongs to another checkout")
+        return {"scheduled": True}
+
+    stop = Mock()
+    monkeypatch.setattr(entry_cli, "start_schedule", start)
+    monkeypatch.setattr(entry_cli, "stop_schedule", stop)
+    monkeypatch.setattr(
+        entry_cli, "schedule_status", Mock(return_value={"scheduled": already_sampling})
+    )
+    monkeypatch.setattr(entry_cli, "Config", Mock())
+    monkeypatch.setattr(
+        entry_cli,
+        "entry_api",
+        Mock(return_value=SimpleNamespace(exchange_id=ExchangeId.HYPERLIQUID)),
+    )
+
+    with pytest.raises(RuntimeError, match="another checkout"):
+        entry_cli.watch_entries(None)
+
+    assert [call.args[0] for call in stop.call_args_list] == (
+        [] if already_sampling else ["samples"]
+    )
+
+
+def test_a_foreign_sampler_does_not_keep_entry_assessments_running(monkeypatch):
+    stopped = []
+
+    def stop(workflow):
+        if workflow == "samples":
+            raise RuntimeError("The schedule belongs to another checkout")
+        stopped.append(workflow)
+        return {"workflow": workflow, "scheduled": False}
+
+    monkeypatch.setattr(entry_cli, "stop_schedule", stop)
+
+    result = entry_cli.stop_entries()
+
+    assert stopped == ["entry"]
+    assert not result["scheduled"]
+    assert "another checkout" in result["samples_error"]
+
+
+def test_a_foreign_entry_job_still_lets_our_sampler_stop(monkeypatch):
+    stopped = []
+
+    def stop(workflow):
+        if workflow == "entry":
+            raise RuntimeError("The schedule belongs to another checkout")
+        stopped.append(workflow)
+        return {"workflow": workflow, "scheduled": False}
+
+    monkeypatch.setattr(entry_cli, "stop_schedule", stop)
+
+    with pytest.raises(RuntimeError, match="another checkout"):
+        entry_cli.stop_entries()
+
+    assert stopped == ["samples"]
+
+
+@pytest.mark.asyncio
+async def test_a_samples_tick_only_samples(scheduled, monkeypatch):
+    assess = AsyncMock()
+    monkeypatch.setattr(schedule, "assess_once", assess)
+    monkeypatch.setattr(
+        schedule, "take_samples", Mock(return_value=[{"status": "sampled"}])
+    )
+    await schedule.run_tick(
+        argparse.Namespace(workflow="samples", symbol=None, bot_id=None, notify=False)
+    )
+    result = json.loads((scheduled / "samples-result.json").read_text())
+    assert result["results"] == [{"status": "sampled"}]
+    assess.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("scheduled")
@@ -384,7 +505,7 @@ async def test_single_entry_uses_the_shared_model_runner(tmp_path, monkeypatch, 
     monkeypatch.setattr(entry_cli, "decide_from_evidence", run_model)
     monkeypatch.setattr(entry_cli, "submit_entry", submit)
     monkeypatch.setattr(entry_cli, "Config", Mock(return_value=config))
-    monkeypatch.setattr(entry_cli, "ProductionApi", Mock(return_value=api))
+    monkeypatch.setattr(entry_cli, "entry_api", Mock(return_value=api))
     monkeypatch.setattr(entry_cli, "WorkflowStore", Mock(return_value=store))
 
     await entry_cli.run(
@@ -488,6 +609,7 @@ async def test_background_cycle_respects_explicit_account_delivery_disable(
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(
         decision_runner,
         "WorkflowStore",
@@ -556,6 +678,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(
         decision_runner,
         "WorkflowStore",
@@ -627,6 +750,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
         Mock(return_value=EntryRiskEstimate(1.0, 0.01)),
     )
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     telegram = AsyncMock()
     telegram.__aenter__.return_value = telegram
@@ -794,6 +918,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
@@ -851,6 +976,7 @@ async def test_entry_model_is_skipped_when_margin_is_unavailable(
     api.available_funds.side_effect = balances
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
@@ -885,6 +1011,7 @@ async def test_exit_without_active_bots_skips_model_and_market_reads_but_polls_s
     api.active_futures_bots.return_value = [bot] if filtered_out else []
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     monkeypatch.setattr("agent.exit.worker.RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(store, "pending_bot_status_events", Mock(return_value=[{}]))

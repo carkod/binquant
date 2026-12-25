@@ -29,7 +29,7 @@ def test_dashboard_trade_links_use_configured_frontend_domain(
     monkeypatch.setenv("FRONTEND_DOMAIN", host + trailing_slash)
     config = Config()
     exchange_link, terminal_link = build_links_msg(
-        config.frontend_domain, ExchangeId.KUCOIN, market_type, symbol
+        config.frontend_domain, ExchangeId.KUCOIN, market_type, symbol, symbol
     )
 
     assert terminal_link == f"{host}/{path}/{symbol}"
@@ -45,4 +45,19 @@ def test_dashboard_trade_links_use_configured_frontend_domain(
 )
 def test_exchange_link_for_an_unimplemented_market_raises(exchange, market_type):
     with pytest.raises(NotImplementedError):
-        build_links_msg("https://terminal.binbot.in", exchange, market_type, "XBTUSDTM")
+        build_links_msg(
+            "https://terminal.binbot.in", exchange, market_type, "XBTUSDTM", "XBTUSDTM"
+        )
+
+
+def test_hyperliquid_links_use_its_market_name_and_the_binbot_id():
+    exchange_link, terminal_link = build_links_msg(
+        "https://terminal.binbot.in",
+        ExchangeId.HYPERLIQUID,
+        MarketType.FUTURES,
+        "XYZTSLAUSDCM",
+        "xyz:TSLA",
+    )
+
+    assert exchange_link == "https://app.hyperliquid.xyz/trade/xyz:TSLA"
+    assert terminal_link == ("https://terminal.binbot.in/bots/futures/new/XYZTSLAUSDCM")

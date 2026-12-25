@@ -53,7 +53,7 @@ def test_entry_executable_quote_uses_fresh_kucoin_book(config, position, age, ex
             bids=[[99, 1]],
         )
     )
-    api.kucoin_futures.futures_market_api = Mock(get_part_order_book=read_book)
+    api.futures_market.futures_market_api = Mock(get_part_order_book=read_book)
 
     assert api.entry_executable_quote("SOLUSDTM", position) == expected
     assert read_book.call_args.args[0].symbol == "SOLUSDTM"

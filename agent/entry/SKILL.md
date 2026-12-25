@@ -82,6 +82,34 @@ previous ranking. The observations must be at most 45 minutes apart. Repeating
 the same snapshot keeps the same previous observation. Recurring runs preserve
 these observations; after a long interruption the history gate warms up again.
 
+## Hyperliquid
+
+When `autotrade_settings.exchange_id` is `hyperliquid`, the entry worker uses
+`HyperliquidProductionApi` (`agent/api/hyperliquid/api.py`). These points replace
+the KuCoin details below. The exit workflow does not support Hyperliquid.
+
+- Set `HYPERLIQUID_WALLET` (the main account address, not the API wallet) in
+  the binquant `.env`. The agent only reads, so it needs no private key.
+- Margin and funds use `autotrade_settings.fiat`. Hyperliquid settles in
+  USDC, so set it to `USDC`. Symbol ids then end in `USDCM`, for example
+  `XBTUSDCM`.
+- The agent reads Hyperliquid's public data on its own IP address. It does not
+  use Binbot for market data, rankings, breadth or positions.
+- The agent records its own samples for the fastest movers, the leaderboard,
+  the market breadth and open interest. `watch` also starts a small job that
+  samples every 5 minutes, and `stop` stops it. After you change the exchange
+  in Binbot, run `stop` and then `watch`.
+- The rankings need about 1 hour 15 minutes of samples at the start, and again
+  after the computer sleeps.
+- Hyperliquid gives no open-interest history, so the 5m points come from these
+  samples and the KuCoin rule applies to them. It needs three consecutive
+  points. If one is missing, open interest is unavailable and earns nothing.
+- Hyperliquid gives no trade history. Symbol CVD earns no points, so two of
+  book pressure, trade tape and open interest must support the entry.
+- The trade tape has the latest 30 trades. The tape rule for full points still
+  applies, so a very active market can earn only two.
+- Order value must be at least 10 USDC (margin multiplied by leverage).
+
 ## Runtime and delivery
 
 Common API, market context, `WorkflowStore`, configuration and Telegram sending

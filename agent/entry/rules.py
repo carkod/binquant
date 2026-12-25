@@ -35,6 +35,7 @@ from agent.shared.utils import position_direction
 # market is rejecting prices rather than trending.
 MAX_WICK_SHARE_1H = 0.55
 
+RANKING_SOURCES = ("kucoin_futures", "hyperliquid_futures")
 ENTRY_SPREAD_REWARD_MAX_BPS = 25
 ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
@@ -259,14 +260,15 @@ def entry_momentum_deadline(evidence: dict) -> float:
 
 
 def entry_eligibility_deadline(evidence: dict) -> float:
-    cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
-    if cvd_at is None:
+    # Absent only where the exchange has no CVD; preparation blocks otherwise.
+    cvd = evidence.get("symbol_cvd")
+    cvd_at = timestamp_sort_key(cvd["updated_at"]) if cvd else None
+    if cvd and cvd_at is None:
         raise ValueError("Entry CVD observation time unavailable")
     deadlines = [
         evidence["captured_at"] + 180,
         evidence["candidate"]["snapshot_recorded_at"] + 900,
         evidence["entry_breadth"]["observed_at"] + 1200,
-        cvd_at + 90,
         *(
             evidence["source_times"][source] + 180
             for source in ("contract", "book", "trades")
@@ -275,6 +277,8 @@ def entry_eligibility_deadline(evidence: dict) -> float:
         evidence["liquidity"]["tape"]["newest_at"] + ENTRY_TAPE_MAX_AGE_SECONDS,
         entry_momentum_deadline(evidence),
     ]
+    if cvd_at is not None:
+        deadlines.append(cvd_at + 90)
     open_interest = evidence.get("open_interest") or {}
     if open_interest.get("status") == "fresh":
         deadlines.append(open_interest["observed_at"] + 180)
@@ -351,7 +355,7 @@ def entry_btc_trend(raw: list | None, now: float) -> dict[str, Any] | None:
 
 def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
     if (
-        snapshot.source != "kucoin_futures"
+        snapshot.source not in RANKING_SOURCES
         or snapshot.recorded_at is None
         or snapshot.comparison_at is None
         or not 0
@@ -361,9 +365,7 @@ def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
         <= (snapshot.recorded_at - snapshot.comparison_at).total_seconds()
         <= 70 * 60
     ):
-        raise ValueError(
-            "Fresh KuCoin futures ranking with a one-hour comparison required"
-        )
+        raise ValueError("Fresh futures ranking with a one-hour comparison required")
 
 
 def ranked_candidates(
@@ -392,7 +394,7 @@ def ranked_candidates(
     ):
         raise ValueError("A continuous previous fastest-mover snapshot is required")
     rankings = [GainersLosersSnapshot.model_validate(row) for row in history]
-    rankings = [row for row in rankings if row.source == "kucoin_futures"]
+    rankings = [row for row in rankings if row.source == current.source]
     timed = [(timestamp_sort_key(row.recorded_at), row) for row in rankings]
     if not timed or any(stamp is None or not isfinite(stamp) for stamp, _ in timed):
         raise ValueError("Established leader ranking unavailable or invalid")

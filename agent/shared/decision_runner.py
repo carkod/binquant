@@ -27,6 +27,7 @@ from agent.shared.config import (
     Config,
 )
 from agent.shared.model_input import model_json
+from agent.api.factory import entry_api
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 
@@ -158,7 +159,8 @@ async def assess_once(
     notify: bool = False,
 ) -> list[dict]:
     config = Config()
-    api = ProductionApi(config)
+    # The exit workflow reads KuCoin only.
+    api = entry_api(config) if workflow == "entry" else ProductionApi(config)
     # The account switch is authoritative for both scheduled and one-off cycles.
     # A missing value defaults to enabled; only explicit False disables delivery.
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)

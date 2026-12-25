@@ -59,7 +59,7 @@ async def test_decide_accepts_a_file_without_an_expiry(
     api, store, _ = prepared
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(entry_cli, "Config", lambda: config)
-    monkeypatch.setattr(entry_cli, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(entry_cli, "entry_api", lambda _: api)
     monkeypatch.setattr(entry_cli, "WorkflowStore", lambda _: store)
     monkeypatch.setattr("agent.entry.decisions.timestamp", lambda: int(STAMP * 1000))
     if mode is None:
@@ -255,7 +255,6 @@ def test_resting_pullback_limit_can_wait_while_the_live_quote_is_stretched(
         trailing_profit=4,
         trailing_deviation=1,
     )
-    risk_api.kucoin_futures.get_symbol_info.return_value.symbol = SYMBOL
     estimate = estimate_entry_risk(
         risk_api,
         parameters,
@@ -289,7 +288,6 @@ def test_immediate_risk_uses_the_fill_relative_percentage(risk_api, position, st
         trailing_profit=4,
         trailing_deviation=1,
     )
-    risk_api.kucoin_futures.get_symbol_info.return_value.symbol = SYMBOL
     assert estimate_entry_risk(
         risk_api, parameters, 100, stop
     ).loss_usdt == pytest.approx(1)
@@ -405,7 +403,7 @@ def test_immediate_risk_projects_stop_from_the_refreshed_quote(
         }
     )
     risk_api.entry_executable_quote.return_value = 100.1
-    risk_api.kucoin_futures.get_symbol_info.return_value.tick_size = tick
+    risk_api.futures_market.get_contract_spec(SYMBOL).tick_size = tick
     assert estimate_entry_risk(
         risk_api, parameters, 100, 97, stop_boundary=98
     ).loss_usdt == pytest.approx(expected)

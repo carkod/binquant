@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+from asyncio import to_thread
 from datetime import datetime
+from pathlib import Path
 from pandas import DataFrame
 from pybinbot import (
     BinanceKlineIntervals,
@@ -12,6 +14,7 @@ from pybinbot import (
     BinanceApi,
     KlineProduceModel,
     MarketType,
+    HyperliquidFuturesPublic,
     KucoinFutures,
     SymbolModel,
     MarketBreadthSeries,
@@ -31,10 +34,29 @@ from market_regime.market_state_store import MarketStateStore
 from producers.context_evaluator import ContextEvaluator
 from shared.config import Config
 from shared.calculation_pool import CalculationPool
+from shared.futures_market import (
+    fifteen_minute_candles,
+    hyperliquid_market,
+    merge_candles,
+    mover_source,
+)
+from shared.hyperliquid_rankings import HyperliquidRankings
 from time import time
 
 
+# Local to this service; lost on redeploy, then rebuilt in about an hour.
+HYPERLIQUID_SAMPLES_PATH = (
+    Path(__file__).resolve().parents[1] / ".runtime" / "hyperliquid_samples.sqlite"
+)
+# One day of 15m breadth. Dark Knight needs 40 points for a higher low and 25
+# for its six-hour chop check.
+HYPERLIQUID_BREADTH_SAMPLES = 96
+
+
 class KlinesProvider:
+    # Set on Hyperliquid only, where this service samples the mover feeds.
+    rankings: HyperliquidRankings | None = None
+
     """
     Pools, processes, aggregates, and provides klines data.
 
@@ -61,7 +83,7 @@ class KlinesProvider:
             service_password=self.config.service_password,
         )
         self.autotrade_settings = self.binbot_api.get_autotrade_settings()
-        self.api: KucoinApi | BinanceApi | KucoinFutures
+        self.api: KucoinApi | BinanceApi | KucoinFutures | HyperliquidFuturesPublic
         self.exchange: ExchangeId
         self.feed_interval: BinanceKlineIntervals | KucoinKlineIntervals
         self.candlestick_interval: BinanceKlineIntervals | KucoinKlineIntervals
@@ -111,8 +133,8 @@ class KlinesProvider:
             self.candlestick_interval = KucoinKlineIntervals.FIFTEEN_MINUTES
             self.interval_1h = KucoinKlineIntervals.ONE_HOUR
             self.interval_1d = KucoinKlineIntervals.ONE_DAY
-            self.benchmark_symbol = "BTC-USDT"
-            self.futures_benchmark_symbol = "XBTUSDTM"
+            self.benchmark_symbol = f"BTC-{self.autotrade_settings.fiat}"
+            self.futures_benchmark_symbol = f"XBT{self.autotrade_settings.fiat}M"
         elif self.autotrade_settings.exchange_id == "binance":
             self.exchange = ExchangeId.BINANCE
             self.api = self.binance_api
@@ -122,6 +144,16 @@ class KlinesProvider:
             self.interval_1d = BinanceKlineIntervals.one_day
             self.benchmark_symbol = "BTCUSDC"
             self.futures_benchmark_symbol = "BTCUSDTM"
+        elif self.autotrade_settings.exchange_id == "hyperliquid":
+            self.exchange = ExchangeId.HYPERLIQUID
+            self.api = hyperliquid_market()
+            self.feed_interval = KucoinKlineIntervals.FIVE_MINUTES
+            self.candlestick_interval = KucoinKlineIntervals.FIFTEEN_MINUTES
+            self.interval_1h = KucoinKlineIntervals.ONE_HOUR
+            self.interval_1d = KucoinKlineIntervals.ONE_DAY
+            # Perps only: one BTC contract serves both market types.
+            self.benchmark_symbol = f"XBT{self.autotrade_settings.fiat}M"
+            self.futures_benchmark_symbol = self.benchmark_symbol
         else:
             raise NotImplementedError(
                 "Klines are not implemented for exchange "
@@ -135,6 +167,17 @@ class KlinesProvider:
         self.latest_market_context: LiveMarketContext | None = None
 
         self.all_symbols: list[SymbolModel] = self.binbot_api.get_symbols()
+
+        # Binbot's mover feeds are KuCoin only, so Hyperliquid's are sampled here.
+        self.rankings = (
+            HyperliquidRankings(
+                hyperliquid_market(),
+                HYPERLIQUID_SAMPLES_PATH,
+                self._tradeable_symbol_ids,
+            )
+            if self.exchange == ExchangeId.HYPERLIQUID
+            else None
+        )
 
         # Autotrade consumer setup
         self.ac_api = AutotradeConsumer(
@@ -155,11 +198,62 @@ class KlinesProvider:
         self._completed_daily_history_cache: dict[
             tuple[MarketType, str], tuple[int, list[list]]
         ] = {}
+        # Hyperliquid 5m and 15m history per market, extended on each trigger.
+        self._hyperliquid_candles: dict[str, tuple[list[list], list[list]]] = {}
 
     def _get_benchmark_symbol(self, market_type: MarketType = MarketType.SPOT) -> str:
         if market_type == MarketType.FUTURES:
             return self.futures_benchmark_symbol
         return self.benchmark_symbol
+
+    def _benchmark_api_symbol(self, market_type: MarketType) -> str:
+        """The benchmark as its exchange names it, for candle requests."""
+        if self.exchange == ExchangeId.HYPERLIQUID:
+            return "BTC"
+        return self._get_benchmark_symbol(market_type)
+
+    def _hyperliquid_intraday_candles(
+        self, api_symbol: str
+    ) -> tuple[list[list], list[list]]:
+        """5m and 15m candles for one small request per trigger.
+
+        Hyperliquid allows a request weight of 1,200 a minute and a candle
+        request costs at least 20. Reloading both intervals for every market
+        would take most of the 15 minutes between triggers. The first call
+        loads both; later ones read only the 5m candles since the last call
+        and build the newest 15m candles from them.
+        """
+        feed_ms = self.feed_interval.get_ms()
+        cached = self._hyperliquid_candles.get(api_symbol)
+        if cached is not None and cached[0] and cached[1]:
+            candles_5m, candles_15m = cached
+            # Reload the last cached candle too: it may still have been open.
+            missing = (int(time() * 1000) - int(candles_5m[-1][0])) // feed_ms + 2
+            if missing < self.LIMIT:
+                fresh = self.api.get_ui_klines(
+                    symbol=api_symbol, interval=self.feed_interval.value, limit=missing
+                )
+                candles_5m = merge_candles(candles_5m, fresh, self.LIMIT)
+                newest_15m = int(candles_15m[-1][0])
+                candles_15m = merge_candles(
+                    candles_15m,
+                    fifteen_minute_candles(
+                        [row for row in candles_5m if int(row[0]) >= newest_15m]
+                    ),
+                    self.LIMIT,
+                )
+                self._hyperliquid_candles[api_symbol] = (candles_5m, candles_15m)
+                return candles_5m, candles_15m
+        candles_5m = self.api.get_ui_klines(
+            symbol=api_symbol, interval=self.feed_interval.value, limit=self.LIMIT
+        )
+        candles_15m = self.api.get_ui_klines(
+            symbol=api_symbol,
+            interval=self.candlestick_interval.value,
+            limit=self.LIMIT,
+        )
+        self._hyperliquid_candles[api_symbol] = (candles_5m, candles_15m)
+        return candles_5m, candles_15m
 
     @classmethod
     def _raw_kline_to_store_candle(cls, kline: list) -> dict | None:
@@ -231,17 +325,30 @@ class KlinesProvider:
         self,
         api_symbol: str,
         market_type: MarketType,
+        *,
+        hyperliquid_symbol: str | None = None,
     ) -> None:
-        self.candles = self.api.get_ui_klines(
-            symbol=api_symbol,
-            interval=self.feed_interval.value,
-            limit=self.LIMIT,
-        )
-        self.candles_15m = self.api.get_ui_klines(
-            symbol=api_symbol,
-            interval=self.candlestick_interval.value,
-            limit=self.LIMIT,
-        )
+        """Load one symbol's candles and update the market state.
+
+        `api_symbol` is the exchange's name for the market. On Hyperliquid it
+        differs from the binbot symbol id, which `hyperliquid_symbol` gives:
+        market state is always kept by id.
+        """
+        if hyperliquid_symbol is not None:
+            self.candles, self.candles_15m = self._hyperliquid_intraday_candles(
+                api_symbol
+            )
+        else:
+            self.candles = self.api.get_ui_klines(
+                symbol=api_symbol,
+                interval=self.feed_interval.value,
+                limit=self.LIMIT,
+            )
+            self.candles_15m = self.api.get_ui_klines(
+                symbol=api_symbol,
+                interval=self.candlestick_interval.value,
+                limit=self.LIMIT,
+            )
         self.candles_1h = self._completed_hourly_history(
             api_symbol=api_symbol,
             market_type=market_type,
@@ -252,11 +359,13 @@ class KlinesProvider:
         )
         self._refresh_btc_candles_15m(market_type)
         closed_symbol_candles = self._sync_market_state_from_ui_klines(
-            symbol=api_symbol,
+            symbol=hyperliquid_symbol or api_symbol,
             ui_klines=self.candles_15m,
         )
         self._store_btc_history(market_type=market_type)
-        if market_type == MarketType.FUTURES:
+        # Positioning compares KuCoin open interest and funding. Hyperliquid has
+        # no open interest history, so its symbols carry no positioning.
+        if market_type == MarketType.FUTURES and hyperliquid_symbol is None:
             positioning = self.derivatives_positioning_provider.get_positioning(
                 api_symbol,
                 self.candles_15m,
@@ -344,7 +453,7 @@ class KlinesProvider:
 
         if refresh_btc_candles:
             self.btc_candles_15m = self.api.get_ui_klines(
-                symbol=self._get_benchmark_symbol(market_type),
+                symbol=self._benchmark_api_symbol(market_type),
                 interval=self.candlestick_interval.value,
                 limit=self.LIMIT,
             )
@@ -366,10 +475,24 @@ class KlinesProvider:
         await self._refresh_market_tape()
         self._last_market_tape_bucket = bucket
 
+    def _tradeable_symbol_ids(self) -> dict[str, str]:
+        """Exchange names of the fiat symbols that can take new trades."""
+        return {
+            symbol.symbol: symbol.id
+            for symbol in self.binbot_api.get_symbols(active=True)
+            if symbol.quote_asset == self.autotrade_settings.fiat
+        }
+
     async def _refresh_market_tape(self) -> None:
         """Refresh independent market feeds without invalidating cached data."""
         try:
-            self.market_breadth_data = await self.binbot_api.get_market_breadth()
+            self.market_breadth_data = (
+                await to_thread(
+                    self.rankings.market_breadth, HYPERLIQUID_BREADTH_SAMPLES
+                )
+                if self.rankings is not None
+                else await self.binbot_api.get_market_breadth()
+            )
         except Exception:
             logging.exception(
                 "Market breadth refresh failed; retaining the previous snapshot."
@@ -377,7 +500,9 @@ class KlinesProvider:
 
         try:
             self.gainers_losers_series = (
-                await self.binbot_api.get_gainers_losers_series()
+                await to_thread(self.rankings.gainers_losers_series, 200)
+                if self.rankings is not None
+                else await self.binbot_api.get_gainers_losers_series()
             )
         except Exception:
             logging.exception(
@@ -391,13 +516,20 @@ class KlinesProvider:
             return
         self._last_fastest_movers_bucket = bucket
         try:
-            snapshot = await self.binbot_api.get_fastest_movers(limit=10)
+            snapshot = (
+                await to_thread(self.rankings.fastest_movers, 10)
+                if self.rankings is not None
+                else await self.binbot_api.get_fastest_movers(limit=10)
+            )
+            # The service's own sample is taken during this refresh, after
+            # `current_time`, so only the clock now can tell if it is ahead.
+            read_at = time() if self.rankings is not None else current_time.timestamp()
             if (
                 snapshot is None
                 or snapshot.recorded_at is None
                 or snapshot.comparison_at is None
-                or snapshot.source != "kucoin_futures"
-                or snapshot.recorded_at.timestamp() > current_time.timestamp()
+                or snapshot.source != mover_source(self.exchange)
+                or snapshot.recorded_at.timestamp() > read_at
                 or not 50 * 60
                 <= (snapshot.recorded_at - snapshot.comparison_at).total_seconds()
                 <= 70 * 60
@@ -425,7 +557,7 @@ class KlinesProvider:
 
         # Load BTC benchmark candles
         self.btc_candles_15m = self.api.get_ui_klines(
-            symbol=self._get_benchmark_symbol(MarketType.SPOT),
+            symbol=self._benchmark_api_symbol(MarketType.SPOT),
             interval=self.candlestick_interval.value,
             limit=self.LIMIT,
         )
@@ -460,19 +592,35 @@ class KlinesProvider:
 
         # Convert payload into standardized candle dict
         klines = KlineProduceModel.model_validate(payload)
-        if klines.market_type == MarketType.FUTURES:
-            self.api = self.kucoin_futures_api
         market_type = klines.market_type or MarketType.SPOT
-
-        kucoin_symbol = klines.symbol
-        symbol = kucoin_symbol.replace("-", "")
-        api_symbol = kucoin_symbol if self.exchange == ExchangeId.KUCOIN else symbol
-
-        self._refresh_symbol_histories(api_symbol=api_symbol, market_type=market_type)
-
-        current_symbol_data = next(
-            (s for s in self.all_symbols if s.id == symbol), None
-        )
+        current_symbol_data: SymbolModel | None
+        if self.exchange == ExchangeId.HYPERLIQUID:
+            symbol = klines.symbol
+            current_symbol_data = next(
+                (s for s in self.all_symbols if s.symbol == klines.symbol), None
+            )
+            if current_symbol_data is not None:
+                symbol = current_symbol_data.id
+                # The websocket shares this event loop. Waiting here for the
+                # request budget would stop its pings and drop the feed.
+                await to_thread(
+                    self._refresh_symbol_histories,
+                    klines.symbol,
+                    market_type,
+                    hyperliquid_symbol=symbol,
+                )
+        else:
+            if klines.market_type == MarketType.FUTURES:
+                self.api = self.kucoin_futures_api
+            kucoin_symbol = klines.symbol
+            symbol = kucoin_symbol.replace("-", "")
+            api_symbol = kucoin_symbol if self.exchange == ExchangeId.KUCOIN else symbol
+            self._refresh_symbol_histories(
+                api_symbol=api_symbol, market_type=market_type
+            )
+            current_symbol_data = next(
+                (s for s in self.all_symbols if s.id == symbol), None
+            )
         if current_symbol_data is None:
             # Can't work with a symbol that doesn't exist in our symbols table
             logging.error(f"Symbol {symbol} not found in symbols list. Skipping.")

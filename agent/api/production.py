@@ -23,6 +23,7 @@ from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req 
 from pybinbot import (
     BotBase,
     BotModel,
+    ContractSpec,
     EntryMode,
     ExchangeId,
     KucoinFutures,
@@ -33,12 +34,13 @@ from pybinbot import (
     Status,
     ceil_price_to_tick,
     floor_price_to_tick,
-    resolve_tick_size,
     round_numbers,
     round_numbers_ceiling,
+    tick_size_at_price,
 )
 from requests import HTTPError
 
+from shared.futures_market import cap_leverage
 from agent.api.bounded_binbot_api import BoundedBinbotApi
 from agent.api.constants import (
     ENTRY_BOT_NAME,
@@ -65,6 +67,17 @@ logger = logging.getLogger(__name__)
 
 
 class ProductionApi:
+    """Production reads and bot writes for a KuCoin account. See
+    HyperliquidProductionApi for what differs on Hyperliquid."""
+
+    exchange_id = ExchangeId.KUCOIN
+    fiat = "USDT"
+    quote_asset = QuoteAssets.USDT
+    contract_suffix = "USDTM"
+    btc_contract = "XBTUSDTM"
+    # A KucoinFutures here; the Hyperliquid subclass holds its own client.
+    futures_market: Any
+
     def __init__(self, config: Config) -> None:
         self.client = BoundedBinbotApi(
             base_url=config.api_base_url,
@@ -72,9 +85,9 @@ class ProductionApi:
             service_password=config.service_password,
         )
         # Public candle endpoints do not require KuCoin credentials.
-        self.kucoin_futures = KucoinFutures(key="", secret="", passphrase="")
+        self.futures_market = KucoinFutures(key="", secret="", passphrase="")
         self.kucoin_uta_market = (
-            self.kucoin_futures.futures_client.rest_service()
+            self.futures_market.futures_client.rest_service()
             .get_uta_service()
             .get_market_api()
         )
@@ -167,7 +180,7 @@ class ProductionApi:
             for bot in bots
             if bot.status == Status.active
             and bot.market_type == MarketType.FUTURES
-            and bot.pair.endswith("USDTM")
+            and bot.pair.endswith(self.contract_suffix)
         ]
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
@@ -181,7 +194,7 @@ class ProductionApi:
         now_ms = int(time() * 1000)
 
         def public_data(source: str, path: str, params: dict[str, str | int]) -> Any:
-            payload = self.kucoin_futures.public_get(
+            payload = self.futures_market.public_get(
                 f"{KUCOIN_FUTURES_URL}{path}", params, source
             )
             if payload.get("code") != "200000":
@@ -199,14 +212,14 @@ class ProductionApi:
                 public_data, "trades", "/api/v1/trade/history", {"symbol": symbol}
             ),
             "open_interest": partial(
-                self.kucoin_futures.get_open_interest_history,
+                self.futures_market.get_open_interest_history,
                 symbol,
                 "5min",
                 OPEN_INTEREST_HISTORY_POINTS,
             ),
             **{
                 f"candles_{minutes}": partial(
-                    self.kucoin_futures.get_completed_klines,
+                    self.futures_market.get_completed_klines,
                     symbol,
                     minutes,
                     count,
@@ -263,8 +276,7 @@ class ProductionApi:
         with production_errors("entry settings read"):
             settings = self.client.get_autotrade_settings()
             metadata = self.client.get_single_symbol(symbol)
-        if settings.fiat != "USDT" or settings.exchange_id != "kucoin":
-            raise ValueError("Entry creation requires KuCoin USDT settings")
+        self._require_entry_settings(settings)
         if futures_leverage is not None and not 1 <= futures_leverage <= 5:
             raise ValueError("Entry leverage must be between 1x and 5x")
         if settings.base_order_size <= 0 or entry <= 0 or invalidation <= 0:
@@ -277,15 +289,24 @@ class ProductionApi:
         direction = position_direction(position)
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry invalidation is on the wrong side")
-        tick_size = resolve_tick_size(None, metadata.price_precision)
+        # A fixed tick on KuCoin; on Hyperliquid the step grows with the price.
+        entry_tick, invalidation_tick = (
+            tick_size_at_price(
+                price,
+                None,
+                metadata.price_precision,
+                metadata.price_significant_figures,
+            )
+            for price in (entry, invalidation)
+        )
         if direction > 0:
             if entry_mode == EntryMode.conditional_limit:
-                entry = floor_price_to_tick(entry, tick_size)
-            invalidation = floor_price_to_tick(invalidation, tick_size)
+                entry = floor_price_to_tick(entry, entry_tick)
+            invalidation = floor_price_to_tick(invalidation, invalidation_tick)
         else:
             if entry_mode == EntryMode.conditional_limit:
-                entry = ceil_price_to_tick(entry, tick_size)
-            invalidation = ceil_price_to_tick(invalidation, tick_size)
+                entry = ceil_price_to_tick(entry, entry_tick)
+            invalidation = ceil_price_to_tick(invalidation, invalidation_tick)
         if (entry - invalidation) * direction <= 0:
             raise ValueError("Entry and invalidation coincide after tick rounding")
         # Exact decimal arithmetic: as floats, a stop that is exactly 2% away can
@@ -303,10 +324,12 @@ class ProductionApi:
             mode="autotrade",
             market_type=MarketType.FUTURES,
             position=Position(position),
-            fiat="USDT",
-            quote_asset=QuoteAssets.USDT,
+            fiat=self.fiat,
+            quote_asset=self.quote_asset,
             fiat_order_size=settings.base_order_size,
-            futures_leverage=futures_leverage or metadata.futures_leverage,
+            futures_leverage=cap_leverage(
+                futures_leverage or metadata.futures_leverage, metadata
+            ),
             stop_loss=stop_loss,
             take_profit=trailing_profit,
             trailing=True,
@@ -322,12 +345,38 @@ class ProductionApi:
         bot.entry_mode = entry_mode
         return bot
 
+    def allowed_leverage(self, symbol: str, leverage: int) -> int:
+        """The requested leverage, or the exchange's limit when it is lower.
+
+        Binbot caps a bot silently at creation, so sizing and risk must use the
+        capped value here or they describe a trade that will not be opened.
+        """
+        with production_errors("symbol leverage read"):
+            metadata = self.client.get_single_symbol(symbol)
+        return cap_leverage(leverage, metadata)
+
+    def _require_entry_settings(self, settings) -> None:
+        if settings.fiat != self.fiat or settings.exchange_id != self.exchange_id:
+            raise ValueError(
+                f"Entry creation requires {self.exchange_id.display_name} "
+                f"{self.fiat} settings"
+            )
+
+    def use_fiat(self, fiat: str) -> None:
+        """Trade in the autotrade settings' fiat."""
+        self.fiat = fiat
+        self.quote_asset = QuoteAssets(fiat)
+        self.contract_suffix = f"{fiat}M"
+        self.btc_contract = f"XBT{fiat}M"
+
+    def contract_spec(self, symbol: str) -> ContractSpec:
+        return self.futures_market.get_contract_spec(symbol)
+
     def entry_required_margin(self) -> float:
         """Read the same unleveraged margin used by entry_parameters."""
         with production_errors("entry settings read"):
             settings = self.client.get_autotrade_settings()
-        if settings.fiat != "USDT" or settings.exchange_id != "kucoin":
-            raise ValueError("Entry creation requires KuCoin USDT settings")
+        self._require_entry_settings(settings)
         margin = settings.base_order_size
         if not isfinite(margin) or margin <= 0:
             raise ValueError("Entry margin must be positive and finite")
@@ -337,7 +386,7 @@ class ProductionApi:
         """Read the fresh executable side of KuCoin's public futures book."""
         request = GetPartOrderBookReqBuilder().set_size("20").set_symbol(symbol).build()
         with production_errors("entry quote read"):
-            book = self.kucoin_futures.futures_market_api.get_part_order_book(request)
+            book = self.futures_market.futures_market_api.get_part_order_book(request)
         if (
             book.symbol != symbol
             or book.ts is None
@@ -348,10 +397,10 @@ class ProductionApi:
         return levels[0][0] if levels and levels[0] else None
 
     def available_funds(self) -> float:
-        """Read available KuCoin USDT through Binbot's authenticated account API."""
-        with production_errors("KuCoin USDT available funds read"):
+        """The margin currency a new entry can use."""
+        with production_errors(f"{self.fiat} available funds read"):
             available = self.client.get_available_fiat(
-                ExchangeId.KUCOIN.value, fiat="USDT"
+                self.exchange_id.value, fiat=self.fiat
             )
         if not isfinite(available) or available < 0:
             raise ProductionApiError("Production returned invalid available funds")
@@ -377,9 +426,9 @@ class ProductionApi:
         if (
             parameters.name != ENTRY_BOT_NAME
             or parameters.market_type != MarketType.FUTURES
-            or not parameters.pair.endswith("USDTM")
+            or not parameters.pair.endswith(self.contract_suffix)
         ):
-            raise ValueError("Only agent USDT futures entries can be created")
+            raise ValueError(f"Only agent {self.fiat} futures entries can be created")
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
         if (
@@ -390,7 +439,7 @@ class ProductionApi:
                 "Entry creation requires enabled trailing with valid protection parameters"
             )
         if parameters.fiat_order_size > self.available_funds():
-            raise ValueError("Available USDT funds are below the required entry margin")
+            raise ValueError("Available funds are below the required entry margin")
         with production_errors("entry exposure read"):
             bots = self.client.get_bots(status=Status.all)
             position = self.client.get_futures_position(parameters.pair)
@@ -507,7 +556,7 @@ class ProductionApi:
     def current_price(self, symbol: str) -> float:
         """Public last-trade price through pybinbot's native KuCoin client."""
         with production_errors("current price read"):
-            price = self.kucoin_futures.get_ticker_price(symbol)
+            price = self.futures_market.get_ticker_price(symbol)
         if not isfinite(price) or price <= 0:
             raise ProductionApiError("Invalid current price")
         return price
@@ -522,7 +571,7 @@ class ProductionApi:
         immediately before saving. Both models carry an integer current_qty.
         """
         with production_errors("break-even inputs"):
-            contract = self.kucoin_futures.get_symbol_info(bot.pair)
+            contract = self.futures_market.get_symbol_info(bot.pair)
         if (
             position.current_qty is None
             or position.current_qty == 0
@@ -551,7 +600,7 @@ class ProductionApi:
         """One native tick farther into profit than fee-adjusted break-even."""
         break_even = self.break_even_price(bot, position)
         with production_errors("take-profit tick read"):
-            contract = self.kucoin_futures.get_symbol_info(bot.pair)
+            contract = self.futures_market.get_symbol_info(bot.pair)
         tick = Decimal(str(contract.tick_size))
         direction = position_direction(bot.position)
         price = float(Decimal(str(break_even)) + direction * tick)

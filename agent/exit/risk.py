@@ -24,7 +24,7 @@ def check_stop_widening(
     )
     with production_errors("stop widening risk read"):
         position = api.client.get_futures_position(bot.pair)
-        contract = api.kucoin_futures.get_symbol_info(bot.pair)
+        contract = api.futures_market.get_symbol_info(bot.pair)
     qty = position.current_qty
     direction = position_direction(bot.position)
     if (

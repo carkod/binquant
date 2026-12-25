@@ -138,7 +138,7 @@ def estimate_entry_risk(
     if not isfinite(margin) or margin <= 0:
         raise EntryRiskHold("Entry margin must be positive and finite")
     if not isfinite(available) or available < margin:
-        raise EntryRiskHold("Available USDT funds are below the required entry margin")
+        raise EntryRiskHold("Available funds are below the required entry margin")
     quote = check_entry_price(
         api,
         parameters,
@@ -153,21 +153,22 @@ def estimate_entry_risk(
     assert entry is not None
     leverage = parameters.futures_leverage
     with production_errors("entry contract read"):
-        contract = api.kucoin_futures.get_symbol_info(parameters.pair)
-    if contract.symbol is not None and contract.symbol != parameters.pair:
+        contract = api.contract_spec(parameters.pair)
+    if contract.symbol != parameters.pair:
         raise EntryRiskHold("Contract metadata does not match the entry symbol")
     multiplier, lot_size = contract.multiplier, contract.lot_size
-    if (
-        multiplier is None
-        or lot_size is None
-        or not isfinite(multiplier * lot_size)
-        or min(multiplier, lot_size) <= 0
-    ):
-        raise EntryRiskHold("A valid contract multiplier and lot size are required")
     # Binbot rejects an entry that cannot buy one lot; hold it here instead.
     if lot_size * multiplier * entry > margin * leverage:
         raise EntryRiskHold(
             "The configured margin cannot cover the minimum contract lot"
+        )
+    # Binbot rounds the size down to whole lots, then checks the order value.
+    lot = Decimal(str(lot_size))
+    price = Decimal(str(entry)) * Decimal(str(multiplier))
+    size = Decimal(str(margin)) * leverage / price // lot * lot
+    if size * price < Decimal(str(contract.min_notional)):
+        raise EntryRiskHold(
+            f"The order value is below the exchange minimum of {contract.min_notional:g}"
         )
     if immediate:
         tick_size = tick_size if tick_size is not None else contract.tick_size
@@ -191,9 +192,7 @@ def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
         tick_size = proposal.tick_size
         if tick_size is None:
             with production_errors("entry contract read"):
-                tick_size = api.kucoin_futures.get_symbol_info(
-                    proposal.symbol
-                ).tick_size
+                tick_size = api.contract_spec(proposal.symbol).tick_size
         stop = immediate_stop_price(
             proposal.parameters, quote, tick_size, proposal.stop_boundary
         )

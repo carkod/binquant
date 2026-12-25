@@ -77,6 +77,7 @@ def mock_entry_parameters(api, monkeypatch):
         "estimate_entry_risk",
         Mock(return_value=EntryRiskEstimate(1.0, 0.01)),
     )
+    api.allowed_leverage.side_effect = lambda _symbol, leverage: leverage
     api.entry_parameters.side_effect = (
         lambda symbol, position, entry, invalidation, **protection: BotBase(
             pair=symbol,
@@ -1837,8 +1838,8 @@ async def test_quote_bonus_leverage_sets_estimated_risk_at_configured_margin(
     api, store, evidence = prepared
     monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
     api.entry_executable_quote.return_value = 100
-    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
-        symbol=SYMBOL, multiplier=0.01, lot_size=1
+    api.contract_spec.return_value = SimpleNamespace(
+        symbol=SYMBOL, multiplier=0.01, lot_size=1, min_notional=0
     )
     evidence["contract"] = {"tickSize": 0.01}
     evidence["score_breakdown"] = {
@@ -1877,8 +1878,8 @@ async def test_entry_caps_tick_rounded_stop_risk_at_final_leverage(
     api, store, evidence = prepared
     monkeypatch.setattr(worker, "estimate_entry_risk", estimate_entry_risk)
     api.entry_executable_quote.return_value = 100
-    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
-        symbol=SYMBOL, multiplier=0.01, lot_size=1
+    api.contract_spec.return_value = SimpleNamespace(
+        symbol=SYMBOL, multiplier=0.01, lot_size=1, min_notional=0
     )
     evidence["contract"] = {"tickSize": 0.1}
     evidence["candidate"]["position"] = position
@@ -2117,7 +2118,7 @@ async def test_prepare_refreshes_btc_breadth_after_hourly_close(tmp_path, monkey
         return market
 
     api.market_snapshot.side_effect = snapshot_for
-    api.kucoin_futures.get_completed_klines.side_effect = (
+    api.futures_market.get_completed_klines.side_effect = (
         lambda _symbol, minutes, count, cutoff_ms: candle_rows(
             cutoff_ms / 1000, minutes, count
         )
@@ -2132,7 +2133,7 @@ async def test_prepare_refreshes_btc_breadth_after_hourly_close(tmp_path, monkey
         evidence = json.loads(worker.evidence_path(pair).read_text())["evidence"]
         assert evidence["score_breakdown"]["Market breadth"]["earned"] == 14
         assert evidence["btc_trend"]["closed_at"] == close
-    assert api.kucoin_futures.get_completed_klines.call_count == 2
+    assert api.futures_market.get_completed_klines.call_count == 2
 
 
 @pytest.fixture
@@ -2285,6 +2286,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
                     for row in source.data
                 ]
     api = Mock()
+    api.btc_contract = "XBTUSDTM"
     api.active_futures_bots.return_value = []
     api.market_snapshot.side_effect = lambda pair: (
         market if pair == SYMBOL else market_snapshot(STAMP)
@@ -2297,7 +2299,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     btc_candles = candle_rows(STAMP, 60, count=2)
     if position == Position.short:
         btc_candles[-1][4] = btc_candles[0][4] - 1
-    api.kucoin_futures.get_completed_klines.return_value = btc_candles
+    api.futures_market.get_completed_klines.return_value = btc_candles
     if position == Position.short:
         for row in api.client.get_cvd_symbol.return_value.data:
             row.buy, row.sell = 100, 200
@@ -2389,7 +2391,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["score"] == sum(item["earned"] for item in breakdown.values())
     assert breakdown["Market breadth"]["earned"] == (0 if counter_breadth else 14)
     assert evidence["btc_trend"]["position"] == position
-    api.kucoin_futures.get_completed_klines.assert_called_once_with(
+    api.futures_market.get_completed_klines.assert_called_once_with(
         "XBTUSDTM", 60, 2, int(STAMP * 1000)
     )
     assert breakdown["Weekly report"]["earned"] == (

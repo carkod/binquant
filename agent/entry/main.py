@@ -4,21 +4,65 @@ import asyncio
 import json
 from pathlib import Path
 from argparse import ArgumentParser, Namespace
+from subprocess import SubprocessError
 from telegram import Bot
+from pybinbot import ExchangeId
 from telegram.error import TelegramError
 
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import evidence_path, prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
 from agent.shared.decision_runner import decide_from_evidence
-from agent.api.production import ProductionApi
+from agent.api.factory import entry_api
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
 
+def watch_entries(symbol: str | None) -> dict:
+    """Schedule entry assessments, with the sampler they need on Hyperliquid."""
+    if entry_api(Config()).exchange_id != ExchangeId.HYPERLIQUID:
+        return start_schedule("entry", symbol=symbol)
+    already_sampling = schedule_status("samples")["scheduled"]
+    samples = start_schedule("samples")
+    try:
+        entry = start_schedule("entry", symbol=symbol)
+    except Exception:
+        # The entry job may belong to another checkout. A sampler left behind
+        # here would split the two jobs between checkouts.
+        if not already_sampling:
+            stop_schedule("samples")
+        raise
+    return entry | {"samples": samples}
+
+
+def stop_entries() -> dict:
+    """Stop entry assessments and their sampler, each on its own.
+
+    Assessments stop first. A sampler that cannot be stopped, for example
+    because another checkout owns it, is reported and never keeps them running.
+    """
+    entry_error: Exception | None = None
+    result: dict = {}
+    try:
+        result = stop_schedule("entry")
+    except (RuntimeError, SubprocessError) as error:
+        entry_error = error
+    try:
+        stop_schedule("samples")
+    except (RuntimeError, SubprocessError) as error:
+        result["samples_error"] = str(error)
+    if entry_error is not None:
+        if "samples_error" in result:
+            raise RuntimeError(
+                f"{entry_error}; sampler: {result['samples_error']}"
+            ) from entry_error
+        raise entry_error
+    return result
+
+
 async def run(args: Namespace) -> None:
     config = Config()
-    api = ProductionApi(config)
+    api = entry_api(config)
     store = WorkflowStore(ENTRY_DATABASE_PATH)
     result: list[dict] | dict
     if args.command == "prepare":
@@ -81,18 +125,15 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.command == "watch":
-        print(
-            json.dumps(
-                start_schedule("entry", symbol=args.symbol),
-                indent=2,
-            )
-        )
+        print(json.dumps(watch_entries(args.symbol), indent=2))
         return
     if args.command == "stop":
-        print(json.dumps(stop_schedule("entry"), indent=2))
+        print(json.dumps(stop_entries(), indent=2))
         return
     if args.command == "status":
-        print(json.dumps(schedule_status("entry"), indent=2))
+        status = schedule_status("entry")
+        status["samples_scheduled"] = schedule_status("samples")["scheduled"]
+        print(json.dumps(status, indent=2))
         return
     if args.command == "release":
         released = WorkflowStore(ENTRY_DATABASE_PATH).release_uncertain(args.symbol)

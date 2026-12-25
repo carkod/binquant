@@ -11,12 +11,14 @@ from pybinbot.strategy.swing_protection import (
     refine_swing_protection,
 )
 
+from shared.futures_market import FuturesMarket
+
 
 async def resolve_entry_protection(
     *,
     frames: dict[int, DataFrame],
     candle_cache: dict[tuple[str, int, int], list],
-    api: KucoinFutures,
+    api: FuturesMarket,
     symbol: str,
     position: Position,
     current_price: float,
@@ -33,6 +35,9 @@ async def resolve_entry_protection(
     from retrying an unavailable feed. Never turn an unsafe stop into a
     clipped, supposedly structural stop.
     """
+    load_candles = (
+        api.get_klines if isinstance(api, KucoinFutures) else api.get_ui_klines
+    )
     history: dict[int, list] = {15: []}
     columns = ["open_time", "open", "high", "low", "close", "volume", "close_time"]
     for frame_interval, frame in frames.items():
@@ -67,7 +72,7 @@ async def resolve_entry_protection(
             try:
                 async with timeout(3):
                     candle_cache[key] = await to_thread(
-                        api.get_klines,
+                        load_candles,
                         symbol=symbol,
                         interval=f"{interval}min",
                         limit=PROTECTION_LOOKBACK_MS // interval_ms + 1,

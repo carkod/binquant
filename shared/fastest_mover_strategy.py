@@ -179,11 +179,12 @@ class FastestMoverStrategy:
                 else "lower_high",
                 "pattern": pattern,
             }
-            kucoin_link, terminal_link = build_links_msg(
+            exchange_link, terminal_link = build_links_msg(
                 self.config.frontend_domain,
                 self.exchange,
                 self.market_type,
                 self.symbol,
+                self.ti.current_symbol_data.symbol,
             )
             message = f"""
                 - [{self.config.env}] <strong>#{self.ALGO} algorithm</strong> #{self.symbol}
@@ -198,7 +199,7 @@ class FastestMoverStrategy:
                 - Leaderboard: outside {"top gainers" if position == Position.long else "top losers"}
                 - Snapshot time: {current.recorded_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")}
                 - Autotrade: disabled, notification only
-                - <a href='{kucoin_link}'>KuCoin</a>
+                - <a href='{exchange_link}'>{self.exchange.display_name}</a>
                 - <a href='{terminal_link}'>Dashboard trade</a>
             """
             # Claim before either await: failures cannot duplicate persisted observations.

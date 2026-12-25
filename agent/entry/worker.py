@@ -9,13 +9,11 @@ from math import isfinite
 from time import time
 
 from aiohttp import ClientError
-from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
-    GetPositionListData,
-)
 from pybinbot import (
     EntryMode,
     Position,
     Status,
+    coerce_number,
 )
 from telegram import Bot
 
@@ -87,8 +85,8 @@ logger = logging.getLogger(__name__)
 
 
 def evidence_path(symbol: str):
-    if not re.fullmatch(r"[A-Z0-9]+USDTM", symbol):
-        raise ValueError("A KuCoin USDT futures symbol is required")
+    if not re.fullmatch(r"[A-Z0-9]+USD[TC]M", symbol):
+        raise ValueError("A USDT or USDC futures symbol is required")
     return RUNTIME_DIR / f"evidence-{symbol}.json"
 
 
@@ -294,7 +292,7 @@ async def entry_funds_hold(api: ProductionApi) -> dict | None:
     if available < required:
         return {
             "status": "held",
-            "reason": "Available USDT funds are below the required entry margin",
+            "reason": "Available funds are below the required entry margin",
             "available_funds": available,
             "required_funds": required,
         }
@@ -320,8 +318,8 @@ async def read_btc_hourly_candles(api: ProductionApi, closed_at: int) -> list | 
     try:
         async with asyncio.timeout(5):
             return await asyncio.to_thread(
-                api.kucoin_futures.get_completed_klines,
-                "XBTUSDTM",
+                api.futures_market.get_completed_klines,
+                api.btc_contract,
                 60,
                 2,
                 closed_at * 1000,
@@ -571,12 +569,7 @@ async def prepare_entries(
                             "Exchange position unavailable; a confirmed flat "
                             "exchange position is required"
                         )
-                    elif (
-                        GetPositionListData.model_validate(
-                            exchange_position
-                        ).current_qty
-                        != 0
-                    ):
+                    elif coerce_number(exchange_position.get("current_qty")) != 0:
                         blockers.append(
                             "A confirmed flat exchange position is required"
                         )
@@ -877,7 +870,7 @@ async def build_entry_proposal(
     except ProductionApiError:
         available_funds = None
     if available_funds is None:
-        raise EntryRiskHold("Available USDT margin is unknown")
+        raise EntryRiskHold("Available margin is unknown")
     if parameters.entry_price is not None:
         reference_price = parameters.entry_price
     tick_size = (evidence.get("contract") or {}).get("tickSize")
@@ -928,7 +921,9 @@ async def build_entry_proposal(
         points = int(proximity.get("within_tolerance", False))
         breakdown[ENTRY_QUOTE_SCORE_FACTOR] = {"earned": points, "possible": 1}
         score += points
-        leverage = entry_leverage_for_score(score)
+        leverage = await asyncio.to_thread(
+            api.allowed_leverage, symbol, entry_leverage_for_score(score)
+        )
         if leverage != parameters.futures_leverage:
             parameters = parameters.model_copy(update={"futures_leverage": leverage})
         evidence["entry_quote_proximity"] = proximity

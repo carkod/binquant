@@ -15,16 +15,21 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from shutil import which
 from time import time
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 from uuid import UUID
 
 from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config, configure_logging
 from agent.shared.decision_runner import Workflow, assess_once
+from agent.api.factory import entry_api
+from agent.api.hyperliquid.api import HyperliquidProductionApi
 from agent.api.request_stats import REQUEST_STATS
 
 logger = logging.getLogger(__name__)
 
+# "samples" records Hyperliquid prices and open interest for the entry workflow.
+Schedule = Workflow | Literal["samples"]
 INTERVAL_SECONDS = 15 * 60
+SAMPLES_INTERVAL_SECONDS = 5 * 60
 # A run must finish well inside one interval. The in-process limit stops the
 # assessment; the watchdog ends the process if even that cannot run; systemd's
 # own timeout is the last resort for a process that ignores both.
@@ -36,7 +41,11 @@ SCHEDULE_DIR = RUNTIME_DIR / "schedules"
 SYSTEMD_UNIT_DIR = Path.home() / ".config/systemd/user"
 
 
-def _systemd_names(workflow: Workflow) -> tuple[str, str]:
+def interval_seconds(workflow: Schedule) -> int:
+    return SAMPLES_INTERVAL_SECONDS if workflow == "samples" else INTERVAL_SECONDS
+
+
+def _systemd_names(workflow: Schedule) -> tuple[str, str]:
     stem = f"binquant-{workflow}-assessments"
     return f"{stem}.service", f"{stem}.timer"
 
@@ -50,7 +59,7 @@ def _systemd_run(*arguments: str) -> subprocess.CompletedProcess:
     )
 
 
-def _linux_schedule_status(workflow: Workflow) -> dict:
+def _linux_schedule_status(workflow: Schedule) -> dict:
     service, timer = _systemd_names(workflow)
     unit_file = SYSTEMD_UNIT_DIR / service
     timer_file = SYSTEMD_UNIT_DIR / timer
@@ -87,7 +96,7 @@ def _linux_schedule_status(workflow: Workflow) -> dict:
         "scheduled": properties.get("ActiveState") == "active" and matches_checkout,
         "assessing": service_properties.get("ActiveState") in {"active", "activating"}
         and matches_checkout,
-        "interval_seconds": INTERVAL_SECONDS,
+        "interval_seconds": interval_seconds(workflow),
         "log": str(SCHEDULE_DIR / f"{workflow}.log"),
         "conflicting_service": installed and not matches_checkout,
     }
@@ -97,7 +106,7 @@ def _linux_schedule_status(workflow: Workflow) -> dict:
     return status
 
 
-def schedule_status(workflow: Workflow) -> dict:
+def schedule_status(workflow: Schedule) -> dict:
     if sys.platform == "linux":
         status = _linux_schedule_status(workflow)
     elif sys.platform == "darwin":
@@ -106,7 +115,7 @@ def schedule_status(workflow: Workflow) -> dict:
             "workflow": workflow,
             "scheduled": False,
             "assessing": False,
-            "interval_seconds": INTERVAL_SECONDS,
+            "interval_seconds": interval_seconds(workflow),
             "log": str(SCHEDULE_DIR / f"{workflow}.log"),
         }
         result = subprocess.run(
@@ -137,7 +146,7 @@ def schedule_status(workflow: Workflow) -> dict:
             "workflow": workflow,
             "scheduled": False,
             "assessing": False,
-            "interval_seconds": INTERVAL_SECONDS,
+            "interval_seconds": interval_seconds(workflow),
             "log": str(SCHEDULE_DIR / f"{workflow}.log"),
         }
     last = SCHEDULE_DIR / f"{workflow}-result.json"
@@ -156,7 +165,7 @@ def _unit_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _start_linux_schedule(workflow: Workflow, arguments: list[str]) -> dict:
+def _start_linux_schedule(workflow: Schedule, arguments: list[str]) -> dict:
     status = schedule_status(workflow)
     if status.get("conflicting_service"):
         raise RuntimeError(
@@ -195,10 +204,10 @@ def _start_linux_schedule(workflow: Workflow, arguments: list[str]) -> dict:
     timer_text = "\n".join(
         [
             "[Unit]",
-            f"Description=Run Binquant {workflow} assessments every 15 minutes",
+            f"Description=Run Binquant {workflow} assessments every {interval_seconds(workflow) // 60} minutes",
             "",
             "[Timer]",
-            "OnCalendar=*:0/15",
+            f"OnCalendar=*:0/{interval_seconds(workflow) // 60}",
             "Persistent=true",
             "AccuracySec=1s",
             f"Unit={service}",
@@ -226,7 +235,7 @@ def _start_linux_schedule(workflow: Workflow, arguments: list[str]) -> dict:
     return schedule_status(workflow)
 
 
-def _stop_linux_schedule(workflow: Workflow) -> dict:
+def _stop_linux_schedule(workflow: Schedule) -> dict:
     status = schedule_status(workflow)
     if status.get("conflicting_service"):
         raise RuntimeError(
@@ -252,7 +261,7 @@ def _stop_linux_schedule(workflow: Workflow) -> dict:
 
 
 def start_schedule(
-    workflow: Workflow,
+    workflow: Schedule,
     *,
     symbol: str | None = None,
     bot_id: UUID | None = None,
@@ -286,7 +295,7 @@ def start_schedule(
     SCHEDULE_DIR.mkdir(parents=True, exist_ok=True)
     label = f"in.binquant.{workflow}-assessments"
     log = str(SCHEDULE_DIR / f"{workflow}.log")
-    payload = {
+    payload: dict[str, Any] = {
         "Label": label,
         "ProgramArguments": arguments,
         "WorkingDirectory": str(REPOSITORY_DIR),
@@ -294,9 +303,16 @@ def start_schedule(
         "StandardOutPath": log,
         "StandardErrorPath": log,
         "RunAtLoad": True,
-        "StartInterval": INTERVAL_SECONDS,
         "KeepAlive": False,
     }
+    if workflow == "samples":
+        # Open interest is compared between 5m boundaries, so run on them.
+        payload["StartCalendarInterval"] = [
+            {"Minute": minute}
+            for minute in range(0, 60, SAMPLES_INTERVAL_SECONDS // 60)
+        ]
+    else:
+        payload["StartInterval"] = INTERVAL_SECONDS
     plist = SCHEDULE_DIR / f"{workflow}.plist"
     with plist.open("wb") as stream:
         plistlib.dump(payload, stream)
@@ -310,7 +326,7 @@ def start_schedule(
     return schedule_status(workflow)
 
 
-def stop_schedule(workflow: Workflow) -> dict:
+def stop_schedule(workflow: Schedule) -> dict:
     if sys.platform == "linux":
         return _stop_linux_schedule(workflow)
     if sys.platform != "darwin":
@@ -364,6 +380,14 @@ def start_watchdog(seconds: float) -> threading.Timer:
     return timer
 
 
+def take_samples() -> list[dict]:
+    """Record one sample when binbot trades on Hyperliquid."""
+    api = entry_api(Config())
+    if not isinstance(api, HyperliquidProductionApi):
+        return [{"status": "skipped", "reason": "Binbot is not on Hyperliquid"}]
+    return [{"status": "sampled", "samples": len(api.binbot.rankings.sample())}]
+
+
 async def run_tick(args: argparse.Namespace) -> dict:
     task = asyncio.current_task()
     assert task is not None
@@ -375,12 +399,15 @@ async def run_tick(args: argparse.Namespace) -> dict:
     result: dict[str, Any]
     try:
         async with limit:
-            results = await assess_once(
-                args.workflow,
-                symbol=args.symbol,
-                bot_id=args.bot_id,
-                notify=args.notify,
-            )
+            if args.workflow == "samples":
+                results = await asyncio.to_thread(take_samples)
+            else:
+                results = await assess_once(
+                    args.workflow,
+                    symbol=args.symbol,
+                    bot_id=args.bot_id,
+                    notify=args.notify,
+                )
         result = {"started_at": started, "finished_at": time(), "results": results}
     except TimeoutError:
         # An inner read can time out on its own; only the run limit is ours.
@@ -421,7 +448,7 @@ async def run_tick(args: argparse.Namespace) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("workflow", choices=("entry", "exit"))
+    parser.add_argument("workflow", choices=("entry", "exit", "samples"))
     parser.add_argument("--symbol", type=str.upper)
     parser.add_argument("--bot-id", type=UUID)
     parser.add_argument("--notify", action="store_true")

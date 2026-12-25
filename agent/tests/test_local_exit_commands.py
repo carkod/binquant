@@ -259,13 +259,13 @@ def test_break_even_covers_incurred_cost_and_taker_close(bot, position):
     bot.deal.opening_price = 100
     api = ProductionApi.__new__(ProductionApi)
     api.client = Mock()
-    api.kucoin_futures = Mock()
+    api.futures_market = Mock()
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=2 if position == Position.long else -2,
         avg_entry_price=100,
         realised_pnl=-0.012,
     )
-    api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+    api.futures_market.get_symbol_info.return_value = SimpleNamespace(
         multiplier=10, taker_fee_rate=0.0006, tick_size=0.01
     )
     assert api.break_even_price(bot, api.client.get_futures_position.return_value) == (

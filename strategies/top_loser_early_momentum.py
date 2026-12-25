@@ -499,11 +499,12 @@ class TopLoserEarlyMomentum:
         score = round_numbers(score_before_chop_penalty - chop_score_penalty, 4)
         base_asset = self.current_symbol_data.base_asset
         quote_asset = self.current_symbol_data.quote_asset
-        kucoin_link, terminal_link = build_links_msg(
+        exchange_link, terminal_link = build_links_msg(
             self.config.frontend_domain,
             self.exchange,
             self.market_type,
             self.symbol,
+            self.current_symbol_data.symbol,
         )
 
         indicators = {
@@ -588,7 +589,7 @@ class TopLoserEarlyMomentum:
             - Confidence score: {score}
             - Signal timestamp: {datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")}
             - Autotrade is disabled; notification only
-            - <a href='{kucoin_link}'>KuCoin</a>
+            - <a href='{exchange_link}'>{self.exchange.display_name}</a>
             - <a href='{terminal_link}'>Dashboard trade</a>
         """
         await self.ti.dispatch_signal_record(value=value, indicators=indicators)
