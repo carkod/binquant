@@ -1,5 +1,8 @@
 """The entry agent when binbot trades on Hyperliquid."""
 
+import sqlite3
+from contextlib import closing
+from datetime import datetime
 from time import time
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,9 +24,14 @@ from agent.api import factory
 from agent.api.exceptions import EntryRiskHold
 from agent.api.hyperliquid.api import HyperliquidProductionApi
 from shared.hyperliquid_rankings import HyperliquidRankings
-from agent.entry.rules import ranked_candidates, validate_ranking
+from agent.entry.rules import (
+    open_interest_evidence,
+    ranked_candidates,
+    validate_ranking,
+)
 from agent.entry.sizing import estimate_entry_risk
 from agent.shared.context import build_market_context
+from agent.shared.models import MarketObservation
 
 START = 1_800_000_000.0
 MINUTE = 60
@@ -52,7 +60,12 @@ BTC = symbol("XBTUSDCM", "BTC", max_leverage=3)
 
 def contexts(prices: dict[str, float]) -> dict[str, dict[str, str]]:
     return {
-        name: {"markPx": str(price), "prevDayPx": "100", "dayNtlVlm": "1000"}
+        name: {
+            "markPx": str(price),
+            "prevDayPx": "100",
+            "dayNtlVlm": "1000",
+            "openInterest": str(price * 10),
+        }
         for name, price in prices.items()
     }
 
@@ -142,6 +155,125 @@ def test_a_sample_ranks_the_same_markets_after_a_cooldown_ends(tmp_path):
         "COOLINGUSDCM",
         "UPUSDCM",
     ]
+
+
+def test_boundary_samples_are_the_open_interest_history(tmp_path):
+    feed = Feed()
+    store = rankings(tmp_path, feed)
+    # Taken 2 s after 5m boundaries, except one that missed its boundary.
+    for minutes, price in ((0, 100), (5, 101), (12, 150), (15, 103), (20, 106)):
+        feed.at(minutes + 2 / 60, UP=price)
+        store.sample()
+
+    points = store.open_interest_history("UP", 3)
+
+    assert [(point.timestamp / 1000 - START) / 60 for point in points] == [20, 15, 5]
+    assert [point.open_interest for point in points] == [1060, 1030, 1010]
+
+
+def test_sampled_open_interest_can_support_an_entry(tmp_path):
+    feed = Feed()
+    store = rankings(tmp_path, feed)
+    for minutes, price in ((0, 100), (5, 101), (10, 103)):
+        feed.at(minutes, UP=price)
+        store.sample()
+    source = MarketObservation(
+        observed_at=feed.now, data=store.open_interest_history("UP", 4)
+    )
+    candle = [int((START + 5 * MINUTE) * 1000), 10, 12, 9, 11, 5]
+    evidence = {
+        "contract": {"openInterest": 1031.0},
+        "candles": {"5": {"recent_candles": [candle]}},
+    }
+
+    result = open_interest_evidence(source, evidence, "long", feed.now)
+
+    assert result["status"] == "fresh" and result["agrees"]
+    assert not open_interest_evidence(source, evidence, "short", feed.now)["agrees"]
+
+
+def test_five_minute_samples_keep_the_leaderboard_and_breadth_spacing(tmp_path):
+    feed = Feed()
+    store = rankings(tmp_path, feed)
+    for minutes in range(0, 65, 5):
+        feed.at(minutes, UP=110, DOWN=90)
+        store.sample()
+
+    def ages(stamps):
+        return [
+            (feed.now - datetime.fromisoformat(stamp).timestamp()) / 60
+            for stamp in stamps
+        ]
+
+    leaders = store.gainers_losers_series()
+    assert ages(row.recorded_at for row in leaders) == [0, 30, 60]
+    assert ages(store.market_breadth().timestamp) == [0, 15, 30, 45, 60]
+
+
+def test_late_samples_do_not_stretch_the_breadth_series(tmp_path):
+    """Dark Knight's chop check needs 25 points within 6h15m, and its higher
+    low needs 40 points at most 30 minutes apart."""
+    feed = Feed()
+    store = rankings(tmp_path, feed)
+    for index in range(12 * 12):
+        # Each sample lands somewhere in its 5m interval.
+        feed.at(index * 5 + (index * 7 % 48) / 10, UP=110, DOWN=90)
+        store.sample()
+
+    stamps = [
+        datetime.fromisoformat(stamp).timestamp()
+        for stamp in store.market_breadth(size=40).timestamp
+    ]
+
+    assert len(stamps) == 40
+    assert stamps[0] == feed.now
+    assert stamps[0] - stamps[24] == pytest.approx(6 * 60 * MINUTE, abs=15 * MINUTE)
+    gaps = [newer - older for newer, older in zip(stamps, stamps[1:], strict=False)]
+    assert 0 < min(gaps) and max(gaps) <= 30 * MINUTE
+
+
+def test_samples_saved_before_open_interest_are_kept_and_upgraded(tmp_path):
+    feed = Feed()
+    with closing(sqlite3.connect(tmp_path / "samples.sqlite")) as database:
+        with database:
+            database.execute(
+                "CREATE TABLE samples (recorded_at REAL, name TEXT, price REAL, "
+                "change_24h REAL, turnover REAL, symbol TEXT, "
+                "PRIMARY KEY (recorded_at, name))"
+            )
+            database.execute(
+                "INSERT INTO samples VALUES (?, 'UP', 100, 0, 1000, 'UPUSDCM')",
+                (START,),
+            )
+    store = rankings(tmp_path, feed)
+
+    # Unknown open interest is not a history point.
+    assert store.open_interest_history("UP", 5) == []
+
+    feed.at(60, UP=110)
+    ranking = store.fastest_movers()
+
+    # The old price is still the one-hour comparison.
+    assert ranking.gainers[0].price_change_1h_percent == pytest.approx(10)
+    [point] = store.open_interest_history("UP", 5)
+    assert point.open_interest == 1100
+
+
+def test_the_tape_falls_back_to_rest_when_the_trades_channel_fails(
+    tmp_path, monkeypatch
+):
+    instance = api(tmp_path)
+    trade = {"px": "100", "sz": "1", "side": "B", "time": 1_000}
+    instance.hyperliquid.call.return_value = [trade]
+    monkeypatch.setattr(
+        "agent.api.hyperliquid.api.recent_tape", Mock(side_effect=TimeoutError)
+    )
+    assert len(instance._trades("BTC")) == 1
+
+    tape = Mock(return_value=[trade] * 30)
+    monkeypatch.setattr("agent.api.hyperliquid.api.recent_tape", tape)
+    assert len(instance._trades("BTC")) == 30
+    instance.hyperliquid.call.assert_called_once()
 
 
 def test_an_order_that_rounds_below_the_minimum_is_held(tmp_path):
@@ -285,7 +417,9 @@ def test_positions_and_funds_come_from_hyperliquid(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(tmp_path):
+async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(
+    tmp_path, monkeypatch
+):
     instance = api(tmp_path)
     now = time()
     market = instance.hyperliquid
@@ -304,10 +438,11 @@ async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(tmp_path)
         asks=[(100.1, 40.0)],
         timestamp=int(now * 1000),
     )
-    market.call.return_value = [
+    tape = [
         {"px": "100", "sz": "1", "side": "B", "time": int(now * 1000)},
         {"px": "100", "sz": "0.5", "side": "A", "time": int(now * 1000)},
     ]
+    monkeypatch.setattr("agent.api.hyperliquid.api.recent_tape", lambda _: tape)
 
     def klines(_name, minutes, count, now_ms):
         step = minutes * 60_000

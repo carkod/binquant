@@ -21,7 +21,7 @@ class EntryProposal(BaseModel):
     model_config = ConfigDict(frozen=True, allow_inf_nan=False)
 
     id: str = Field(default_factory=lambda: uuid4().hex, pattern=r"^[a-f0-9]{32}$")
-    symbol: str = Field(pattern=r"^[A-Z0-9]+USD[TC]M$")
+    symbol: str
     parameters: BotBase
     score: int = Field(ge=0, le=100)
     available_funds: float | None = Field(default=None, ge=0)

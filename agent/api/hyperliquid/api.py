@@ -5,6 +5,7 @@ public API, on this machine's own request budget. Bots are still created and
 activated through binbot, which alone places orders.
 """
 
+import json
 import logging
 from asyncio import to_thread
 from collections.abc import Callable
@@ -25,9 +26,13 @@ from pybinbot import (
     tick_size_at_price,
 )
 from pybinbot.models.cvd import CvdSymbolResponse
+from pybinbot.streaming.hyperliquid.hyperliquid_async_client import HYPERLIQUID_WS_URL
 from pydantic import BaseModel
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect
 
 from agent.api.bounded_binbot_api import BoundedBinbotApi
+from agent.api.constants import OPEN_INTEREST_HISTORY_POINTS
 from agent.api.exceptions import ProductionApiError
 from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
@@ -43,6 +48,31 @@ CANDLE_WINDOWS = {3: 120, 5: 120, 15: 672, 30: 120, 60: 168}
 # Hyperliquid info requests other than the light ones weigh 20.
 INFO_WEIGHT = 20
 CONTEXT_TTL_SECONDS = 10.0
+TAPE_TIMEOUT_SECONDS = 5.0
+
+
+def recent_tape(name: str) -> list[dict]:
+    """The latest 30 trades: the first message of the public trades channel.
+
+    One short connection per read. The REST endpoint returns only 10 trades,
+    too few for the tape sample the entry score asks for.
+    """
+    with connect(
+        HYPERLIQUID_WS_URL, open_timeout=TAPE_TIMEOUT_SECONDS, close_timeout=1
+    ) as socket:
+        socket.send(
+            json.dumps(
+                {
+                    "method": "subscribe",
+                    "subscription": {"type": "trades", "coin": name},
+                }
+            )
+        )
+        deadline = time() + TAPE_TIMEOUT_SECONDS
+        while True:
+            message = json.loads(socket.recv(timeout=max(0, deadline - time())))
+            if message.get("channel") == "trades" and message["data"]:
+                return message["data"]
 
 
 class HyperliquidPosition(BaseModel):
@@ -203,13 +233,17 @@ class HyperliquidProductionApi(ProductionApi):
         }
 
     def _trades(self, name: str) -> list[dict]:
-        """The newest trades; Hyperliquid returns about ten of them."""
-        rows = self.hyperliquid.call(
-            self.hyperliquid.info.post,
-            "/info",
-            {"type": "recentTrades", "coin": name},
-            weight=INFO_WEIGHT,
-        )
+        """The latest 30 trades, or 10 when the trades channel is unavailable."""
+        try:
+            rows = recent_tape(name)
+        except (OSError, WebSocketException) as error:
+            logger.warning("Trades channel unavailable (%s)", type(error).__name__)
+            rows = self.hyperliquid.call(
+                self.hyperliquid.info.post,
+                "/info",
+                {"type": "recentTrades", "coin": name},
+                weight=INFO_WEIGHT,
+            )
         return [
             {
                 "price": row["px"],
@@ -228,6 +262,11 @@ class HyperliquidProductionApi(ProductionApi):
             "contract": partial(self._contract, symbol, name),
             "book": partial(self._book, name),
             "trades": partial(self._trades, name),
+            "open_interest": partial(
+                self.binbot.rankings.open_interest_history,
+                name,
+                OPEN_INTEREST_HISTORY_POINTS,
+            ),
             **{
                 f"candles_{minutes}": partial(
                     self.hyperliquid.get_completed_klines,

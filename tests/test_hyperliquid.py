@@ -1,11 +1,13 @@
 """What binquant does differently when binbot trades on Hyperliquid."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from pybinbot import (
+    FastestMoversSnapshot,
     AutotradeSettingsSchema,
     ContractSpec,
     ExchangeId,
@@ -23,6 +25,7 @@ from shared.futures_market import cap_leverage, fifteen_minute_candles, is_hip3
 from shared.hyperliquid_rankings import HyperliquidRankings
 from shared.streaming.websocket_factory import WebsocketClientFactory
 from shared.swing_protection import SwingProtection
+from strategies.dark_knight import breadth_crossings_six_hours
 from strategies.top_gainer_short import TopGainerShort
 from tests.test_top_gainer_short import NOW, make_context
 
@@ -337,6 +340,90 @@ async def test_hyperliquid_movers_reach_a_qualifying_short(tmp_path, monkeypatch
     assert signal.bot_params.pair == "TESTUSDCM"
     assert signal.bot_params.position == "short"
     assert signal.bot_params.fiat == "USDC"
+
+
+def ranking_at(recorded_at: datetime) -> FastestMoversSnapshot:
+    return FastestMoversSnapshot(
+        source="hyperliquid_futures",
+        recorded_at=recorded_at,
+        comparison_at=recorded_at - timedelta(hours=1),
+        gainers=[],
+        losers=[],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ahead_seconds,accepted", [(-1, True), (60, False)])
+async def test_a_sample_taken_during_the_refresh_is_not_from_the_future(
+    monkeypatch, ahead_seconds, accepted
+):
+    """The candle handler notes its time, then the sampler takes a sample."""
+    handled_at = datetime(2026, 12, 1, 12, 15, 0, tzinfo=UTC)
+    read_at = handled_at + timedelta(seconds=5)
+    snapshot = ranking_at(read_at + timedelta(seconds=ahead_seconds))
+    provider_ = provider(Mock())
+    provider_.rankings = Mock(fastest_movers=Mock(return_value=snapshot))
+    provider_.fastest_movers = None
+    provider_.previous_fastest_movers = None
+    provider_._last_fastest_movers_bucket = None
+    monkeypatch.setattr("consumers.klines_provider.time", read_at.timestamp)
+
+    await provider_._refresh_fastest_movers_for_bucket(handled_at)
+
+    assert (provider_.fastest_movers is snapshot) is accepted
+
+
+def test_one_missed_sample_does_not_hide_choppy_breadth(tmp_path):
+    """Minute 60 has no sample, and the readings around the step at minute 62
+    are both seven minutes from it. Dark Knight must still count the chop."""
+    late = {45: 1, 65: 4, 75: 3}  # the others land 2 minutes into the interval
+    prices: dict[str, float] = {}
+    market = Mock()
+    market.get_asset_contexts.side_effect = lambda dex: (
+        {
+            name: {"markPx": str(price), "prevDayPx": "100", "dayNtlVlm": "1000"}
+            for name, price in prices.items()
+        }
+        if dex == ""
+        else {}
+    )
+    clock = [0.0]
+    store = HyperliquidRankings(
+        market, tmp_path / "samples.sqlite", dict, clock=lambda: clock[0]
+    )
+    start = NOW.timestamp() // 900 * 900
+    last = 405
+    for minute in range(45, last + 5, 5):
+        if minute == 60:
+            continue
+        at = minute + late.get(minute, 2)
+        clock[0] = start + at * 60
+        if minute == last:
+            prices.update(A=110, B=90)  # flat breadth, between the two sides
+        else:
+            side = 110 if round((at - 2) / 15) % 2 else 90
+            prices.update(A=side, B=side)
+        store.sample()
+
+    breadth = store.market_breadth(size=40)
+
+    samples = [
+        (datetime.fromisoformat(stamp).timestamp(), value)
+        for stamp, value in zip(breadth.timestamp, breadth.market_breadth, strict=True)
+    ]
+    # Every one of the 24 earlier steps is on the other side of the last one.
+    assert breadth_crossings_six_hours(samples, now_seconds=clock[0]) == 23
+
+
+@pytest.mark.asyncio
+async def test_the_signal_service_reads_enough_breadth_for_dark_knight():
+    provider_ = provider(Mock())
+    provider_.rankings = Mock()
+
+    await provider_._refresh_market_tape()
+
+    [size] = provider_.rankings.market_breadth.call_args.args
+    assert size >= 40
 
 
 def test_leverage_is_capped_at_the_symbol_limit():

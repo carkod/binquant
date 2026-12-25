@@ -48,6 +48,9 @@ from time import time
 HYPERLIQUID_SAMPLES_PATH = (
     Path(__file__).resolve().parents[1] / ".runtime" / "hyperliquid_samples.sqlite"
 )
+# One day of 15m breadth. Dark Knight needs 40 points for a higher low and 25
+# for its six-hour chop check.
+HYPERLIQUID_BREADTH_SAMPLES = 96
 
 
 class KlinesProvider:
@@ -484,7 +487,9 @@ class KlinesProvider:
         """Refresh independent market feeds without invalidating cached data."""
         try:
             self.market_breadth_data = (
-                await to_thread(self.rankings.market_breadth)
+                await to_thread(
+                    self.rankings.market_breadth, HYPERLIQUID_BREADTH_SAMPLES
+                )
                 if self.rankings is not None
                 else await self.binbot_api.get_market_breadth()
             )
@@ -516,12 +521,15 @@ class KlinesProvider:
                 if self.rankings is not None
                 else await self.binbot_api.get_fastest_movers(limit=10)
             )
+            # The service's own sample is taken during this refresh, after
+            # `current_time`, so only the clock now can tell if it is ahead.
+            read_at = time() if self.rankings is not None else current_time.timestamp()
             if (
                 snapshot is None
                 or snapshot.recorded_at is None
                 or snapshot.comparison_at is None
                 or snapshot.source != mover_source(self.exchange)
-                or snapshot.recorded_at.timestamp() > current_time.timestamp()
+                or snapshot.recorded_at.timestamp() > read_at
                 or not 50 * 60
                 <= (snapshot.recorded_at - snapshot.comparison_at).total_seconds()
                 <= 70 * 60
