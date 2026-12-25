@@ -11,6 +11,7 @@ from pybinbot import (
     EntryMode,
     HABollinguerSpread,
     MarketType,
+    HyperliquidFuturesPublic,
     KucoinFutures,
     Position,
     SignalsConsumer,
@@ -25,6 +26,7 @@ from pybinbot.strategy.price_crossings import (
     price_crossings_six_hours,
 )
 
+from shared.futures_market import cap_leverage, is_hip3, mover_source
 from shared.swing_protection import resolve_entry_protection
 from shared.cvd import CvdDirection, calculate_cvd_direction
 from shared.utils import build_links_msg
@@ -69,6 +71,9 @@ class TopGainerShort:
     LOWER_HIGH_MIN_DROP_PCT = 1.0
     LIQUIDITY_SCORE_PENALTY = 1.0
     CVD_SCORE_PENALTY = 1.0
+    # HIP-3 markets: the deployer sets the oracle and can halt the market, and
+    # prices gap while the underlying market is closed.
+    HIP3_SCORE_PENALTY = 1.0
 
     BASE_SCORE = 1.0
     TOP_GAINER_SCORE_BONUS = 2.0
@@ -213,7 +218,7 @@ class TopGainerShort:
         snapshot = self.ti.fastest_movers
         if (
             snapshot is None
-            or snapshot.source != "kucoin_futures"
+            or snapshot.source != mover_source(self.exchange)
             or snapshot.recorded_at is None
             or not self._timestamp_is_fresh(
                 snapshot.recorded_at.timestamp(), self.MAX_FALLING_SNAPSHOT_AGE_SECONDS
@@ -383,13 +388,13 @@ class TopGainerShort:
             logging.info("%s skipped: lower_high_already_reclaimed", self.ALGO)
             return
         api = self.ti.api
-        if not isinstance(api, KucoinFutures):
+        if not isinstance(api, (KucoinFutures, HyperliquidFuturesPublic)):
             return
         protection = await resolve_entry_protection(
             frames={15: self.ti.df_15m, 5: self.ti.df_5m},
             candle_cache=self.ti.protection_candles,
             api=api,
-            symbol=self.symbol,
+            symbol=self.current_symbol_data.symbol,
             position=Position.short,
             current_price=current_price,
             now_ms=int(now_seconds * 1000),
@@ -463,11 +468,16 @@ class TopGainerShort:
         symbol_cvd_penalty = (
             0.0 if cvd_symbol.direction == "falling" else self.CVD_SCORE_PENALTY
         )
-        soft_score_penalty = liquidity_penalty + symbol_cvd_penalty
+        hip3_penalty = (
+            self.HIP3_SCORE_PENALTY if is_hip3(self.current_symbol_data) else 0.0
+        )
+        soft_score_penalty = liquidity_penalty + symbol_cvd_penalty + hip3_penalty
         score = round_numbers(
             max(self.MIN_SCORE, score_before_soft_penalties - soft_score_penalty), 4
         )
-        futures_leverage = self.futures_leverage_for_score(score)
+        futures_leverage = cap_leverage(
+            self.futures_leverage_for_score(score), self.current_symbol_data
+        )
         if soft_score_penalty:
             logging.info(
                 "%s %s soft penalties: liquidity=%s symbol_cvd=%s score=%s leverage=%sx",
@@ -480,11 +490,12 @@ class TopGainerShort:
             )
         quote_asset = self.current_symbol_data.quote_asset
         autotrade_enabled = False if self.config.env == "development" else True
-        kucoin_link, terminal_link = build_links_msg(
+        exchange_link, terminal_link = build_links_msg(
             self.config.frontend_domain,
             self.exchange,
             self.market_type,
             self.symbol,
+            self.current_symbol_data.symbol,
         )
 
         indicators: dict[str, Any] = {
@@ -510,6 +521,7 @@ class TopGainerShort:
             "score_before_soft_penalties": score_before_soft_penalties,
             "liquidity_score_penalty": liquidity_penalty,
             "cvd_symbol_score_penalty": symbol_cvd_penalty,
+            "hip3_score_penalty": hip3_penalty,
             "soft_score_penalty": soft_score_penalty,
             "order_book_liquidity": asdict(liquidity),
             "liquidity_assessed_notional": liquidity_assessed_notional,
@@ -582,7 +594,7 @@ class TopGainerShort:
             - Trailing fallback: arms after {self.TRAILING_PROFIT_PCT}% profit with {trailing_deviation_pct}% deviation
             - Pair cooldown: {self.ENTRY_COOLDOWN_MINUTES} minutes
             - Autotrade: {"enabled" if autotrade_enabled else "disabled; notification only"}
-            - <a href='{kucoin_link}'>KuCoin</a>
+            - <a href='{exchange_link}'>{self.exchange.display_name}</a>
             - <a href='{terminal_link}'>Dashboard trade</a>
         """
         try:

@@ -144,17 +144,19 @@ class TestAutotradeConsumer:
             )
         ]
         with patch("consumers.autotrade_consumer.KucoinFutures") as futures_cls:
-            futures_cls.return_value.DEFAULT_MULTIPLIER = 1
-            futures_cls.return_value.get_symbol_info.return_value = SimpleNamespace(
+            futures_cls.return_value.get_contract_spec.return_value = SimpleNamespace(
                 multiplier=1,
                 lot_size=1,
                 taker_fee_rate=0,
+                min_notional=0,
             )
             self.consumer = AutotradeConsumer(
                 autotrade_settings=self.settings,
                 active_grid_ladders=[],
                 binbot_api=self.mock_binbot_api,
             )
+            # KuCoin bots use this client even when autotrade is elsewhere.
+            self.consumer._kucoin_futures = cast(Any, self.consumer.futures_api)
 
     def teardown_method(self):
         pass
@@ -241,7 +243,7 @@ class TestAutotradeConsumer:
         # Validated against a real SCRUSDTM futures stop-loss fill: entry
         # 0.0212, close 0.0206, 583 contracts, 0.00247192 commissions ->
         # -0.3523. SCRUSDTM's real contract multiplier is 1.0 (mocked
-        # below), matching setup_method's default kucoin_futures_api stub.
+        # below), matching setup_method's default futures_api stub.
         bot = self._closed_bot(
             position=Position.long,
             market_type=MarketType.FUTURES,
@@ -266,9 +268,9 @@ class TestAutotradeConsumer:
     def test_bot_realized_pnl_quote_applies_futures_contract_multiplier(self):
         # XBTUSDTM's real contract multiplier is 0.001 (1 contract = 0.001
         # BTC) — without applying it, this would be misstated by 1000x.
-        cast(Any, self.consumer.kucoin_futures_api.get_symbol_info).side_effect = (
+        cast(Any, self.consumer.futures_api.get_contract_spec).side_effect = (
             lambda symbol: SimpleNamespace(
-                multiplier=0.001, lot_size=1, taker_fee_rate=0
+                multiplier=0.001, lot_size=1, taker_fee_rate=0, min_notional=0
             )
         )
         bot = self._closed_bot(
@@ -289,12 +291,12 @@ class TestAutotradeConsumer:
             opening_qty=1.0,
         )
         assert self.consumer._bot_realized_pnl_quote(bot) == pytest.approx(1.0)
-        cast(Any, self.consumer.kucoin_futures_api.get_symbol_info).assert_not_called()
+        cast(Any, self.consumer.futures_api.get_contract_spec).assert_not_called()
 
     def test_bot_realized_pnl_quote_excludes_bot_when_multiplier_lookup_fails(self):
-        cast(
-            Any, self.consumer.kucoin_futures_api.get_symbol_info
-        ).side_effect = Exception("boom")
+        cast(Any, self.consumer.futures_api.get_contract_spec).side_effect = Exception(
+            "boom"
+        )
         bot = self._closed_bot(
             market_type=MarketType.FUTURES,
             pair="XBTUSDTM",
@@ -303,6 +305,38 @@ class TestAutotradeConsumer:
             opening_qty=10,
         )
         assert self.consumer._bot_realized_pnl_quote(bot) == pytest.approx(0.0)
+
+    def test_daily_loss_keeps_kucoin_losses_after_a_switch_to_hyperliquid(self):
+        hyperliquid = MagicMock()
+        kucoin = MagicMock()
+        kucoin.get_contract_spec.return_value = SimpleNamespace(multiplier=0.001)
+        self.consumer.exchange = ExchangeId.HYPERLIQUID
+        self.consumer.futures_api = hyperliquid
+        self.consumer._kucoin_futures = kucoin
+        kucoin_loss = self._closed_bot(
+            market_type=MarketType.FUTURES,
+            pair="XBTUSDTM",
+            opening_price=100_000.0,
+            closing_price=99_000.0,
+            opening_qty=1,
+        )
+        hyperliquid_loss = self._closed_bot(
+            market_type=MarketType.FUTURES,
+            pair="XBTUSDCM",
+            opening_price=100.0,
+            closing_price=99.0,
+            opening_qty=1.0,
+        ).model_copy(update={"exchange_id": ExchangeId.HYPERLIQUID})
+        self.mock_binbot_api.get_bots_by_status.return_value = [
+            kucoin_loss,
+            hyperliquid_loss,
+        ]
+
+        # 1,000 * 1 * 0.001 on KuCoin, plus 1 on Hyperliquid.
+        assert self.consumer.estimated_daily_realized_pnl() == pytest.approx(-2.0)
+        assert self.consumer.daily_loss_limit_reached()
+        kucoin.get_contract_spec.assert_called_once_with("XBTUSDTM")
+        hyperliquid.get_contract_spec.assert_not_called()
 
     def test_estimated_daily_realized_pnl_sums_closed_bots(self):
         self.mock_binbot_api.get_bots_by_status.return_value = [
@@ -608,19 +642,18 @@ class TestAutotradeConsumer:
                 stop_loss=1,
             ),
         )
-
-        self.consumer.kucoin_futures_api.DEFAULT_MULTIPLIER = 1
         cast(
-            Any, self.consumer.kucoin_futures_api.get_symbol_info
+            Any, self.consumer.futures_api.get_contract_spec
         ).return_value = SimpleNamespace(
             multiplier=10,
             lot_size=1,
             taker_fee_rate=0.0006,
+            min_notional=0,
         )
         # No completed/current candles in the response -> unreliable feed,
         # mirroring binbot's "Reliable current and completed candles are
         # unavailable for futures entry" rejection.
-        cast(Any, self.consumer.kucoin_futures_api.get_ui_klines).return_value = []
+        cast(Any, self.consumer.futures_api.get_ui_klines).return_value = []
 
         with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
             await self.consumer.process_autotrade_restrictions(signal)
@@ -656,17 +689,16 @@ class TestAutotradeConsumer:
                 stop_loss=1,
             ),
         )
-
-        self.consumer.kucoin_futures_api.DEFAULT_MULTIPLIER = 1
         cast(
-            Any, self.consumer.kucoin_futures_api.get_symbol_info
+            Any, self.consumer.futures_api.get_contract_spec
         ).return_value = SimpleNamespace(
             multiplier=10,
             lot_size=1,
             taker_fee_rate=0.0006,
+            min_notional=0,
         )
         cast(
-            Any, self.consumer.kucoin_futures_api.get_ui_klines
+            Any, self.consumer.futures_api.get_ui_klines
         ).return_value = self._reliable_futures_klines()
 
         with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
@@ -703,17 +735,16 @@ class TestAutotradeConsumer:
                 stop_loss=1,
             ),
         )
-
-        self.consumer.kucoin_futures_api.DEFAULT_MULTIPLIER = 1
         cast(
-            Any, self.consumer.kucoin_futures_api.get_symbol_info
+            Any, self.consumer.futures_api.get_contract_spec
         ).return_value = SimpleNamespace(
             multiplier=10,
             lot_size=1,
             taker_fee_rate=0.0006,
+            min_notional=0,
         )
         cast(
-            Any, self.consumer.kucoin_futures_api.get_ui_klines
+            Any, self.consumer.futures_api.get_ui_klines
         ).return_value = self._reliable_futures_klines()
         with (
             patch.object(
@@ -771,17 +802,16 @@ class TestAutotradeConsumer:
                 stop_loss=1,
             ),
         )
-
-        self.consumer.kucoin_futures_api.DEFAULT_MULTIPLIER = 1
         cast(
-            Any, self.consumer.kucoin_futures_api.get_symbol_info
+            Any, self.consumer.futures_api.get_contract_spec
         ).return_value = SimpleNamespace(
             multiplier=0.001,
             lot_size=1,
             taker_fee_rate=0.0006,
+            min_notional=0,
         )
         cast(
-            Any, self.consumer.kucoin_futures_api.get_ui_klines
+            Any, self.consumer.futures_api.get_ui_klines
         ).return_value = self._reliable_futures_klines()
 
         with patch("consumers.autotrade_consumer.Autotrade") as autotrade_cls:
@@ -841,9 +871,9 @@ class TestAutotradeConsumer:
         self.mock_binbot_api.get_available_fiat.return_value = 100
         self.mock_binbot_api.get_single_symbol.return_value.futures_leverage = 3
         cast(
-            Any, self.consumer.kucoin_futures_api.get_symbol_info
+            Any, self.consumer.futures_api.get_contract_spec
         ).return_value = SimpleNamespace(
-            multiplier=1, lot_size=1, taker_fee_rate=0.0006
+            multiplier=1, lot_size=1, taker_fee_rate=0.0006, min_notional=0
         )
         params = BotBase(
             pair="BTCUSDTM",

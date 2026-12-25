@@ -573,6 +573,7 @@ async def test_runner_sends_no_telegram_notice_for_a_crossing_hold(
     api.telegram_delivery_enabled.return_value = enabled
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=[row])

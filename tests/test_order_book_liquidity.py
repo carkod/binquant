@@ -124,6 +124,9 @@ def evaluator(monkeypatch):
     instance = object.__new__(ContextEvaluator)
     instance.symbol = "TESTUSDTM"
     instance.exchange = ExchangeId.KUCOIN
+    instance.at_consumer = cast(
+        Any, SimpleNamespace(autotrade_settings=SimpleNamespace(fiat="USDT"))
+    )
     instance.market_type = MarketType.FUTURES
     instance.current_symbol_data = make_context().current_symbol_data
     instance.current_symbol_data.multiplier = 0.1

@@ -25,10 +25,16 @@ from agent.tests.test_agent import bot as bot, config as config, store as store
 @pytest.fixture
 def risk_api(entry_api):
     entry_api.entry_executable_quote = Mock(return_value=100.0)
-    entry_api.kucoin_futures = Mock()
-    entry_api.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
-        symbol=None, multiplier=0.01, lot_size=1, tick_size=0.01, taker_fee_rate=0.0006
+    entry_api.futures_market = Mock()
+    contract = SimpleNamespace(
+        multiplier=0.01, lot_size=1, tick_size=0.01, min_notional=0
     )
+
+    def get_contract_spec(symbol):
+        contract.symbol = symbol
+        return contract
+
+    entry_api.futures_market.get_contract_spec.side_effect = get_contract_spec
     return entry_api
 
 
@@ -50,10 +56,7 @@ def test_entry_risk_uses_the_configured_margin_even_above_the_old_budget(
     assert parameters.fiat_order_size == 10
     assert parameters.stop_loss == 5
     assert estimate.loss_usdt == pytest.approx(2.50)
-    assert (
-        estimate.contract_multiplier
-        == risk_api.kucoin_futures.get_symbol_info.return_value.multiplier
-    )
+    assert estimate.contract_multiplier == 0.01
     with pytest.raises(EntryRiskHold, match="below the required entry margin"):
         estimate_entry_risk(risk_api, parameters, 9.99, stop)
 
@@ -247,7 +250,11 @@ def entry_api(bot):
         trailing_deviation=1.63,
     )
     api.client.get_single_symbol.return_value = SimpleNamespace(
-        futures_leverage=2, price_precision=2, qty_precision=0
+        futures_leverage=2,
+        price_precision=2,
+        qty_precision=0,
+        max_leverage=None,
+        price_significant_figures=None,
     )
     api.client.get_bots.return_value = []
     api.client.get_futures_position.return_value = SimpleNamespace(current_qty=0)
@@ -329,9 +336,32 @@ def test_entry_parameters_reuse_settings_and_invalidation(entry_api):
     entry_api.client.create_bot.assert_not_called()
 
 
+def test_entry_leverage_never_exceeds_the_symbol_limit(entry_api):
+    """Binbot caps a bot silently, so sizing must already use the limit."""
+    entry_api.client.get_single_symbol.return_value.max_leverage = 3
+
+    scored = entry_api.entry_parameters(
+        "SOLUSDTM",
+        "short",
+        100,
+        104,
+        futures_leverage=5,
+        trailing_profit=3.6,
+        trailing_deviation=1.2,
+    )
+
+    assert scored.futures_leverage == 3
+    assert entry_api.allowed_leverage("SOLUSDTM", 5) == 3
+    assert entry_api.allowed_leverage("SOLUSDTM", 2) == 2
+
+
 def symbol_with_precision(price_precision):
     return SimpleNamespace(
-        futures_leverage=2, price_precision=price_precision, qty_precision=0
+        futures_leverage=2,
+        price_precision=price_precision,
+        qty_precision=0,
+        max_leverage=None,
+        price_significant_figures=None,
     )
 
 

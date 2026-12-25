@@ -27,13 +27,18 @@ def format_context_timestamp_line(context: Any) -> str:
 
 
 def build_links_msg(
-    terminal_host: str, exchange: ExchangeId, market_type: MarketType, symbol: str
+    terminal_host: str,
+    exchange: ExchangeId,
+    market_type: MarketType,
+    symbol: str,
+    exchange_symbol: str,
 ) -> tuple[str, str]:
     """
     Builds links for the Telegram message
     - terminal_host: Config.frontend_domain, configured through FRONTEND_DOMAIN
     - exchange: ExchangeId, determined in the autotrade_settings
     - market_type: MarketType, FUTURES, SPOT, determined in the bot
+    - exchange_symbol: the market as the exchange names it, for its own link
     - symbol: can be Binance style or Kucoin style, up to the user of this function to pass the right symbol format. This function will try to handle both.
     """
 
@@ -43,6 +48,8 @@ def build_links_msg(
         exchange_link = f"https://www.kucoin.com/trade/futures/{symbol}"
     elif exchange == ExchangeId.KUCOIN and market_type == MarketType.SPOT:
         exchange_link = f"https://www.kucoin.com/trade/{symbol}"
+    elif exchange == ExchangeId.HYPERLIQUID and market_type == MarketType.FUTURES:
+        exchange_link = f"https://app.hyperliquid.xyz/trade/{exchange_symbol}"
     else:
         raise NotImplementedError(
             f"Exchange links are not implemented for {ExchangeId(exchange).value} "

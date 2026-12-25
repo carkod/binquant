@@ -82,6 +82,28 @@ previous ranking. The observations must be at most 45 minutes apart. Repeating
 the same snapshot keeps the same previous observation. Recurring runs preserve
 these observations; after a long interruption the history gate warms up again.
 
+## Hyperliquid
+
+When `autotrade_settings.exchange_id` is `hyperliquid`, the entry worker uses
+`HyperliquidProductionApi` (`agent/api/hyperliquid/api.py`). These points replace
+the KuCoin details below. The exit workflow does not support Hyperliquid.
+
+- Set `HYPERLIQUID_WALLET` (the main account address, not the API wallet) in
+  the binquant `.env`. The agent only reads, so it needs no private key.
+- Margin and funds use `autotrade_settings.fiat`. Hyperliquid settles in
+  USDC, so set it to `USDC`. Symbol ids then end in `USDCM`, for example
+  `XBTUSDCM`.
+- The agent reads Hyperliquid's public data on its own IP address. It does not
+  use Binbot for market data, rankings, breadth or positions.
+- The agent records its own price samples for the fastest movers, the
+  leaderboard and the market breadth. The rankings need about 1 hour 15 minutes
+  of samples at the start, and again after the computer sleeps.
+- Hyperliquid gives no trade history and no open-interest history. Symbol CVD
+  and open interest earn no points, so book pressure and the trade tape must
+  both support the entry.
+- The trade tape has about 10 trades, so it earns two points at most.
+- Order value must be at least 10 USDC (margin multiplied by leverage).
+
 ## Runtime and delivery
 
 Common API, market context, `WorkflowStore`, configuration and Telegram sending

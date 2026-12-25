@@ -7,6 +7,7 @@ from pybinbot import (
     KucoinKlineIntervals,
     BinanceKlineIntervals,
     BinbotApi,
+    AsyncHyperliquidWebsocketClient,
     AsyncKucoinWebsocketClient,
     MarketType,
     SymbolModel,
@@ -52,7 +53,8 @@ class WebsocketClientFactory:
         self.queue = queue
         self.liquidation_store = liquidation_store or LiquidationStateStore()
         self.candlestick_interval: KucoinKlineIntervals | BinanceKlineIntervals
-        if self.exchange == ExchangeId.KUCOIN:
+        # The Hyperliquid client takes KuCoin interval names.
+        if self.exchange in (ExchangeId.KUCOIN, ExchangeId.HYPERLIQUID):
             self.candlestick_interval = KucoinKlineIntervals.FIFTEEN_MINUTES
         elif self.exchange == ExchangeId.BINANCE:
             self.candlestick_interval = BinanceKlineIntervals.fifteen_minutes
@@ -63,7 +65,7 @@ class WebsocketClientFactory:
 
     def filter_fiat_symbols(self, symbols: list[SymbolModel]) -> list[SymbolModel]:
         """
-        Filter symbols to only include USDT markets.
+        Filter symbols to the autotrade settings' fiat markets.
         """
         return [s for s in symbols if s.quote_asset == self.fiat]
 
@@ -107,7 +109,7 @@ class WebsocketClientFactory:
         """
         all_symbols = self.binbot_api.get_symbols()
         symbols = self.filter_fiat_symbols(all_symbols)
-        futures_symbols = [s for s in symbols if s.id.endswith("USDTM")]
+        futures_symbols = [s for s in symbols if s.id.endswith(f"{self.fiat}M")]
         total = len(futures_symbols)
         clients: list[AsyncKucoinWebsocketClient] = []
         chunk_count = (
@@ -161,6 +163,26 @@ class WebsocketClientFactory:
 
         return clients
 
+    async def start_hyperliquid_stream(self) -> list[AsyncHyperliquidWebsocketClient]:
+        """
+        Follow every enabled Hyperliquid contract. HIP-3 markets are ingested
+        disabled, so only the ones switched on in the terminal are streamed.
+        Klines carry Hyperliquid's own market name; KlinesProvider maps it
+        back to the binbot symbol.
+        """
+        symbols = [
+            symbol
+            for symbol in self.filter_fiat_symbols(self.binbot_api.get_symbols())
+            if symbol.active
+        ]
+        client = AsyncHyperliquidWebsocketClient(queue=self.queue)
+        for symbol in symbols:
+            await client.subscribe_klines(
+                symbol.symbol, interval=self.candlestick_interval.value
+            )
+        logging.info("Hyperliquid websocket subscriptions ready: %s", len(symbols))
+        return [client]
+
     async def create_connector(
         self,
     ) -> list[StreamingClient]:
@@ -172,6 +194,8 @@ class WebsocketClientFactory:
             clients: list[StreamingClient] = list(await self.start_future_stream())
             clients.append(BinanceLiquidationStream(self.liquidation_store))
             return clients
+        if self.exchange == ExchangeId.HYPERLIQUID:
+            return list(await self.start_hyperliquid_stream())
         if self.exchange == ExchangeId.BINANCE:
             connector = KlinesConnector(queue=self.queue)
             await connector.start_stream()

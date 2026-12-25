@@ -24,6 +24,7 @@ from pybinbot import (
     HABollinguerSpread,
     KlineSchema,
     KucoinApi,
+    HyperliquidFuturesPublic,
     KucoinFutures,
     KucoinKlineIntervals,
     GainersLosersSnapshot,
@@ -44,6 +45,7 @@ from market_regime.open_interest_order_sizing import (
     apply_open_interest_sizing,
 )
 from shared.config import Config
+from shared.futures_market import FuturesMarket
 from shared.calculation_pool import CalculationPool
 from shared.candle_calculations import calculate_candles
 from shared.order_book_liquidity import LiquidityAssessment, assess_futures_order_book
@@ -65,7 +67,7 @@ class ContextEvaluator:
 
     def __init__(
         self,
-        api: KucoinApi | BinanceApi | KucoinFutures,
+        api: KucoinApi | BinanceApi | FuturesMarket,
         symbol: str,
         current_symbol_data: SymbolModel,
         market_breadth_data: MarketBreadthSeries | None,
@@ -129,26 +131,45 @@ class ContextEvaluator:
         self, position_notional: float
     ) -> LiquidityAssessment:
         """Fetch only for viable entries; share a brief snapshot across strategies."""
-        if (
-            self.exchange != ExchangeId.KUCOIN
-            or self.market_type != MarketType.FUTURES
-            or self.current_symbol_data.quote_asset != "USDT"
-            or not isinstance(self.api, KucoinFutures)
+        api = self.api
+        if self.market_type != MarketType.FUTURES or not (
+            (
+                self.exchange == ExchangeId.KUCOIN
+                and self.current_symbol_data.quote_asset
+                == self.at_consumer.autotrade_settings.fiat
+                and isinstance(api, KucoinFutures)
+            )
+            or (
+                self.exchange == ExchangeId.HYPERLIQUID
+                and isinstance(api, HyperliquidFuturesPublic)
+            )
         ):
             return LiquidityAssessment(False, "unsupported_liquidity_market")
         if monotonic() - self._liquidity_checked_at >= self.ORDER_BOOK_CACHE_SECONDS:
             self._liquidity_book = None
-            request = (
-                GetPartOrderBookReqBuilder()
-                .set_symbol(self.symbol)
-                .set_size("100")
-                .build()
-            )
             try:
                 async with timeout(self.ORDER_BOOK_TIMEOUT_SECONDS):
-                    self._liquidity_book = await to_thread(
-                        self.api.futures_market_api.get_part_order_book, request
-                    )
+                    if isinstance(api, HyperliquidFuturesPublic):
+                        # At most 20 levels a side, so depth is a lower bound.
+                        snapshot = await to_thread(
+                            api.get_order_book, self.current_symbol_data.symbol
+                        )
+                        self._liquidity_book = GetPartOrderBookResp(
+                            symbol=self.symbol,
+                            ts=snapshot.timestamp * 1_000_000,
+                            bids=[list(level) for level in snapshot.bids],
+                            asks=[list(level) for level in snapshot.asks],
+                        )
+                    else:
+                        request = (
+                            GetPartOrderBookReqBuilder()
+                            .set_symbol(self.symbol)
+                            .set_size("100")
+                            .build()
+                        )
+                        self._liquidity_book = await to_thread(
+                            api.futures_market_api.get_part_order_book, request
+                        )
             except Exception:
                 logging.warning(
                     "Order book unavailable for %s; entry liquidity gate closed",

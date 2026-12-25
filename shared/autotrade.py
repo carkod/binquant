@@ -8,6 +8,7 @@ from pybinbot import (
     ExchangeId,
     BinanceApi,
     KucoinApi,
+    HyperliquidFuturesPublic,
     KucoinFutures,
     BinbotApi,
     AutotradeSettingsSchema,
@@ -18,6 +19,7 @@ from pybinbot import (
 )
 from shared.exceptions import AutotradeError
 from shared.config import Config
+from shared.futures_market import hyperliquid_market
 
 
 class Autotrade:
@@ -47,7 +49,7 @@ class Autotrade:
         self.config = Config()
         self.binbot_api = binbot_api
         self.exchange = ExchangeId(settings.exchange_id)
-        self.api: BinanceApi | KucoinApi
+        self.api: BinanceApi | KucoinApi | HyperliquidFuturesPublic
 
         if self.exchange == ExchangeId.KUCOIN:
             self.api = KucoinApi(
@@ -59,6 +61,8 @@ class Autotrade:
             self.api = BinanceApi(
                 key=self.config.binance_key, secret=self.config.binance_secret
             )
+        elif self.exchange == ExchangeId.HYPERLIQUID:
+            self.api = hyperliquid_market()
         else:
             raise NotImplementedError(
                 f"Autotrade is not implemented for exchange {self.exchange.value}"
@@ -158,6 +162,8 @@ class Autotrade:
             and self.default_bot.market_type == MarketType.FUTURES
         ):
             return self._get_kucoin_futures_mark_price()
+        if isinstance(self.api, HyperliquidFuturesPublic):
+            return self.api.get_mark_price(self.symbol_data.symbol)
 
         return self.api.get_ticker_price(self.default_bot.pair)
 

@@ -16,6 +16,7 @@ DATABASE_PATH = AGENT_DIR / "state.sqlite3"
 RUNTIME_DIR = AGENT_DIR / "runtime"
 ENTRY_DATABASE_PATH = AGENT_DIR / "entry.sqlite3"
 ENTRY_RUNTIME_DIR = RUNTIME_DIR / "entry"
+HYPERLIQUID_SAMPLES_PATH = ENTRY_RUNTIME_DIR / "hyperliquid_samples.sqlite"
 LOG_DIR = RUNTIME_DIR / "logs"
 # Rotate every Monday at 00:00 UTC and keep eight weeks.
 LOG_ROTATION = "W0"
@@ -34,6 +35,8 @@ class Config:
     telegram_token: str = field(repr=False)
     chat_id: int
     approver_id: int
+    # Main account address; public. Needed only to trade on Hyperliquid.
+    hyperliquid_wallet: str
     has_environment_overrides: bool = field(
         init=False, default=False, repr=False, compare=False
     )
@@ -192,6 +195,7 @@ class Config:
             "telegram_token": values["TELEGRAM_AGENT_BOT_KEY"],
             "chat_id": chat_id,
             "approver_id": approver_id,
+            "hyperliquid_wallet": values.get("HYPERLIQUID_WALLET", "").strip(),
         }
 
     @staticmethod

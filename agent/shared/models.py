@@ -25,3 +25,5 @@ class FuturesMarketSnapshot(BaseModel):
     symbol: str
     captured_at: float
     sources: dict[str, MarketObservation]
+    # Entries need symbol CVD; Hyperliquid has no trade history to build it from.
+    cvd_required: bool = True

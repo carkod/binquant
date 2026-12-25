@@ -34,8 +34,8 @@ def api(bot, monkeypatch):
     result = ProductionApi.__new__(ProductionApi)
     result.client = Mock()
     result.client.get_bot.return_value = bot
-    result.kucoin_futures = Mock()
-    result.kucoin_futures.get_symbol_info.return_value = SimpleNamespace(
+    result.futures_market = Mock()
+    result.futures_market.get_symbol_info.return_value = SimpleNamespace(
         multiplier=1, taker_fee_rate=0.001, tick_size=0.01
     )
     result.client.get_futures_position.return_value = SimpleNamespace(
@@ -127,7 +127,7 @@ def test_direct_model_writer_cannot_bypass_live_constraints(api, bot, failure):
     elif failure == "arbitrary":
         target += 1
     elif failure == "fee-change":
-        api.kucoin_futures.get_symbol_info.return_value.taker_fee_rate = 0.002
+        api.futures_market.get_symbol_info.return_value.taker_fee_rate = 0.002
     elif failure == "armed":
         bot.deal.trailing_stop_loss_price = 101
     elif failure == "reached":

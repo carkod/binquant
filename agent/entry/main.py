@@ -11,14 +11,14 @@ from agent.entry.decisions import EntryDecision
 from agent.entry.worker import evidence_path, prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
 from agent.shared.decision_runner import decide_from_evidence
-from agent.api.production import ProductionApi
+from agent.api.factory import entry_api
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
 
 async def run(args: Namespace) -> None:
     config = Config()
-    api = ProductionApi(config)
+    api = entry_api(config)
     store = WorkflowStore(ENTRY_DATABASE_PATH)
     result: list[dict] | dict
     if args.command == "prepare":

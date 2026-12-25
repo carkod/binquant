@@ -9,6 +9,7 @@ from market_regime.models import LiveMarketContext
 from pybinbot import (
     AutotradeSettingsSchema,
     BinanceKlineIntervals,
+    ExchangeId,
     KucoinKlineIntervals,
     GainerLoserEntry,
     GainersLosersSnapshot,
@@ -299,6 +300,7 @@ def make_provider(
 
 def make_market_tape_refresh_provider() -> Any:
     provider = cast(Any, object.__new__(KlinesProvider))
+    provider.exchange = ExchangeId.KUCOIN
     provider.binbot_api = SimpleNamespace(
         get_market_breadth=AsyncMock(),
         get_gainers_losers_series=AsyncMock(return_value=[]),
