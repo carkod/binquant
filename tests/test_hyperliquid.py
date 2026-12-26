@@ -336,7 +336,7 @@ async def test_hyperliquid_movers_reach_a_qualifying_short(tmp_path, monkeypatch
         current_price=135.0, bb_high=95.0, bb_mid=92.0, bb_low=87.0
     )
 
-    signal = context.dispatch_signal_record.await_args.kwargs["value"]
+    signal = context.log_signal.call_args.kwargs["value"]
     assert signal.bot_params.pair == "TESTUSDCM"
     assert signal.bot_params.position == "short"
     assert signal.bot_params.fiat == "USDC"

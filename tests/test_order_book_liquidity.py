@@ -225,15 +225,15 @@ async def test_dark_knight_rejected_liquidity_blocks_emission_and_can_retry_same
     strategy = DarkKnight(cast(Any, context))
     await strategy.signal(135.0, 140, 132, 120)
     context.assess_futures_liquidity.assert_awaited_once()
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.telegram_notifier.dispatch_signal.assert_not_awaited()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
     assert not context.strategy_cooldowns
 
     context.assess_futures_liquidity.return_value = assess()
     await strategy.signal(135.0, 140, 132, 120)
-    context.dispatch_signal_record.assert_awaited_once()
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    context.log_signal.assert_called_once()
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert indicators["order_book_liquidity"] == asdict(assess())
 
 
@@ -251,7 +251,7 @@ async def test_gate_uses_final_margin_times_proposed_leverage(
     context = dark_knight_context()
 
     await strategy_type(cast(Any, context)).signal(135.0, 140, 132, 120)
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
+    value = context.log_signal.call_args.kwargs["value"]
     context.assess_futures_liquidity.assert_awaited_once_with(
         value.bot_params.fiat_order_size * value.bot_params.futures_leverage
     )

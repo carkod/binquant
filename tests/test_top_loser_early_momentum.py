@@ -174,9 +174,9 @@ def make_context(
             }
         ),
         regime_telegram_lines=Mock(return_value="- Regime measures: test"),
-        binbot_api=SimpleNamespace(dispatch_create_signal=Mock()),
+        binbot_api=SimpleNamespace(),
         finalize_signal_bot_params=Mock(),
-        dispatch_signal_record=AsyncMock(),
+        log_signal=Mock(),
         telegram_notifier=SimpleNamespace(dispatch_signal=AsyncMock()),
         at_consumer=SimpleNamespace(
             autotrade_settings=AutotradeSettingsSchema(
@@ -276,8 +276,8 @@ async def test_signal_dispatches_confirmed_short_in_every_environment(
         bb_low=86.0,
     )
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert value.autotrade is False
     assert value.direction == "SHORT"
     assert value.bot_params.position == "short"
@@ -319,7 +319,7 @@ async def test_signal_rejects_rebounded_live_candle_after_completed_confirmation
         bb_low=86.0,
     )
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
     context.telegram_notifier.dispatch_signal.assert_not_called()
     assert context.strategy_cooldowns == {}
@@ -339,7 +339,7 @@ async def test_signal_rejects_live_price_outside_candidate_entry_window(
         bb_low=86.0,
     )
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
     context.telegram_notifier.dispatch_signal.assert_not_called()
     assert context.strategy_cooldowns == {}
@@ -358,7 +358,7 @@ async def test_signal_rejects_symbol_already_on_top_loser_list(monkeypatch) -> N
         bb_low=86.0,
     )
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.telegram_notifier.dispatch_signal.assert_not_called()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
 
@@ -379,6 +379,6 @@ async def test_stale_top_loser_snapshot_does_not_suppress_signal(monkeypatch) ->
         bb_low=86.0,
     )
 
-    context.dispatch_signal_record.assert_awaited_once()
+    context.log_signal.assert_called_once()
     context.telegram_notifier.dispatch_signal.assert_called_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()

@@ -2,7 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pybinbot import (
@@ -109,7 +109,7 @@ def context(side="rising", environment="production") -> Any:
             process_autotrade_restrictions=AsyncMock(),
         ),
         telegram_notifier=SimpleNamespace(dispatch_signal=AsyncMock(return_value=True)),
-        dispatch_signal_record=AsyncMock(),
+        log_signal=Mock(),
     )
 
 
@@ -140,7 +140,7 @@ async def test_shared_telegram_delivery_respects_the_global_toggle(
     monkeypatch.setattr(notifier.delivery, "send", send)
     ctx.telegram_notifier = notifier
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
     assert send.await_count == int(enabled)
     if enabled:
         call = send.await_args
@@ -158,8 +158,8 @@ async def test_new_members_persist_observations_with_autotrade_disabled(
     ctx = context(side, environment)
     await strategy(ctx).signal(**ARGS)
 
-    ctx.dispatch_signal_record.assert_awaited_once()
-    value = ctx.dispatch_signal_record.await_args.kwargs["value"]
+    ctx.log_signal.assert_called_once()
+    value = ctx.log_signal.call_args.kwargs["value"]
     assert value.autotrade is False
     assert value.direction == direction
     assert value.bot_params.name == ctx.strategy_type.ALGO
@@ -174,7 +174,7 @@ async def test_new_members_persist_observations_with_autotrade_disabled(
     assert "https://www.kucoin.com/trade/futures/SOLUSDTM" in message
     assert "https://terminal.example.com/bots/futures/new/SOLUSDTM" in message
     assert "Autotrade: disabled, notification only" in message
-    indicators = ctx.dispatch_signal_record.await_args.kwargs["indicators"]
+    indicators = ctx.log_signal.call_args.kwargs["indicators"]
     assert indicators["snapshot_recorded_at"] == SNAPSHOT_AT.isoformat()
     assert indicators["score_source"] == "absolute_1h_price_change_percent"
     assert indicators["price_structure"] == (
@@ -193,7 +193,7 @@ async def test_rank_changes_inside_top_five_do_not_emit():
         SNAPSHOT_AT - timedelta(minutes=15), rising=("OTHER", "SOLUSDTM")
     )
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
     ctx.telegram_notifier.dispatch_signal.assert_not_awaited()
 
 
@@ -206,7 +206,7 @@ async def test_promotion_from_sixth_to_fifth_is_new_membership():
     )
     ctx.fastest_movers = snapshot(rising=("A", "B", "C", "D", "SOLUSDTM", "E"))
     await strategy(ctx).signal(**ARGS)
-    indicators = ctx.dispatch_signal_record.await_args.kwargs["indicators"]
+    indicators = ctx.log_signal.call_args.kwargs["indicators"]
     assert indicators["fastest_mover_rank"] == 5
 
 
@@ -215,7 +215,7 @@ async def test_sixth_rank_does_not_emit():
     ctx = context()
     ctx.fastest_movers = snapshot(rising=("A", "B", "C", "D", "E", "SOLUSDTM"))
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -241,7 +241,7 @@ async def test_three_hour_move_must_align_and_exceed_three_percent(
     )
     movers[0].price_change_3h_percent = change * sign if change is not None else None
     await strategy(ctx).signal(**ARGS)
-    assert ctx.dispatch_signal_record.await_count == int(expected)
+    assert ctx.log_signal.call_count == int(expected)
 
 
 @pytest.mark.asyncio
@@ -252,7 +252,7 @@ async def test_expired_or_future_rankings_do_not_emit(age, clock):
     clock["now"] = SNAPSHOT_AT + age
     ctx = context()
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -288,7 +288,7 @@ async def test_only_complete_continuous_kucoin_futures_rankings_emit(invalid):
     else:
         ctx.exchange = ExchangeId.BINANCE
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -296,7 +296,7 @@ async def test_same_snapshot_emits_once_across_evaluator_instances():
     ctx = context()
     await strategy(ctx).signal(**ARGS)
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
     ctx.telegram_notifier.dispatch_signal.assert_awaited_once()
 
 
@@ -307,20 +307,20 @@ async def test_failed_telegram_delivery_does_not_duplicate_the_signal():
     with pytest.raises(RuntimeError, match="unavailable"):
         await strategy(ctx).signal(**ARGS)
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
     ctx.telegram_notifier.dispatch_signal.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_expiry_during_persistence_skips_telegram(clock):
+async def test_expiry_during_logging_skips_telegram(clock):
     ctx = context()
 
-    async def persist(**_kwargs):
+    def persist(**_kwargs):
         clock["now"] = SNAPSHOT_AT + timedelta(minutes=15)
 
-    ctx.dispatch_signal_record.side_effect = persist
+    ctx.log_signal.side_effect = persist
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
     ctx.telegram_notifier.dispatch_signal.assert_not_awaited()
 
 
@@ -344,8 +344,8 @@ async def test_exit_reentry_and_side_changes_can_emit_again(clock):
     ctx.strategy_type = Skyfall
     ctx.df_15m = pattern_candles("falling", ctx.fastest_movers.recorded_at)
     await strategy(ctx).signal(**ARGS)
-    assert ctx.dispatch_signal_record.await_count == 3
-    assert ctx.dispatch_signal_record.await_args.kwargs["value"].direction == "SHORT"
+    assert ctx.log_signal.call_count == 3
+    assert ctx.log_signal.call_args.kwargs["value"].direction == "SHORT"
 
 
 @pytest.mark.asyncio
@@ -365,7 +365,7 @@ async def test_only_membership_in_the_corresponding_leaderboard_blocks_entry(
         )
     ]
     await strategy(ctx).signal(**ARGS)
-    assert ctx.dispatch_signal_record.await_count == int(not corresponding_list)
+    assert ctx.log_signal.call_count == int(not corresponding_list)
     assert ctx.calculation_pool.calculate.await_count == int(not corresponding_list)
 
 
@@ -385,7 +385,7 @@ async def test_exclusion_uses_latest_source_ranking_regardless_of_input_order(
     wrong_source = leader_ranking(SNAPSHOT_AT + timedelta(minutes=1), source="binance")
     ctx.gainers_losers_series = [latest, wrong_source, old]
     await strategy(ctx).signal(**ARGS)
-    assert ctx.dispatch_signal_record.await_count == int(not listed_in_latest)
+    assert ctx.log_signal.call_count == int(not listed_in_latest)
 
 
 @pytest.mark.asyncio
@@ -407,7 +407,7 @@ async def test_leader_exclusion_requires_a_fresh_usable_ranking(invalid):
     else:
         ctx.gainers_losers_series[0].source = "binance"
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
     ctx.calculation_pool.calculate.assert_not_awaited()
 
 
@@ -427,11 +427,11 @@ async def test_rejected_structure_can_become_eligible_within_the_same_snapshot(
     else:
         ctx.df_15m["close_time"] += 24 * 60 * 60 * 1000
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
     assert not ctx.strategy_cooldowns
     ctx.df_15m = pattern_candles(side)
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -445,7 +445,7 @@ async def test_expiry_during_pattern_detection_skips_observation_and_delivery(cl
 
     ctx.calculation_pool.calculate.side_effect = calculate
     await strategy(ctx).signal(**ARGS)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
     ctx.telegram_notifier.dispatch_signal.assert_not_awaited()
 
 
@@ -465,5 +465,5 @@ async def test_concurrent_evaluations_claim_a_new_membership_once():
 
     ctx.calculation_pool.calculate.side_effect = calculate
     await asyncio.gather(strategy(ctx).signal(**ARGS), strategy(ctx).signal(**ARGS))
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
     ctx.telegram_notifier.dispatch_signal.assert_awaited_once()

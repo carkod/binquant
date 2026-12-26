@@ -1,4 +1,4 @@
-from asyncio import Event, Queue
+from asyncio import Queue
 from datetime import UTC, datetime
 from os import environ
 from types import SimpleNamespace
@@ -13,8 +13,6 @@ from producers.klines_connector import KlinesConnector
 from pybinbot import (
     AutotradeSettingsSchema,
     BotBase,
-    ExchangeId,
-    GridDeploymentRequest,
     HABollinguerSpread,
     MarketType,
     Position,
@@ -170,134 +168,24 @@ async def test_usdt_filtering():
                 assert symbol in ["BTCUSDT", "ETHUSDT", "BNBUSDT"]
 
 
-@pytest.mark.asyncio
-async def test_dispatch_signal_record_uses_json_mode_payloads_and_links_bot():
+def test_log_signal_records_the_strategy_and_its_evidence(caplog):
     evaluator = object.__new__(ContextEvaluator)
     evaluator.symbol = "MOVEUSDTM"
-    initialize_regime_measures(evaluator)
-    evaluator.latest_market_context = None
-    evaluator.binbot_api = Mock()
-    evaluator.binbot_api.create_signal = AsyncMock(return_value=SimpleNamespace(id=42))
-
     value = SignalsConsumer(
         autotrade=True,
-        current_price=0.01785,
-        score=0.91,
-        bb_spreads=HABollinguerSpread(
-            bb_high=0.019,
-            bb_mid=0.018,
-            bb_low=0.017,
-        ),
         bot_params=BotBase(
-            pair="MOVEUSDTM",
-            fiat="USDT",
-            name="top_gainer_short",
-            position=Position.long,
-            market_type=MarketType.FUTURES,
+            pair="MOVEUSDTM", name="top_gainer_short", position=Position.short
         ),
     )
 
-    evaluator.finalize_signal_bot_params(value)
+    with caplog.at_level("INFO"):
+        evaluator.log_signal(value=value, indicators={"score": 4})
 
-    assert value.bot_params is not None
-    assert value.bot_params.fiat_order_size == 4.0
-    assert "fiat_order_size" in value.bot_params.model_fields_set
-    assert value.open_interest_sizing is None
-    await evaluator.dispatch_signal_record(value=value)
-
-    evaluator.binbot_api.create_signal.assert_awaited_once()
-    payload = evaluator.binbot_api.create_signal.call_args.kwargs
-    assert payload["algorithm_name"] == "top_gainer_short"
-    assert payload["symbol"] == "MOVEUSDTM"
-    assert payload["direction"] == "long"
-    assert payload["bot_params"]["market_type"] == "FUTURES"
-    assert payload["bot_params"]["position"] == "long"
-    assert payload["bot_params"]["quote_asset"] == "USDC"
-    assert payload["bot_params"]["fiat_order_size"] == 4.0
-    assert "futures_leverage" not in payload["bot_params"]
-    assert payload["indicators"]["bb_spreads"] == {
-        "bb_high": 0.019,
-        "bb_mid": 0.018,
-        "bb_low": 0.017,
-    }
-    assert value.bot_params.signal_id == 42
+    assert "Signal top_gainer_short MOVEUSDTM" in caplog.text
+    assert "{'score': 4}" in caplog.text
 
 
-@pytest.mark.asyncio
-async def test_dispatch_signal_record_links_grid_ladder():
-    evaluator = object.__new__(ContextEvaluator)
-    evaluator.symbol = "BTCUSDTM"
-    initialize_regime_measures(evaluator)
-    evaluator.latest_market_context = None
-    evaluator.binbot_api = Mock()
-    evaluator.binbot_api.create_signal = AsyncMock(return_value=SimpleNamespace(id=43))
-    grid_params = GridDeploymentRequest(
-        symbol="BTCUSDTM",
-        fiat="USDT",
-        exchange=ExchangeId.KUCOIN,
-        market_type=MarketType.FUTURES,
-        algorithm_name="grid_ladder",
-        generated_at=datetime.now(UTC),
-        range_low=95,
-        range_high=105,
-        level_count=3,
-        total_margin=10,
-        breakout_low=94,
-        breakout_high=106,
-        current_price=100,
-        allocation_pct=50,
-        cash_reserve_pct=25,
-    )
-    value = SignalsConsumer(
-        signal_kind="grid_deploy",
-        direction="grid",
-        grid_params=grid_params,
-    )
-
-    await evaluator.dispatch_signal_record(value=value)
-
-    assert grid_params.signal_id == 43
-    payload = evaluator.binbot_api.create_signal.call_args.kwargs
-    assert payload["signal_kind"] == "grid_deploy"
-    assert payload["grid_params"]["symbol"] == "BTCUSDTM"
-
-
-@pytest.mark.asyncio
-async def test_dispatch_signal_record_timeout_does_not_block_trade_path(caplog):
-    evaluator = object.__new__(ContextEvaluator)
-    evaluator.symbol = "MOVEUSDTM"
-    initialize_regime_measures(evaluator)
-    evaluator.latest_market_context = None
-    evaluator.SIGNAL_PERSISTENCE_TIMEOUT_SECONDS = 0.01
-    evaluator.binbot_api = Mock()
-    request_started = Event()
-    request_cancelled = Event()
-
-    async def stalled_create_signal(**_):
-        request_started.set()
-        try:
-            await Event().wait()
-        finally:
-            request_cancelled.set()
-
-    evaluator.binbot_api.create_signal = AsyncMock(side_effect=stalled_create_signal)
-    value = SignalsConsumer(
-        autotrade=True,
-        bot_params=BotBase(pair="MOVEUSDTM", name="top_gainer_short"),
-    )
-
-    with caplog.at_level("WARNING"):
-        await evaluator.dispatch_signal_record(value=value)
-
-    assert request_started.is_set()
-    assert request_cancelled.is_set()
-    assert value.bot_params is not None
-    assert value.bot_params.signal_id is None
-    assert "trade path continues without signal_id" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_dispatch_signal_record_snapshots_derivatives_in_indicators():
+def test_finalize_signal_bot_params_sizes_by_open_interest():
     evaluator = object.__new__(ContextEvaluator)
     evaluator.symbol = "MOVEUSDTM"
     initialize_regime_measures(evaluator)
@@ -314,10 +202,7 @@ async def test_dispatch_signal_record_snapshots_derivatives_in_indicators():
     context.timestamp = snapshot_timestamp
     context.market_regime = "TREND_UP"
     context.get_symbol_features.return_value = SimpleNamespace(derivatives=derivatives)
-    context.model_dump.return_value = {}
     evaluator.latest_market_context = context
-    evaluator.binbot_api = Mock()
-    evaluator.binbot_api.create_signal = AsyncMock(return_value=SimpleNamespace(id=43))
     value = SignalsConsumer(
         direction="SHORT",
         bot_params=BotBase(
@@ -335,18 +220,6 @@ async def test_dispatch_signal_record_snapshots_derivatives_in_indicators():
     assert "fiat_order_size" in value.bot_params.model_fields_set
     assert value.open_interest_sizing is not None
     assert value.open_interest_sizing.evidence == "STRONGLY_SUPPORTIVE"
-    await evaluator.dispatch_signal_record(value=value)
-
-    payload = evaluator.binbot_api.create_signal.call_args.kwargs
-    assert payload["indicators"]["derivatives_positioning"] == derivatives.model_dump(
-        mode="json"
-    )
-    assert payload["bot_params"]["fiat_order_size"] == 8.0
-    assert payload["bot_params"]["logs"] == []
-    assert payload["indicators"]["estimated_initial_margin"] == 8.0
-    assert payload["indicators"]["open_interest_sizing"]["evidence"] == (
-        "STRONGLY_SUPPORTIVE"
-    )
 
 
 def test_finalize_signal_bot_params_rejects_snapshot_stale_at_signal_time():

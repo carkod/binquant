@@ -598,9 +598,9 @@ class TopGainerShort:
             - <a href='{terminal_link}'>Dashboard trade</a>
         """
         try:
-            await self.ti.dispatch_signal_record(value=value, indicators=indicators)
+            self.ti.log_signal(value=value, indicators=indicators)
             await self.telegram_notifier.dispatch_signal(msg)
             await self.at_consumer.process_autotrade_restrictions(value)
         finally:
-            # Prevent duplicate signals if persistence succeeds but dispatch fails.
+            # Prevent duplicate signals if dispatch fails part way.
             self._mark_emitted(confirmation_open_time)

@@ -17,10 +17,7 @@ def prepared():
             "trend_quality": {"soft_penalties": ["Weak trend (-10)"], "score": 1},
             "flow_liquidity_quality": {"soft_penalties": gates, "points": 8},
             "warnings": ["fresh stored derivatives positioning"],
-            "derivatives": {
-                "missing": ["fresh stored derivatives positioning"],
-                "funding": 0.0001,
-            },
+            "derivatives": {"funding": 0.0001},
             "captured_at": 1764900000.123456,
             "source_times": {"book": 1764900000.5},
             "price": 0.30000000000000004,
@@ -48,12 +45,10 @@ def test_lists_repeated_elsewhere_are_dropped_and_nothing_else():
 def test_a_list_with_any_unique_item_is_kept_whole():
     original = prepared()
     original["evidence"]["flow_liquidity_quality"]["soft_penalties"].append("Unique")
-    original["evidence"]["derivatives"]["missing"].append("open interest")
 
     view = model_view(original)["evidence"]
 
     assert "Unique" in view["flow_liquidity_quality"]["soft_penalties"]
-    assert "open interest" in view["derivatives"]["missing"]
 
 
 def test_empty_lists_and_missing_containers_are_left_alone():
@@ -61,7 +56,6 @@ def test_empty_lists_and_missing_containers_are_left_alone():
         "evidence": {
             "soft_gates": [],
             "trend_quality": {"soft_penalties": []},
-            "derivatives": {"missing": ["x"]},
         }
     }
     assert model_view(original) == original

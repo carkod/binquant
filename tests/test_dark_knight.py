@@ -1,8 +1,7 @@
 from tests.test_top_gainer_short import entry_protection as entry_protection
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
-from uuid import uuid4
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -36,10 +35,7 @@ def context() -> SimpleNamespace:
     result.microregime_directional = None
     result.macroregime_directional = None
 
-    async def persist(*, value, indicators):  # noqa: ARG001
-        value.bot_params.signal_id = uuid4()
-
-    result.dispatch_signal_record = AsyncMock(side_effect=persist)
+    result.log_signal = Mock()
     return result
 
 
@@ -257,13 +253,13 @@ def test_forming_candle_does_not_change_evidence_and_input_order_does_not_matter
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("environment", ["development", "staging", "production"])
-async def test_persists_proposed_leverage_and_never_requests_autotrade(environment):
+async def test_logs_proposed_leverage_and_never_requests_autotrade(environment):
     ctx = context()
     ctx.config.env = environment
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_awaited_once()
-    value = ctx.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = ctx.dispatch_signal_record.await_args.kwargs["indicators"]
+    ctx.log_signal.assert_called_once()
+    value = ctx.log_signal.call_args.kwargs["value"]
+    indicators = ctx.log_signal.call_args.kwargs["indicators"]
     assert value.autotrade is False
     assert value.bot_params.name == "dark_knight"
     assert value.bot_params.futures_leverage == indicators["proposed_futures_leverage"]
@@ -293,31 +289,19 @@ async def test_observation_dedupe_is_independent_from_top_gainer_short():
     )
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
     assert ("dark_knight", ctx.symbol) in ctx.strategy_cooldowns
 
 
 @pytest.mark.asyncio
-async def test_persistence_failure_allows_retry_without_unrecorded_alert():
-    ctx = context()
-    ctx.dispatch_signal_record = AsyncMock()
-    strategy = DarkKnight(cast(Any, ctx))
-    await strategy.signal(135, 140, 132, 120)
-    await strategy.signal(135, 140, 132, 120)
-    assert ctx.dispatch_signal_record.await_count == 2
-    assert ctx.strategy_cooldowns == {}
-    ctx.telegram_notifier.dispatch_signal.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_telegram_failure_does_not_duplicate_persisted_observation():
+async def test_telegram_failure_does_not_duplicate_the_observation():
     ctx = context()
     ctx.telegram_notifier.dispatch_signal.side_effect = RuntimeError("unavailable")
     strategy = DarkKnight(cast(Any, ctx))
     with pytest.raises(RuntimeError):
         await strategy.signal(135, 140, 132, 120)
     await strategy.signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_awaited_once()
+    ctx.log_signal.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -325,7 +309,7 @@ async def test_telegram_failure_does_not_duplicate_persisted_observation():
 async def test_invalid_entry_or_reclaimed_peak_cannot_emit(price):
     ctx = context()
     await DarkKnight(cast(Any, ctx)).signal(price, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -333,7 +317,7 @@ async def test_no_btc_or_breadth_higher_low_blocks_observation():
     ctx = context()
     ctx.market_breadth_data = make_market_breadth(breadth=list(range(40)))
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -341,7 +325,7 @@ async def test_fresh_top_gainer_rank_does_not_change_dark_knight_quality():
     ctx = context()
     ctx.gainers_losers_series = make_top_gainers(recorded_at=NOW)
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    result = ctx.dispatch_signal_record.await_args.kwargs["indicators"]
+    result = ctx.log_signal.call_args.kwargs["indicators"]
     assert result["score_components"]["prior_extension"] == 0
     assert "top_gainer_gain_pct" not in result
     assert result["scoring_version"] == "dark_knight_v2"
@@ -369,12 +353,12 @@ async def test_only_joint_btc_and_breadth_chop_blocks_observation(
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
 
     if emits:
-        ctx.dispatch_signal_record.assert_awaited_once()
-        indicators = ctx.dispatch_signal_record.await_args.kwargs["indicators"]
+        ctx.log_signal.assert_called_once()
+        indicators = ctx.log_signal.call_args.kwargs["indicators"]
         assert indicators["btc_crossings_six_hours"] == btc_crossings
         assert indicators["breadth_crossings_six_hours"] == breadth_crossings
     else:
-        ctx.dispatch_signal_record.assert_not_awaited()
+        ctx.log_signal.assert_not_called()
 
 
 def test_hourly_lower_highs_and_lower_lows_add_timeframe_agreement():
@@ -409,8 +393,8 @@ async def test_valid_btc_higher_low_can_confirm_without_breadth():
     ctx.df_btc_15m["open"] = ctx.df_btc_15m.close
     ctx.df_btc_15m["volume"] = 100.0
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_awaited_once()
-    data = ctx.dispatch_signal_record.await_args.kwargs["indicators"]
+    ctx.log_signal.assert_called_once()
+    data = ctx.log_signal.call_args.kwargs["indicators"]
     assert data["btc_higher_low"] is not None
     assert data["breadth_higher_low"] is None
 
@@ -422,7 +406,7 @@ async def test_three_current_price_crossings_reject_observation(monkeypatch):
         "strategies.dark_knight.price_crossings_six_hours", lambda *args, **kwargs: 3
     )
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -433,4 +417,4 @@ async def test_old_lower_high_confirmation_does_not_emit_again():
     ctx.df_15m = pd.concat([ctx.df_15m, extra], ignore_index=True)
     ctx.df_15m[["open_time", "close_time"]] -= BAR_MS
     await DarkKnight(cast(Any, ctx)).signal(135, 140, 132, 120)
-    ctx.dispatch_signal_record.assert_not_awaited()
+    ctx.log_signal.assert_not_called()

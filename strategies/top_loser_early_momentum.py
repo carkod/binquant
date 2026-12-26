@@ -318,10 +318,7 @@ class TopLoserEarlyMomentum:
         self,
         *,
         candle_open_time: int,
-        current_price: float,
-        context: LiveMarketContext | None,
         features: SymbolMarketFeatures | None,
-        values: dict[str, float],
         risk_reason: str,
     ) -> None:
         if self._risk_rejection_already_recorded(candle_open_time):
@@ -333,28 +330,6 @@ class TopLoserEarlyMomentum:
                 candle_open_time
             )
 
-        indicators = {
-            "observation": "risk_rejection",
-            "risk_reason": risk_reason,
-            "candidate_open_time": candle_open_time,
-            "current_price": current_price,
-            **self.ti.regime_measures(),
-            "market_stress_score": context.market_stress_score if context else None,
-            "btc_return": context.btc_return if context else None,
-            "btc_regime_score": context.btc_regime_score if context else None,
-            "symbol_trend_score": features.trend_score if features else None,
-            "symbol_atr_pct": features.atr_pct if features else None,
-            "relative_strength_vs_btc": (
-                features.relative_strength_vs_btc if features else None
-            ),
-            "relative_strength_vs_btc_horizon": (
-                features.relative_strength_vs_btc_horizon if features else None
-            ),
-            "return_1h": values["return_1h"],
-            "return_2h": values["return_2h"],
-            "return_6h": values["return_6h"],
-            "volume_ratio": values["volume_ratio"],
-        }
         logging.info(
             "%s risk rejected: symbol=%s reason=%s macro_directional=%s "
             "micro_directional=%s "
@@ -362,31 +337,11 @@ class TopLoserEarlyMomentum:
             self.ALGO,
             self.symbol,
             risk_reason,
-            indicators["macroregime_directional"],
-            indicators["microregime_directional"],
-            indicators["symbol_atr_pct"],
-            indicators["relative_strength_vs_btc_horizon"],
+            self.ti.macroregime_directional,
+            self.ti.microregime_directional,
+            features.atr_pct if features else None,
+            features.relative_strength_vs_btc_horizon if features else None,
         )
-        try:
-            self.ti.binbot_api.dispatch_create_signal(
-                algorithm_name=self.ALGO,
-                symbol=self.symbol,
-                generated_at=datetime.now(UTC),
-                direction=Position.short.value,
-                autotrade=False,
-                current_regime=self.ti.macroregime_directional,
-                context=context.model_dump(mode="json") if context else {},
-                signal_kind="risk_rejection",
-                bot_params={},
-                grid_params={},
-                indicators=indicators,
-            )
-        except Exception:
-            logging.exception(
-                "%s risk-rejection persistence failed for %s",
-                self.ALGO,
-                self.symbol,
-            )
 
     async def signal(
         self,
@@ -473,10 +428,7 @@ class TopLoserEarlyMomentum:
         if not risk_allowed:
             self._record_risk_rejection(
                 candle_open_time=int(candidate["open_time"]),
-                current_price=current_price,
-                context=context,
                 features=symbol_features,
-                values=values,
                 risk_reason=risk_reason,
             )
             return
@@ -592,6 +544,6 @@ class TopLoserEarlyMomentum:
             - <a href='{exchange_link}'>{self.exchange.display_name}</a>
             - <a href='{terminal_link}'>Dashboard trade</a>
         """
-        await self.ti.dispatch_signal_record(value=value, indicators=indicators)
+        self.ti.log_signal(value=value, indicators=indicators)
         await self.telegram_notifier.dispatch_signal(msg)
         await self.at_consumer.process_autotrade_restrictions(value)

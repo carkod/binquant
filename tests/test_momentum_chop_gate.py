@@ -124,13 +124,13 @@ async def test_momentum_chop_gate_before_dispatch_and_cooldown(
         "two_crossings",
         "forming",
     }:
-        context.dispatch_signal_record.assert_awaited_once()
+        context.log_signal.assert_called_once()
         context.telegram_notifier.dispatch_signal.assert_awaited_once()
-        indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+        indicators = context.log_signal.call_args.kwargs["indicators"]
         # The completed final candle already spans entry; the forming candle
         # must not add a second crossing.
         expected = crossing_counts.get(case, 1)
-        value = context.dispatch_signal_record.await_args.kwargs["value"]
+        value = context.log_signal.call_args.kwargs["value"]
         base_score = strategy._score(values)
         score_penalty = expected * CHOP_CROSSING_SCORE_PENALTY
         assert indicators["price_crossings_six_hours"] == expected
@@ -143,7 +143,7 @@ async def test_momentum_chop_gate_before_dispatch_and_cooldown(
         assert f"Current-price crossings over 6h: {expected}; rejected at 3+" in message
         context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
     else:
-        context.dispatch_signal_record.assert_not_awaited()
+        context.log_signal.assert_not_called()
         context.telegram_notifier.dispatch_signal.assert_not_awaited()
         context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
         assert context.strategy_cooldowns == {}

@@ -2,7 +2,6 @@
 
 from asyncio import Task, TaskGroup, timeout, to_thread
 from collections.abc import Awaitable
-from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite, log
 from statistics import median
@@ -438,7 +437,6 @@ async def build_market_context(
     # slowest source. attempt() returns an ordinary failure as a value, which
     # only adds a warning for that source. Cancellation is not an Exception, so
     # it is never caught and still stops the whole preparation.
-    since = datetime.fromtimestamp(int(now) // 30 * 30, UTC) - timedelta(minutes=15)
     async with TaskGroup() as group:
         sources: dict[str, Task[BaseModel | None | Exception]] = {
             "symbol_cvd": group.create_task(
@@ -473,17 +471,6 @@ async def build_market_context(
                 shared.get(
                     GAINERS_LOSERS,
                     lambda: api.client.get_gainers_losers_series(limit=48),
-                )
-            )
-        )
-        signals_task = group.create_task(
-            attempt(
-                to_thread(
-                    api.client.get_signals,
-                    symbol=symbol,
-                    since=since,
-                    limit=20,
-                    include_payload=True,
                 )
             )
         )
@@ -537,19 +524,10 @@ async def build_market_context(
                 warnings.append("Market leadership snapshot is stale")
         except Exception as error:
             unavailable("Market leadership", error)
-    signals_result = signals_task.result()
-    if isinstance(signals_result, Exception):
-        unavailable("Stored positioning", signals_result)
-    signals = [] if isinstance(signals_result, Exception) else signals_result
     try:
         evidence["derivatives"] = derivatives_context(
-            market.sources["contract"].data,
-            [row.model_dump(mode="json") for row in signals],
-            symbol,
-            now,
-            for_entry=bot is None,
+            market.sources["contract"].data, for_entry=bot is None
         )
-        warnings.extend(evidence["derivatives"]["missing"])
     except KeyError, TypeError, ValueError:
         evidence["derivatives"] = None
         warnings.append("Derivatives context unavailable")

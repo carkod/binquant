@@ -203,11 +203,11 @@ class FastestMoverStrategy:
                 - <a href='{exchange_link}'>{self.exchange.display_name}</a>
                 - <a href='{terminal_link}'>Dashboard trade</a>
             """
-            # Claim before either await: failures cannot duplicate persisted observations.
+            # Claim before the await: a failure cannot duplicate the observation.
             self._last_emitted_snapshot = snapshot_ms
             if self.strategy_cooldowns is not None:
                 self.strategy_cooldowns[key] = snapshot_ms
-            await self.ti.dispatch_signal_record(value=value, indicators=indicators)
+            self.ti.log_signal(value=value, indicators=indicators)
             if time() - current.recorded_at.timestamp() < self.MAX_SIGNAL_AGE_SECONDS:
                 await self.telegram_notifier.dispatch_signal(message)
             return
