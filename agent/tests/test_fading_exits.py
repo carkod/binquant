@@ -29,7 +29,7 @@ def api(bot, monkeypatch):
     bot.trailing = True
     bot.position = Position.long
     bot.deal.current_position_qty = 1
-    bot.deal.trailing_stop_loss_price = 0
+    bot.deal.stop_loss_price = 0
     bot.deal.opening_timestamp = int((NOW - 600) * 1000)
     result = ProductionApi.__new__(ProductionApi)
     result.client = Mock()
@@ -129,7 +129,7 @@ def test_direct_model_writer_cannot_bypass_live_constraints(api, bot, failure):
     elif failure == "fee-change":
         api.futures_market.get_symbol_info.return_value.taker_fee_rate = 0.002
     elif failure == "armed":
-        bot.deal.trailing_stop_loss_price = 101
+        bot.deal.stop_loss_price = bot.deal.opening_price + 1
     elif failure == "reached":
         api.current_price.return_value = 101
     elif failure == "closed":
@@ -440,14 +440,16 @@ async def test_model_fixed_target_is_blocked_by_entry_operation(
 
 @pytest.mark.parametrize("stage", ["before-edit", "before-activate"])
 @pytest.mark.parametrize(
-    "changed", ["opening_price", "current_position_qty", "trailing_stop_loss_price"]
+    "changed", ["opening_price", "current_position_qty", "stop_loss_price"]
 )
 def test_final_live_read_detects_position_or_protection_race(api, bot, stage, changed):
     target = api.fading_take_profit_price(
         bot, api.client.get_futures_position.return_value
     )
     fresh = bot.model_copy(deep=True)
-    setattr(fresh.deal, changed, getattr(fresh.deal, changed) + 1)
+    # For the stop price, the race that matters is a trail arming.
+    base = "opening_price" if changed == "stop_loss_price" else changed
+    setattr(fresh.deal, changed, getattr(fresh.deal, base) + 1)
     if stage == "before-activate":
         fresh.trailing = False
         fresh.take_profit = 0.23

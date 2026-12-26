@@ -61,7 +61,7 @@ from agent.api.utils import (
 from agent.shared.config import Config
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.shared.risk import contract_price_terms, widens_stop
-from agent.shared.utils import position_direction
+from agent.shared.utils import position_direction, trail_armed
 
 logger = logging.getLogger(__name__)
 
@@ -636,7 +636,9 @@ class ProductionApi:
             raise ValueError("Position changed since assessment")
         if current.deal.current_position_qty <= 0:
             raise ValueError("An open position is required")
-        if current.deal.trailing_stop_loss_price > 0:
+        if trail_armed(
+            current.position, current.deal.opening_price, current.deal.stop_loss_price
+        ):
             raise ValueError(
                 "An armed trail must not be replaced by fading take profit"
             )
@@ -723,16 +725,17 @@ class ProductionApi:
         def check_model_eligibility(candidate: BotModel) -> None:
             if eligibility_check is None:
                 return
-            if (
-                any(
-                    getattr(candidate.deal, key) != getattr(bot.deal, key)
-                    for key in (
-                        "opening_timestamp",
-                        "opening_price",
-                        "current_position_qty",
-                    )
+            if any(
+                getattr(candidate.deal, key) != getattr(bot.deal, key)
+                for key in (
+                    "opening_timestamp",
+                    "opening_price",
+                    "current_position_qty",
                 )
-                or candidate.deal.trailing_stop_loss_price > 0
+            ) or trail_armed(
+                candidate.position,
+                candidate.deal.opening_price,
+                candidate.deal.stop_loss_price,
             ):
                 raise ValueError(
                     "Position or armed protection changed before fading take profit"
@@ -814,7 +817,11 @@ class ProductionApi:
         if require_unarmed_trail:
             # Widening validation can make network calls while a trail arms.
             live_bot = self.get_bot(bot_id) if validate_risk is not None else bot
-            if live_bot.deal.trailing_stop_loss_price > 0:
+            if trail_armed(
+                live_bot.position,
+                live_bot.deal.opening_price,
+                live_bot.deal.stop_loss_price,
+            ):
                 raise ValueError(
                     "An armed trail requires complete 3m, 5m and 15m evidence"
                 )

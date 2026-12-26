@@ -14,7 +14,7 @@ parameter; a lone 3m spike does not establish a reversal or justify tightening.
 Retain 1h/1d context for the broader trend. List all used timeframes in the
 decision. The 15m snapshot is required for trend context. If 3m or 5m data is
 unusable, assess only the emergency stop using the remaining timeframes.
-HOLD if the trail is armed, since an update resets its protection.
+HOLD if the trail is armed; changing it needs all three snapshots.
 Adjustments to trailing settings and fading TAKE_PROFIT require all three
 snapshots. Use completed candles only.
 
@@ -125,15 +125,13 @@ Settling/fading review:
   for these profit-preservation adjustments. Keep the trailing parameters if no
   safe combination both arms now and leaves sufficient noise/entry room. Do not
   substitute a fixed target for an older fading position.
-- Check deal.trailing_stop_loss_price to establish actual armed protection.
-  Edit/activate resets an armed trail, including for a stop-only UPDATE.
-  Compare the reset candidate's activation
-  and stop price at current market with the existing armed stop: higher protects
-  more for longs, lower for shorts. A fading profit-preservation adjustment must
-  preserve or improve actual protection and rearm now; HOLD if consequences are
-  uncertain. A smaller percentage alone does not establish improvement. General
-  non-fading widening remains permitted under the evidence policy above;
-  quantify its reset and added giveback rather than silently weakening a trail.
+- The trail is armed when deal.stop_loss_price is past deal.opening_price on
+  the profit side; that price is then the actual protection. Edit/activate keeps
+  an armed trail and never loosens it. stop_loss and wider trailing values do
+  not move it. A trailing_deviation is applied from the current price at once,
+  only when that stop is closer to the market, also when the edit changes
+  another parameter. On an unarmed bot, a fading profit-preservation adjustment
+  must arm now; HOLD if consequences are uncertain.
 - trailing_profit controls activation from entry and subsequent advancement
   intervals; trailing_deviation controls the distance of a newly calculated stop
   from market. Neither is a guaranteed locked-profit percentage, and these
@@ -209,8 +207,7 @@ bot link in Telegram. The local worker applies eligible notified decisions
 automatically after production and freshness checks and reports the result. For
 manually managed `agent` or legacy `terminal` bots with
 `dynamic_trailing=false`, the update uses the dashboard's Update deal flow, which
-resets an armed trailing stop before recalculating it. Consider that reset
-explicitly. Widening emergency stop_loss or either trailing parameter is allowed
+keeps an armed trailing stop and can only tighten it. Widening emergency stop_loss or either trailing parameter is allowed
 when justified above, including for losing or armed bots. Do not change
 unrelated settings, leverage, sizing, bot status, strategy, entry or exit orders.
 Strategy bots can be assessed, but only `agent` and legacy `terminal` bots are

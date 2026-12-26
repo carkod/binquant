@@ -162,7 +162,7 @@ UPDATE and TAKE_PROFIT decisions are claimed and applied automatically. Report e
 methods and missing evidence; never infer success from a proposal. Only active
 futures `agent` and legacy `terminal` bots with a filled position can be updated.
 Legacy `terminal` bots become `agent` when their routine exit settings are updated.
-Updates reuse edit/activate, including its armed-trail reset; streaming continues
+Updates reuse edit/activate, which keeps an armed trail; streaming continues
 to manage exchange protection. The model's policy lives only in `prompt.md`. Every scheduled assessment reviews
 settling/fading; profit is not a review trigger. For TAKE_PROFIT, preserve current
 parameters and use the supplied fee-adjusted target exactly. The worker checks
