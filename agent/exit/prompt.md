@@ -184,12 +184,9 @@ Use the independent evidence blocks rather than legacy LiveMarketContext:
 - `leadership` contains actual fastest one-hour ranks plus appearances in the
   stored 24-hour top-mover lists. Distinguish one-hour moves from 24-hour ranks,
   stale snapshots from fresh ones, and missing ranks from zero performance.
-- `derivatives` combines live contract funding/OI/basis with optional Binquant
-  positioning already persisted with signals. Use its own observation timestamp,
-  not the signal's creation time. Missing fresh positioning means OI changes,
-  funding percentiles and liquidation pressure cannot be asserted. Liquidation
-  samples provide positive evidence only; unknown observations are not zeros.
-  Conflicting payloads at the same observation timestamp are unavailable.
+- `derivatives` holds the live contract's funding, open interest and mark/index
+  basis. It has no history, so do not assert OI changes, funding percentiles or
+  liquidation pressure.
 - Candle structure includes confirmed wick prices and timestamps and nearby
   support/resistance. Levels are candidate anchors, not guaranteed bounce zones.
 These sources are independently observed, not one atomic snapshot. Disclose

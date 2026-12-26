@@ -458,7 +458,6 @@ async def hyperliquid_evidence(tmp_path, monkeypatch, cvd=None) -> dict:
     client.get_market_breadth = AsyncMock(return_value=None)
     client.get_fastest_movers = AsyncMock(side_effect=ValueError("warming up"))
     client.get_gainers_losers_series = AsyncMock(return_value=[])
-    client.get_signals = Mock(return_value=[])
     client.get_futures_positions = Mock(return_value=[])
 
     snapshot = instance.market_snapshot("XBTUSDCM")

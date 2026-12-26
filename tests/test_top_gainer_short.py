@@ -304,7 +304,7 @@ def make_context(
         assess_futures_liquidity=AsyncMock(
             return_value=LiquidityAssessment(True, "sufficient_depth")
         ),
-        dispatch_signal_record=AsyncMock(),
+        log_signal=Mock(),
         binbot_api=SimpleNamespace(
             get_cvd_symbol=AsyncMock(
                 return_value=cvd_snapshot([5, 4, 3, 2, 1, 0], now=NOW)
@@ -379,7 +379,7 @@ async def test_falling_ranking_requires_current_matching_top_ten_decliner(
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.telegram_notifier.dispatch_signal.assert_not_awaited()
     context.assess_futures_liquidity.assert_not_awaited()
     assert context.strategy_cooldowns == {}
@@ -393,8 +393,8 @@ async def test_falling_ranking_can_retry_when_a_matching_snapshot_arrives():
     await strategy.signal(135, 140, 132, 120)
     context.fastest_movers = make_falling_snapshot()
     await strategy.signal(135, 140, 132, 120)
-    signal = context.dispatch_signal_record.await_args.kwargs
-    context.dispatch_signal_record.assert_awaited_once()
+    signal = context.log_signal.call_args.kwargs
+    context.log_signal.assert_called_once()
     assert signal["indicators"]["falling_rank"] == 1
     assert signal["indicators"]["falling_price_change_1h_pct"] == -3.0
     assert (
@@ -449,8 +449,8 @@ async def test_confirmed_lower_high_emits_protected_short_with_falling_cvd() -> 
         bb_low=87.0,
     )
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert value.autotrade is True
     assert value.direction == "SHORT"
     assert value.bot_params.name == "top_gainer_short"
@@ -500,15 +500,12 @@ async def test_top_gainer_short_uses_full_autotrade_margin_without_risk_clamp():
     context.at_consumer.autotrade_settings.base_order_size = 10.0
     await TopGainerShort(cast(Any, context)).signal(135.0, 140.0, 132.0, 120.0)
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
+    value = context.log_signal.call_args.kwargs["value"]
     params = value.bot_params
     assert params.fiat_order_size == 10.0
     assert params.stop_loss == 2.5
     assert params.take_profit == 4.5
-    assert (
-        "stop_risk_sizing"
-        not in context.dispatch_signal_record.await_args.kwargs["indicators"]
-    )
+    assert "stop_risk_sizing" not in context.log_signal.call_args.kwargs["indicators"]
     msg = context.telegram_notifier.dispatch_signal.await_args.args[0]
     assert "Initial margin: 10.0 USDT" in msg
     context.finalize_signal_bot_params.assert_not_called()
@@ -537,7 +534,7 @@ async def test_signal_requests_autotrade_in_staging_and_production(
         bb_low=87.0,
     )
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
+    value = context.log_signal.call_args.kwargs["value"]
     assert value.autotrade is autotrade_enabled
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once_with(value)
     message = context.telegram_notifier.dispatch_signal.call_args.args[0]
@@ -560,8 +557,8 @@ async def test_signal_uses_lower_high_stop_without_hourly_candles() -> None:
         bb_low=88.0,
     )
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert value.bot_params.stop_loss == 2.5
     assert indicators["stop_loss_source"] == "lower_high"
     assert indicators["stop_loss_price_at_signal"] == 138.375
@@ -586,7 +583,7 @@ async def test_signal_requires_fresh_confirmed_lower_high() -> None:
 
     for context in contexts:
         await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
-        context.dispatch_signal_record.assert_not_awaited()
+        context.log_signal.assert_not_called()
         context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
 
 
@@ -613,7 +610,7 @@ async def test_signal_uses_latest_completed_candle_for_lower_high() -> None:
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert indicators["lower_high_confirmation_open_time"] == int(
         frame["open_time"].iloc[-2]
     )
@@ -645,9 +642,9 @@ async def test_signal_emits_without_top_gainer_bonus_when_ranking_is_unavailable
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    context.dispatch_signal_record.assert_awaited_once()
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    context.log_signal.assert_called_once()
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert value.score == 1.0
     assert indicators["current_top_gainer"] is False
     assert indicators["top_gainer_score_bonus"] == 0.0
@@ -668,7 +665,7 @@ async def test_signal_accepts_any_rank_in_top_gainers_snapshot(
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert indicators["top_gainer_rank"] == symbol_rank
 
 
@@ -682,8 +679,8 @@ async def test_current_top_gainer_scores_considerably_above_same_unranked_setup(
     for context in (ranked, unranked):
         await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    ranked_signal = ranked.dispatch_signal_record.await_args.kwargs["value"]
-    unranked_signal = unranked.dispatch_signal_record.await_args.kwargs["value"]
+    ranked_signal = ranked.log_signal.call_args.kwargs["value"]
+    unranked_signal = unranked.log_signal.call_args.kwargs["value"]
     assert ranked_signal.score - unranked_signal.score == 2.5
 
 
@@ -699,8 +696,8 @@ async def test_top_gainer_bonus_does_not_require_six_hour_watch(
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert value.score == 3.5
     assert indicators["top_gainer_watch_hours"] == snapshot_count - 1
     assert indicators["top_gainer_score_bonus"] == 2.0
@@ -716,7 +713,7 @@ async def test_signal_emits_only_once_for_same_lower_high_confirmation() -> None
     for _ in range(2):
         await strategy.signal(135.0, 95.0, 92.0, 87.0)
 
-    context.dispatch_signal_record.assert_awaited_once()
+    context.log_signal.assert_called_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
 
 
@@ -728,8 +725,8 @@ async def test_signal_tags_a_twenty_percent_gainer_as_high_priority() -> None:
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert indicators["strong_gainer"] is True
     assert indicators["top_gainer_watch_max_gain_24h_pct"] == 23.0
     assert value.score == 3.5
@@ -757,7 +754,7 @@ async def test_stretch_scores_price_history_without_inventing_missing_gainer_dat
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
+    value = context.log_signal.call_args.kwargs["value"]
     # New high and extension still score without a ranking; record gain needs data.
     assert value.score == (5.0 if ranked else 2.0)
     msg = context.telegram_notifier.dispatch_signal.await_args.args[0]
@@ -770,7 +767,7 @@ async def test_signal_ignores_non_futures_market() -> None:
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 95.0, 92.0, 87.0)
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -789,7 +786,7 @@ async def test_signal_marks_emitted_even_when_autotrade_processing_raises() -> N
 
     await strategy.signal(135.0, 95.0, 92.0, 87.0)
 
-    context.dispatch_signal_record.assert_awaited_once()
+    context.log_signal.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -919,16 +916,16 @@ async def test_chop_gate_penalizes_crossings_and_rejects_at_three(
     await strategy.signal(135.0, 140.0, 132.0, 120.0)
 
     if crossings >= 3:
-        context.dispatch_signal_record.assert_not_awaited()
+        context.log_signal.assert_not_called()
         context.telegram_notifier.dispatch_signal.assert_not_awaited()
         context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
         assert context.strategy_cooldowns == {}
         return
 
-    context.dispatch_signal_record.assert_awaited_once()
+    context.log_signal.assert_called_once()
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
     expected_penalty = crossings * CHOP_CROSSING_SCORE_PENALTY
     assert indicators["price_crossings_six_hours"] == crossings
     assert indicators["chop_crossing_threshold"] == CHOP_CROSSING_THRESHOLD == 3
@@ -955,7 +952,7 @@ async def test_repeated_crossings_reject_a_real_confirmed_lower_high():
 
     await strategy.signal(124.0, 140.0, 132.0, 120.0)
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.telegram_notifier.dispatch_signal.assert_not_awaited()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
 
@@ -1027,7 +1024,7 @@ async def test_signal_rejects_reclaimed_lower_high_or_invalid_price(current_pric
 
     await TopGainerShort(cast(Any, context)).signal(current_price, 140.0, 132.0, 120.0)
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1043,7 +1040,7 @@ async def test_signal_rejects_stop_distance_outside_dynamic_sizing_range(
 
     await TopGainerShort(cast(Any, context)).signal(current_price, 140.0, 132.0, 120.0)
 
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
 
 
@@ -1056,7 +1053,7 @@ async def test_missing_recent_protection_blocks_entry_and_can_retry_same_signal(
     entry_protection.side_effect = None
     entry_protection.return_value = None
     await strategy.signal(135, 140, 132, 120)
-    context.dispatch_signal_record.assert_not_awaited()
+    context.log_signal.assert_not_called()
     context.at_consumer.process_autotrade_restrictions.assert_not_awaited()
     entry_protection.return_value = SwingProtection(
         1,
@@ -1067,11 +1064,8 @@ async def test_missing_recent_protection_blocks_entry_and_can_retry_same_signal(
         0.8,
     )
     await strategy.signal(135, 140, 132, 120)
-    context.dispatch_signal_record.assert_awaited_once()
-    assert (
-        context.dispatch_signal_record.await_args.kwargs["value"].bot_params.stop_loss
-        == 2.0
-    )
+    context.log_signal.assert_called_once()
+    assert context.log_signal.call_args.kwargs["value"].bot_params.stop_loss == 2.0
 
 
 @pytest.mark.parametrize(
@@ -1124,8 +1118,8 @@ async def test_emitted_leverage_uses_final_score_after_crossing_penalty(
 
     await TopGainerShort(cast(Any, context)).signal(135.0, 140.0, 132.0, 120.0)
 
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
     assert value.score == expected_score
     assert value.bot_params.futures_leverage == expected_leverage
     assert indicators["futures_leverage"] == expected_leverage
@@ -1146,8 +1140,8 @@ async def test_top_gainer_bonus_requires_latest_gain_strictly_above_twenty_perce
     gainers[0].top_gainers[3].price_change_percent = gain
     context = make_context(gainers=gainers)
     await TopGainerShort(cast(Any, context)).signal(135.0, 140.0, 132.0, 120.0)
-    indicators = context.dispatch_signal_record.await_args.kwargs["indicators"]
-    value = context.dispatch_signal_record.await_args.kwargs["value"]
+    indicators = context.log_signal.call_args.kwargs["indicators"]
+    value = context.log_signal.call_args.kwargs["value"]
     assert indicators["current_top_gainer"] is qualifies
     assert indicators["top_gainer_score_bonus"] == (2.0 if qualifies else 0.0)
     assert value.score == (3.5 if qualifies else 1.0)
@@ -1168,7 +1162,7 @@ async def test_strategy_uses_refined_swing_distance_and_keeps_profit_trigger(
     )
     context = make_context()
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     assert signal["value"].bot_params.stop_loss == 2.0
     assert signal["value"].bot_params.trailing_deviation == 2.0
     assert signal["value"].bot_params.trailing_profit == 4.5
@@ -1184,7 +1178,7 @@ async def test_strategy_uses_refined_swing_distance_and_keeps_profit_trigger(
 async def test_falling_symbol_cvd_allows_signal_with_evidence(symbol_values):
     baseline_context = make_context()
     await TopGainerShort(cast(Any, baseline_context)).signal(135, 140, 132, 120)
-    baseline = baseline_context.dispatch_signal_record.await_args.kwargs["value"]
+    baseline = baseline_context.log_signal.call_args.kwargs["value"]
     context = make_context()
     context.binbot_api.get_cvd_symbol.return_value = cvd_snapshot(
         symbol_values, now=NOW
@@ -1193,7 +1187,7 @@ async def test_falling_symbol_cvd_allows_signal_with_evidence(symbol_values):
 
     await strategy.signal(135, 140, 132, 120)
 
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     symbol = signal["indicators"]["cvd_symbol"]
     assert symbol["direction"] == "falling"
     assert symbol["slope_usdt_per_minute"] < 0
@@ -1223,7 +1217,7 @@ async def test_failed_cvd_reduces_score_and_leverage_but_still_emits():
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     assert signal["value"].score == 2.5
     assert signal["value"].bot_params.futures_leverage == 3
     assert signal["indicators"]["soft_score_penalty"] == 1.0
@@ -1251,7 +1245,7 @@ async def test_non_falling_cvd_is_a_score_penalty(values):
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     assert signal["value"].score == 2.5
     assert signal["value"].bot_params.futures_leverage == 3
     assert signal["indicators"]["cvd_symbol_score_penalty"] == 1.0
@@ -1270,10 +1264,10 @@ async def test_stale_cvd_emits_once_with_penalty_and_consumes_the_setup():
     snapshot.stale = False
     await strategy.signal(135, 140, 132, 120)
 
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     assert signal["value"].score == 2.5
     assert signal["indicators"]["soft_score_penalty"] == 1.0
-    context.dispatch_signal_record.assert_awaited_once()
+    context.log_signal.assert_called_once()
     context.telegram_notifier.dispatch_signal.assert_awaited_once()
     context.at_consumer.process_autotrade_restrictions.assert_awaited_once()
     assert (TopGainerShort.ALGO, context.symbol) in context.strategy_cooldowns
@@ -1307,7 +1301,7 @@ async def test_failed_liquidity_still_checks_cvd_and_emits_at_lower_leverage(rea
 
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
 
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     assert signal["value"].score == 2.5
     assert signal["value"].bot_params.futures_leverage == 3
     assert signal["indicators"]["order_book_liquidity"]["reason"] == reason
@@ -1330,7 +1324,7 @@ async def test_liquidity_and_cvd_penalties_stack_and_lower_leverage():
     )
     context.binbot_api.get_cvd_symbol.return_value.stale = True
     await TopGainerShort(cast(Any, context)).signal(135, 140, 132, 120)
-    signal = context.dispatch_signal_record.await_args.kwargs
+    signal = context.log_signal.call_args.kwargs
     assert signal["indicators"]["score_before_soft_penalties"] == 3.5
     assert signal["indicators"]["soft_score_penalty"] == 2.0
     assert signal["value"].score == pytest.approx(1.5)
@@ -1345,7 +1339,7 @@ async def test_worker_calculations_preserve_signal_and_keep_dispatch_on_event_lo
 ):
     baseline_context = make_context()
     await TopGainerShort(cast(Any, baseline_context)).signal(135, 140, 132, 120)
-    baseline = baseline_context.dispatch_signal_record.await_args.kwargs
+    baseline = baseline_context.log_signal.call_args.kwargs
 
     context = make_context()
     pool = CalculationPool(workers=2)
@@ -1387,7 +1381,7 @@ async def test_worker_calculations_preserve_signal_and_keep_dispatch_on_event_lo
     monkeypatch.setattr(
         "strategies.top_gainer_short.price_crossings_six_hours", calculate_crossings
     )
-    context.dispatch_signal_record.side_effect = dispatch
+    context.log_signal.side_effect = dispatch
     context.telegram_notifier.dispatch_signal.side_effect = dispatch
     context.at_consumer.process_autotrade_restrictions.side_effect = dispatch
     try:
@@ -1400,7 +1394,7 @@ async def test_worker_calculations_preserve_signal_and_keep_dispatch_on_event_lo
     assert get_ident() not in worker_threads
     assert dispatch_threads == [get_ident()] * 3
     assert evaluation_times == [NOW.timestamp()] * 3
-    actual = context.dispatch_signal_record.await_args.kwargs
+    actual = context.log_signal.call_args.kwargs
     generated_fields = {
         "date": True,
         "bot_params": {"created_at", "updated_at", "entry_expires_at"},
@@ -1441,7 +1435,7 @@ async def emitted_signal(monkeypatch, symbol_data: SymbolModel) -> dict[str, Any
         lambda *args, **kwargs: 0,
     )
     await TopGainerShort(cast(Any, context)).signal(135.0, 140.0, 132.0, 120.0)
-    return context.dispatch_signal_record.await_args.kwargs
+    return context.log_signal.call_args.kwargs
 
 
 @pytest.mark.asyncio

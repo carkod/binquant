@@ -568,11 +568,9 @@ class DarkKnight:
             - Autotrade is disabled: calibration observations only
             {self.ti.regime_telegram_lines()}
         """
-        await self.ti.dispatch_signal_record(value=value, indicators=indicators)
-        if value.bot_params is None or value.bot_params.signal_id is None:
-            return
-        # Mark after persistence, before notification: never create a second
-        # observation merely because Telegram failed. Independent strategy key.
+        self.ti.log_signal(value=value, indicators=indicators)
+        # Mark before notification: never create a second observation merely
+        # because Telegram failed. Independent strategy key.
         self._last_emitted = confirmation
         if cooldowns is not None:
             cooldowns[key] = confirmation

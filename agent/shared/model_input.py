@@ -96,8 +96,6 @@ def model_view(prepared: dict) -> dict:
         ("price_crossings", "soft_penalties"),
     ):
         _drop_repeated(evidence.get(name), key, soft_gates)
-    # Missing derivatives inputs are already reported as warnings.
-    _drop_repeated(evidence.get("derivatives"), "missing", evidence.get("warnings"))
     _deduplicate_position(evidence)
     return view
 

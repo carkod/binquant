@@ -57,7 +57,6 @@ from strategies.skyfall import Skyfall
 
 
 class ContextEvaluator:
-    SIGNAL_PERSISTENCE_TIMEOUT_SECONDS = 2.0
     ORDER_BOOK_TIMEOUT_SECONDS = 3.0
     ORDER_BOOK_CACHE_SECONDS = 2.0
     REGIME_WINDOW_BARS = 96
@@ -352,7 +351,7 @@ class ContextEvaluator:
             )
 
     def finalize_signal_bot_params(self, value: SignalsConsumer) -> None:
-        """Finalize context-derived bot parameters before persistence or execution."""
+        """Finalize context-derived bot parameters before it is logged or executed."""
         bot_params = value.bot_params
         if (
             bot_params is None
@@ -373,118 +372,21 @@ class ContextEvaluator:
             signal_timestamp=int(datetime.now(UTC).timestamp() * 1000),
         )
 
-    async def dispatch_signal_record(
+    def log_signal(
         self,
         value: SignalsConsumer,
         indicators: dict[str, Any] | None = None,
     ) -> None:
-        """
-        Persist every strategy emission and attach its database ID to any bot
-        or grid payload before autotrade dispatches it.
-        """
-        grid_params = value.grid_params
-        signal_kind = value.signal_kind
-        try:
-            signal_kind = value.signal_kind or "bot"
-            bot_params = value.bot_params
-            grid_params = value.grid_params
-
-            context = self.latest_market_context
-            symbol_features = (
-                context.get_symbol_features(self.symbol)
-                if context is not None
-                else None
-            )
-            if bot_params is not None:
-                position = bot_params.position
-                direction = (
-                    position.value
-                    if hasattr(position, "value")
-                    else (
-                        position
-                        if position is not None
-                        else value.direction or "UNKNOWN"
-                    )
-                )
-            else:
-                direction = value.direction or "grid"
-            regime_value = self.regime_measures()["macroregime_directional"]
-            regime = regime_value if isinstance(regime_value, str) else None
-
-            merged_indicators: dict[str, Any] = dict(indicators or {})
-            if bot_params is not None and bot_params.market_type == MarketType.FUTURES:
-                merged_indicators.setdefault(
-                    "estimated_initial_margin",
-                    bot_params.fiat_order_size,
-                )
-            if value.open_interest_sizing is not None:
-                merged_indicators.setdefault(
-                    "open_interest_sizing",
-                    value.open_interest_sizing.model_dump(mode="json"),
-                )
-            if symbol_features is not None and symbol_features.derivatives is not None:
-                merged_indicators.setdefault(
-                    "derivatives_positioning",
-                    symbol_features.derivatives.model_dump(mode="json"),
-                )
-            if value.bb_spreads is not None:
-                merged_indicators.setdefault(
-                    "bb_spreads", value.bb_spreads.model_dump(mode="json")
-                )
-            if value.current_price:
-                merged_indicators.setdefault("current_price", value.current_price)
-            if value.score:
-                merged_indicators.setdefault("score", value.score)
-            for key, regime_value in self.regime_measures().items():
-                merged_indicators.setdefault(key, regime_value)
-
-            async with timeout(self.SIGNAL_PERSISTENCE_TIMEOUT_SECONDS):
-                signal = await self.binbot_api.create_signal(
-                    algorithm_name=(
-                        bot_params.name if bot_params is not None else "grid_ladder"
-                    ),
-                    symbol=self.symbol,
-                    generated_at=datetime.now(UTC),
-                    direction=direction,
-                    autotrade=value.autotrade,
-                    current_regime=regime,
-                    context=context.model_dump(mode="json") if context else {},
-                    signal_kind=signal_kind,
-                    bot_params=(
-                        bot_params.model_dump(
-                            mode="json",
-                            exclude=(
-                                {"futures_leverage"}
-                                if "futures_leverage" not in bot_params.model_fields_set
-                                else set()
-                            ),
-                        )
-                        if bot_params
-                        else {}
-                    ),
-                    grid_params=(
-                        grid_params.model_dump(mode="json") if grid_params else {}
-                    ),
-                    indicators=merged_indicators,
-                )
-            if signal is None or signal.id is None:
-                return
-            if grid_params is not None:
-                grid_params.signal_id = signal.id
-            if bot_params is not None:
-                bot_params.signal_id = signal.id
-        except TimeoutError:
-            logging.warning(
-                "Signal persistence for %s exceeded %.1fs; "
-                "trade path continues without signal_id.",
-                self.symbol,
-                self.SIGNAL_PERSISTENCE_TIMEOUT_SECONDS,
-            )
-        except Exception:
-            logging.exception(
-                "dispatch_signal_record failed for %s; trade path continues.",
-                self.symbol,
-            )
+        """Log what a strategy emitted, with the evidence for its decision."""
+        bot_params = value.bot_params
+        logging.info(
+            "Signal %s %s: direction=%s autotrade=%s indicators=%s",
+            bot_params.name if bot_params is not None else "grid_ladder",
+            self.symbol,
+            bot_params.position if bot_params is not None else value.direction,
+            value.autotrade,
+            indicators or {},
+        )
 
     async def process_data(
         self,

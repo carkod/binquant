@@ -169,7 +169,6 @@ def mock_production(api, now, bot):
     api.client.get_gainers_losers_series = AsyncMock(return_value=[])
     api.client.get_single_symbol = Mock(side_effect=ValueError("Metadata unavailable"))
     set_exchange_position(api, bot.pair, 2)
-    api.client.get_signals.return_value = []
     # No weekly research report is stored unless a test says otherwise.
     api.weekly_report.return_value = None
     # The candidate is a tradeable Binbot symbol unless a test says otherwise.
@@ -950,13 +949,12 @@ async def test_context_sources_are_fetched_concurrently():
         "get_gainers_losers_series",
     ):
         slow_async(getattr(api.client, name))
-    for name in ("get_futures_positions", "get_signals"):
-        slow_sync(getattr(api.client, name))
+    slow_sync(api.client.get_futures_positions)
     snapshot = market_snapshot(now)
 
     evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
 
-    assert state["peak"] >= 5
+    assert state["peak"] >= 4
     assert evidence["blockers"] == []
 
 
@@ -968,7 +966,6 @@ async def test_one_failing_context_source_only_warns_for_that_source():
     set_exchange_position(api, "XBTUSDTM", 0)
     api.client.get_cvd_symbol = AsyncMock(side_effect=RuntimeError("down"))
     api.client.get_fastest_movers = AsyncMock(side_effect=TimeoutError())
-    api.client.get_signals.side_effect = ValueError("down")
     snapshot = market_snapshot(now)
 
     evidence = await build_market_context(api, "XBTUSDTM", "long", snapshot)
@@ -978,7 +975,6 @@ async def test_one_failing_context_source_only_warns_for_that_source():
     assert evidence["exchange_position"] is not None
     assert "symbol_cvd unavailable: RuntimeError" in evidence["warnings"]
     assert "Market leadership unavailable: TimeoutError" in evidence["warnings"]
-    assert "Stored positioning unavailable: ValueError" in evidence["warnings"]
 
 
 @pytest.mark.asyncio
@@ -1048,7 +1044,6 @@ async def test_slow_market_wide_reads_are_shared_but_fast_sources_stay_fresh():
     assert api.client.get_futures_positions.call_count == 1
     # Fast-moving or per-symbol sources are read again for every candidate.
     assert api.client.get_cvd_symbol.await_count == 3
-    assert api.client.get_signals.call_count == 3
 
 
 @pytest.mark.asyncio
