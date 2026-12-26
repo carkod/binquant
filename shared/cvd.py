@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from math import fsum, isfinite, sqrt
 from typing import TYPE_CHECKING, Literal
 
+from shared.futures_market import FUTURES_SOURCES
+
 if TYPE_CHECKING:
     from pybinbot.models.cvd import CvdSymbolResponse
 
@@ -59,7 +61,7 @@ def calculate_cvd_direction(
             snapshot.updated_at.isoformat() if snapshot.updated_at is not None else None
         ),
     )
-    if snapshot.source != "kucoin_futures":
+    if snapshot.source not in FUTURES_SOURCES:
         return replace(evidence, reason="unsupported_source")
     if (
         not isfinite(now_seconds)

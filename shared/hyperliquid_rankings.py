@@ -26,7 +26,8 @@ from pybinbot import (
     OpenInterestHistoryPoint,
 )
 
-SOURCE = "hyperliquid_futures"
+from shared.futures_market import HYPERLIQUID_FUTURES_SOURCE
+
 # The main DEX and the HIP-3 DEX binbot ingests.
 PERP_DEXS = ("", "xyz")
 SAMPLE_INTERVAL_SECONDS = 5 * 60
@@ -241,7 +242,7 @@ class HyperliquidRankings:
                 )
         movers.sort(key=lambda row: row.price_change_1h_percent, reverse=True)
         return FastestMoversSnapshot(
-            source=SOURCE,
+            source=HYPERLIQUID_FUTURES_SOURCE,
             recorded_at=datetime.fromtimestamp(latest_at, UTC),
             comparison_at=datetime.fromtimestamp(hour_at, UTC)
             if hour_at is not None
@@ -267,7 +268,7 @@ class HyperliquidRankings:
             )
             snapshots.append(
                 GainersLosersSnapshot(
-                    source=SOURCE,
+                    source=HYPERLIQUID_FUTURES_SOURCE,
                     recorded_at=datetime.fromtimestamp(stamp, UTC).isoformat(),
                     top_gainers=ranked[:LEADERS],
                     top_losers=ranked[::-1][:LEADERS],

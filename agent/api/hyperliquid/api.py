@@ -25,7 +25,6 @@ from pybinbot import (
     QuoteAssets,
     tick_size_at_price,
 )
-from pybinbot.models.cvd import CvdSymbolResponse
 from pybinbot.streaming.hyperliquid.hyperliquid_async_client import HYPERLIQUID_WS_URL
 from pydantic import BaseModel
 from websockets.exceptions import WebSocketException
@@ -126,9 +125,6 @@ class HyperliquidBinbotApi(BoundedBinbotApi):
 
     async def get_market_breadth(self, size: int = 400) -> MarketBreadthSeries | None:
         return await to_thread(self.rankings.market_breadth, size)
-
-    async def get_cvd_symbol(self, symbol: str, limit: int = 15) -> CvdSymbolResponse:
-        raise NotImplementedError("Hyperliquid has no trade history to build CVD from")
 
     def get_futures_positions(self) -> list[HyperliquidPosition]:
         positions = self.market.list_positions(self.fiat)

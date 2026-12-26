@@ -17,6 +17,7 @@ from pybinbot import (
 
 from shared.higher_low import confirmed_higher_low
 from shared.lower_high_pattern import LowerHighPattern
+from shared.futures_market import KUCOIN_FUTURES_SOURCE
 from shared.utils import build_links_msg
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ class FastestMoverStrategy:
         if (
             current is None
             or previous is None
-            or current.source != "kucoin_futures"
+            or current.source != KUCOIN_FUTURES_SOURCE
             or previous.source != current.source
             or current.recorded_at is None
             or previous.recorded_at is None
@@ -216,7 +217,7 @@ class FastestMoverStrategy:
         latest = None
         latest_at = None
         for ranking in self.ti.gainers_losers_series:
-            if ranking.source != "kucoin_futures":
+            if ranking.source != KUCOIN_FUTURES_SOURCE:
                 continue
             recorded_at = timestamp_sort_key(ranking.recorded_at)
             if recorded_at is None or not isfinite(recorded_at):
