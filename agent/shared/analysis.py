@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 
 from agent.shared.config import Config
+from agent.shared.utils import trail_armed
 
 KUCOIN = "https://api-futures.kucoin.com"
 BAR_MS = 15 * 60 * 1000
@@ -297,7 +298,11 @@ def decide(
     ratios = {k: existing[k] / rec[k] for k in rec}
     fits = all(1 - FIT_BAND <= r <= 1 + FIT_BAND for r in ratios.values())
     adverse = structure_label == "adverse" or flow_label == "adverse"
-    armed = float(deal.get("trailing_stop_loss_price") or 0) != 0
+    armed = trail_armed(
+        bot.get("position") or "long",
+        float(deal.get("opening_price") or 0),
+        float(deal.get("stop_loss_price") or 0),
+    )
     if adverse:
         values = {k: min(existing[k], rec[k]) for k in rec}
         reasons.append(

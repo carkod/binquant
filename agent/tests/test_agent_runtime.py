@@ -582,7 +582,8 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
 ):
     bot.position = position
     bot.deal.current_price = current_price
-    bot.deal.trailing_stop_loss_price = armed_stop
+    bot.deal.opening_price = 100
+    bot.deal.stop_loss_price = armed_stop
     parameters = {"stop_loss": 3, "trailing_profit": 4, "trailing_deviation": 2}
     parameters[field] = new_value
     decision = ExitDecision(

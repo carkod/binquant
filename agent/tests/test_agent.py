@@ -74,7 +74,7 @@ def bot():
         trailing_deviation=2,
         fiat_order_size=20,
         futures_leverage=3,
-        deal={"opening_price": 100, "trailing_stop_loss_price": 102},
+        deal={"opening_price": 100},
         orders=[
             {
                 "order_type": "market",
@@ -278,7 +278,7 @@ def test_partial_candle_update_cannot_reset_an_armed_trail(config, bot, widens):
     armed = deepcopy(bot)
     armed.deal.current_price = 103
     armed.deal.trailing_profit_price = 104
-    armed.deal.trailing_stop_loss_price = 102
+    armed.deal.stop_loss_price = 102
     # In the widening case the trail arms during live risk validation.
     api = production(config, [bot, armed] if widens else [armed])
     before = exit_parameters(bot).model_dump()

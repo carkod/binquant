@@ -154,7 +154,7 @@ def active_bot(**overrides) -> dict:
         "stop_loss": 3.5,
         "trailing_profit": 4.5,
         "trailing_deviation": 2.5,
-        "deal": {"trailing_stop_loss_price": 0},
+        "deal": {"opening_price": 1.0, "stop_loss_price": 0},
     }
     bot.update(overrides)
     return bot
@@ -226,7 +226,7 @@ def test_armed_trailing_stop_is_never_widened_when_the_market_gets_wider():
         stop_loss=2.0,
         trailing_profit=3.0,
         trailing_deviation=1.5,
-        deal={"trailing_stop_loss_price": 0.79},
+        deal={"opening_price": 0.78, "stop_loss_price": 0.79},
     )
 
     result = analyze.decide(rec, bot, "neutral", "neutral")
