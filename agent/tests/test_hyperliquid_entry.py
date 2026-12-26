@@ -2,7 +2,7 @@
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime
 from time import time
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,12 +19,14 @@ from pybinbot import (
     Position,
     SymbolModel,
 )
+from pybinbot.models.cvd import CvdSymbolResponse
 
 from agent.api import factory
 from agent.api.exceptions import EntryRiskHold
 from agent.api.hyperliquid.api import HyperliquidProductionApi
 from shared.hyperliquid_rankings import HyperliquidRankings
 from agent.entry.rules import (
+    entry_eligibility_deadline,
     open_interest_evidence,
     ranked_candidates,
     validate_ranking,
@@ -416,10 +418,8 @@ def test_positions_and_funds_come_from_hyperliquid(tmp_path):
     instance.hyperliquid.get_balance.assert_called_once_with("USDC")
 
 
-@pytest.mark.asyncio
-async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(
-    tmp_path, monkeypatch
-):
+async def hyperliquid_evidence(tmp_path, monkeypatch, cvd=None) -> dict:
+    """Prepare BTC's market context from a fake Hyperliquid."""
     instance = api(tmp_path)
     now = time()
     market = instance.hyperliquid
@@ -454,6 +454,7 @@ async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(
 
     market.get_completed_klines.side_effect = klines
     client = cast(Any, instance.client)
+    client.get_cvd_symbol = AsyncMock(return_value=cvd)
     client.get_market_breadth = AsyncMock(return_value=None)
     client.get_fastest_movers = AsyncMock(side_effect=ValueError("warming up"))
     client.get_gainers_losers_series = AsyncMock(return_value=[])
@@ -462,6 +463,15 @@ async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(
 
     snapshot = instance.market_snapshot("XBTUSDCM")
     evidence = await build_market_context(instance, "XBTUSDCM", "long", snapshot)
+    return {**evidence, "market": market}
+
+
+@pytest.mark.asyncio
+async def test_preparation_needs_no_cvd_and_reads_the_exchange_by_name(
+    tmp_path, monkeypatch
+):
+    evidence = await hyperliquid_evidence(tmp_path, monkeypatch)
+    market = evidence.pop("market")
 
     assert {call.args[0] for call in market.get_completed_klines.call_args_list} == {
         "BTC"
@@ -496,3 +506,29 @@ def test_the_account_setting_picks_the_entry_api(monkeypatch, exchange, expected
     # The settings' fiat decides the margin currency and the contract ids.
     assert (instance.fiat, instance.quote_asset) == ("USDC", "USDC")
     assert instance.contract_suffix == "USDCM"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age_seconds", [None, 120], ids=["empty", "stale"])
+async def test_unusable_cvd_does_not_expire_a_hyperliquid_entry(
+    tmp_path, monkeypatch, age_seconds
+):
+    """CVD is optional here: a snapshot that adds nothing must not hold it."""
+    now = time()
+    updated_at = None if age_seconds is None else datetime.fromtimestamp(now - 120, UTC)
+    snapshot = CvdSymbolResponse(
+        source="hyperliquid_futures",
+        symbol="XBTUSDCM",
+        data=[],
+        reset_at=datetime.fromtimestamp(now - 3600, UTC),
+        updated_at=updated_at,
+        stale=True,
+        partial=False,
+    )
+    evidence = await hyperliquid_evidence(tmp_path, monkeypatch, snapshot)
+    evidence["candidate"] = {"snapshot_recorded_at": now}
+    evidence["entry_breadth"] = {"observed_at": now}
+
+    assert evidence["blockers"] == []
+    assert evidence["symbol_cvd"]["stale"]
+    assert entry_eligibility_deadline(evidence) > time()

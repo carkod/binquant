@@ -104,8 +104,9 @@ the KuCoin details below. The exit workflow does not support Hyperliquid.
 - Hyperliquid gives no open-interest history, so the 5m points come from these
   samples and the KuCoin rule applies to them. It needs three consecutive
   points. If one is missing, open interest is unavailable and earns nothing.
-- Hyperliquid gives no trade history. Symbol CVD earns no points, so two of
-  book pressure, trade tape and open interest must support the entry.
+- Symbol CVD comes from Binbot, which collects Hyperliquid's trades. It can
+  earn its points, but a missing or partial history does not block an entry,
+  because Binbot cannot backfill trades that it missed.
 - The trade tape has the latest 30 trades. The tape rule for full points still
   applies, so a very active market can earn only two.
 - Order value must be at least 10 USDC (margin multiplied by leverage).

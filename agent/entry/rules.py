@@ -201,22 +201,28 @@ def open_interest_evidence(
     }
 
 
+def usable_cvd_window(evidence: dict) -> str | None:
+    """The CVD window that can vote and score: the shortest fresh one with
+    enough coverage. None when CVD adds nothing to the entry."""
+    cvd = evidence.get("symbol_cvd") or {}
+    if cvd.get("stale", True):
+        return None
+    for minutes in ("15", "60"):
+        window = cvd.get("windows", {}).get(minutes, {})
+        if window.get("coverage", 0) >= 0.8 and window.get("delta_usdt") is not None:
+            return minutes
+    return None
+
+
 def entry_confirmation(evidence: dict, position: str) -> dict:
     """Require two of four distinct flow observations to support completed-candle trend."""
     direction = position_direction(position)
-    cvd = evidence.get("symbol_cvd") or {}
-    cvd_value = None
-    cvd_window = None
-    if not cvd.get("stale", True):
-        for minutes in ("15", "60"):
-            window = cvd.get("windows", {}).get(minutes, {})
-            if (
-                window.get("coverage", 0) >= 0.8
-                and window.get("delta_usdt") is not None
-            ):
-                cvd_value = window["delta_usdt"]
-                cvd_window = minutes
-                break
+    cvd_window = usable_cvd_window(evidence)
+    cvd_value = (
+        evidence["symbol_cvd"]["windows"][cvd_window]["delta_usdt"]
+        if cvd_window
+        else None
+    )
     liquidity = evidence["liquidity"]
     observations = {
         "book_pressure": liquidity["book"]["depth"]["50"]["imbalance"],
@@ -260,11 +266,13 @@ def entry_momentum_deadline(evidence: dict) -> float:
 
 
 def entry_eligibility_deadline(evidence: dict) -> float:
-    # Absent only where the exchange has no CVD; preparation blocks otherwise.
-    cvd = evidence.get("symbol_cvd")
-    cvd_at = timestamp_sort_key(cvd["updated_at"]) if cvd else None
-    if cvd and cvd_at is None:
-        raise ValueError("Entry CVD observation time unavailable")
+    # Only CVD that the entry rests on can expire it. Where CVD is mandatory,
+    # preparation has already blocked an entry without a usable window.
+    cvd_at = None
+    if usable_cvd_window(evidence):
+        cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
+        if cvd_at is None:
+            raise ValueError("Entry CVD observation time unavailable")
     deadlines = [
         evidence["captured_at"] + 180,
         evidence["candidate"]["snapshot_recorded_at"] + 900,

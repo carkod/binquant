@@ -1072,7 +1072,11 @@ def prepared(tmp_path, monkeypatch):
         "price_crossings": {"blocked": False},
         "entry_pullback": {"hold": False},
         "source_times": dict.fromkeys(("contract", "book", "trades"), STAMP),
-        "symbol_cvd": {"updated_at": (NOW - timedelta(seconds=20)).isoformat()},
+        "symbol_cvd": {
+            "updated_at": (NOW - timedelta(seconds=20)).isoformat(),
+            "stale": False,
+            "windows": {"15": {"coverage": 1.0, "delta_usdt": 1.0}},
+        },
         "liquidity": {"book": {"exchange_at": STAMP}, "tape": {"newest_at": STAMP}},
         "candles": {
             "5": {
