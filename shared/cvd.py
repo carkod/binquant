@@ -7,12 +7,12 @@ from datetime import UTC, datetime
 from math import fsum, isfinite, sqrt
 from typing import TYPE_CHECKING, Literal
 
+from shared.futures_market import FUTURES_SOURCES
+
 if TYPE_CHECKING:
     from pybinbot.models.cvd import CvdSymbolResponse
 
 
-# The feeds binbot collects, one for each exchange it trades on.
-CVD_SOURCES = ("kucoin_futures", "hyperliquid_futures")
 CVD_PEARSON_THRESHOLD = 0.70
 CVD_MIN_POINTS = 5
 CVD_MAX_POINTS = 12
@@ -61,7 +61,7 @@ def calculate_cvd_direction(
             snapshot.updated_at.isoformat() if snapshot.updated_at is not None else None
         ),
     )
-    if snapshot.source not in CVD_SOURCES:
+    if snapshot.source not in FUTURES_SOURCES:
         return replace(evidence, reason="unsupported_source")
     if (
         not isfinite(now_seconds)

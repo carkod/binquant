@@ -27,6 +27,7 @@ from agent.shared.models import MarketObservation
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.entry.decisions import EntryDecision
 from shared.fastest_mover_strategy import FastestMoverStrategy
+from shared.futures_market import FUTURES_SOURCES
 from agent.shared.stop_anchors import stop_invalidation_closes
 from agent.shared.utils import position_direction
 
@@ -35,7 +36,6 @@ from agent.shared.utils import position_direction
 # market is rejecting prices rather than trending.
 MAX_WICK_SHARE_1H = 0.55
 
-RANKING_SOURCES = ("kucoin_futures", "hyperliquid_futures")
 ENTRY_SPREAD_REWARD_MAX_BPS = 25
 ENTRY_SIDE_DEPTH_REWARD_MIN_USDT = 100
 ENTRY_QUOTE_TOLERANCE_BPS = 25
@@ -363,7 +363,7 @@ def entry_btc_trend(raw: list | None, now: float) -> dict[str, Any] | None:
 
 def validate_ranking(snapshot: FastestMoversSnapshot, now: float) -> None:
     if (
-        snapshot.source not in RANKING_SOURCES
+        snapshot.source not in FUTURES_SOURCES
         or snapshot.recorded_at is None
         or snapshot.comparison_at is None
         or not 0

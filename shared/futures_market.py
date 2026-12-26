@@ -12,13 +12,17 @@ from pybinbot import (
 FuturesMarket = KucoinFutures | HyperliquidFuturesPublic
 
 FIFTEEN_MINUTES_MS = 15 * 60 * 1000
+# The `source` that market data carries for each exchange binbot trades on.
+KUCOIN_FUTURES_SOURCE = "kucoin_futures"
+HYPERLIQUID_FUTURES_SOURCE = "hyperliquid_futures"
+FUTURES_SOURCES = (KUCOIN_FUTURES_SOURCE, HYPERLIQUID_FUTURES_SOURCE)
 
 
 def mover_source(exchange: ExchangeId) -> str:
     """The `source` a mover snapshot must carry to describe this exchange."""
     if exchange == ExchangeId.HYPERLIQUID:
-        return "hyperliquid_futures"
-    return "kucoin_futures"
+        return HYPERLIQUID_FUTURES_SOURCE
+    return KUCOIN_FUTURES_SOURCE
 
 
 @lru_cache(maxsize=1)
