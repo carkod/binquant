@@ -1,8 +1,6 @@
 name: Agent deployment
+# Updates the production agent checkout. Run manually: a merge must not deploy.
 on:
-  push:
-    branches:
-      - master
   workflow_dispatch:
 
 concurrency:
