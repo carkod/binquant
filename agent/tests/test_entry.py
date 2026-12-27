@@ -27,7 +27,7 @@ from agent.entry import worker
 from agent.entry.decisions import EntryDecision, StopAnchor
 from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.sizing import EntryRiskEstimate, estimate_entry_risk
-from agent.shared.models import MarketObservation
+from agent.shared.models import DecisionProvenance, MarketObservation
 from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
     ENTRY_SCORING_REVISION,
@@ -2424,6 +2424,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     api.open_entry.side_effect = open_entry
     telegram = AsyncMock()
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
+    provenance = DecisionProvenance(model="gpt-6-luna", reasoning_effort="low")
     submitted = await worker.submit_entry(
         config,
         api,
@@ -2433,6 +2434,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
         decision(invalidation=95 if position == Position.long else 105).model_copy(
             update={"score": evidence["score"]}
         ),
+        provenance=provenance,
     )
     assert submitted["action"] == "ENTER"
     assert submitted["notified"] is True
@@ -2449,6 +2451,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     saved_proposal = EntryProposal.model_validate_json(payload)
     assert saved_proposal.contract_multiplier == 0.01
     assert saved_proposal.scoring_revision == ENTRY_SCORING_REVISION
+    assert saved_proposal.decision_provenance == provenance
 
     # Exposure emerging between assessments invalidates the previous evidence.
     api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]

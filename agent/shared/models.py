@@ -11,6 +11,13 @@ class DecisionRationale(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class DecisionProvenance(BaseModel):
+    """The model and reasoning effort requested by the local runner."""
+
+    model: str
+    reasoning_effort: str
+
+
 class MarketObservation(BaseModel):
     """One market source, with either its data or the reason it is missing."""
 

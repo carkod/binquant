@@ -17,7 +17,7 @@ from pybinbot import (
 )
 from telegram import Bot
 
-from agent.shared.models import MarketObservation
+from agent.shared.models import DecisionProvenance, MarketObservation
 from agent.entry.decisions import EntryDecision
 from agent.entry.proposals import (
     EntryProposal,
@@ -963,6 +963,7 @@ async def build_entry_proposal(
         gate_analysis=gate_description(evidence),
         score_breakdown=breakdown,
         scoring_revision=evidence.get("scoring_revision"),
+        decision_provenance=evidence.get("decision_provenance"),
     )
 
 
@@ -973,11 +974,15 @@ async def submit_entry(
     telegram_bot: Bot | None,
     symbol: str,
     decision: EntryDecision,
+    *,
+    provenance: DecisionProvenance | None = None,
 ) -> dict:
     path = evidence_path(symbol)
     if not path.is_file():
         raise ValueError("No prepared entry evidence; run prepare first")
     evidence = json.loads(path.read_text())["evidence"]
+    if provenance is not None:
+        evidence["decision_provenance"] = provenance.model_dump()
     candidate = evidence["candidate"]
     if decision.action == "ENTER" and candidate.get("side") == "Relative turnover":
         raise ValueError("Entry candidate source is no longer eligible; prepare again")
