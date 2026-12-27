@@ -498,10 +498,17 @@ async def test_codex_returns_validated_json_without_service_secrets_or_shell_acc
 
 
 @pytest.mark.asyncio
-async def test_single_entry_uses_the_shared_model_runner(tmp_path, monkeypatch, config):
+@pytest.mark.parametrize("supplied_decision", [False, True])
+async def test_single_entry_records_only_known_model_provenance(
+    tmp_path, monkeypatch, config, supplied_decision
+):
     path = prepared_file(tmp_path)
     symbol = "SOLUSDTM"
     decision = hold("entry")
+    decision_file = None
+    if supplied_decision:
+        decision_file = tmp_path / "supplied-decision.json"
+        decision_file.write_text(decision.model_dump_json())
     run_model = AsyncMock(return_value=decision)
     submit = AsyncMock(return_value={"action": "HOLD"})
     api = Mock()
@@ -515,11 +522,22 @@ async def test_single_entry_uses_the_shared_model_runner(tmp_path, monkeypatch, 
     monkeypatch.setattr(entry_cli, "WorkflowStore", Mock(return_value=store))
 
     await entry_cli.run(
-        argparse.Namespace(command="decide", symbol=symbol, decision_file=None)
+        argparse.Namespace(command="decide", symbol=symbol, decision_file=decision_file)
     )
 
-    run_model.assert_awaited_once_with("entry", path)
-    submit.assert_awaited_once_with(config, api, store, None, symbol, decision)
+    if supplied_decision:
+        run_model.assert_not_awaited()
+    else:
+        run_model.assert_awaited_once_with("entry", path)
+    submit.assert_awaited_once_with(
+        config,
+        api,
+        store,
+        None,
+        symbol,
+        decision,
+        provenance=None if supplied_decision else decision_runner.decision_provenance(),
+    )
 
 
 @pytest.mark.asyncio
@@ -673,7 +691,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
             prepared_file(tmp_path)
         return [row]
 
-    async def decide(*_args):
+    async def decide(*_args, **_kwargs):
         assert time() - json.loads(path.read_text())["evidence"]["captured_at"] < 5
         return hold(workflow)
 
@@ -831,7 +849,8 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     decided = []
     sent_before_decision = []
 
-    async def decide(_workflow, path):
+    async def decide(_workflow, path, *, on_launch):
+        on_launch()
         evidence = json.loads(path.read_text())["evidence"]
         assert clock[0] < evidence["eligible_until"]
         decided.append(evidence["symbol"])
@@ -930,21 +949,88 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
     )
 
-    async def decide(_workflow, path):
+    async def decide(_workflow, path, *, on_launch):
+        on_launch()
         return decisions[json.loads(path.read_text())["evidence"]["symbol"]]
 
     submitted = []
 
-    async def submit(_config, _api, _store, _telegram, symbol, _decision):
+    async def submit(
+        _config, _api, _store, _telegram, symbol, _decision, *, provenance
+    ):
+        assert provenance == decision_runner.decision_provenance()
         submitted.append(symbol)
         return {"status": "recorded"}
 
     monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
     monkeypatch.setattr(decision_runner, "submit_entry", submit)
 
-    await decision_runner.assess_once("entry")
+    results = await decision_runner.assess_once("entry")
 
     assert submitted == ["AUTHORITATIVEUSDTM", "UNVERIFIEDUSDTM"]
+    assert all(
+        row["model_launched"]
+        and row["decision_provenance"]
+        == decision_runner.decision_provenance().model_dump()
+        for row in results
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "seconds_left,launched,reason",
+    [(4, False, "ValueError"), (60, True, "RuntimeError")],
+)
+async def test_scheduled_entry_records_launch_state_on_failure(
+    config, tmp_path, monkeypatch, seconds_left, launched, reason
+):
+    now = time()
+    monkeypatch.setattr(decision_runner, "time", lambda: now)
+    path = tmp_path / "evidence.json"
+    path.write_text(
+        json.dumps(
+            {
+                "evidence": {
+                    "symbol": "SOLUSDTM",
+                    "score": 80,
+                    "captured_at": now,
+                    "eligible_until": now + seconds_left,
+                }
+            }
+        )
+    )
+    rows = [{"symbol": "SOLUSDTM", "status": "ready", "evidence_file": str(path)}]
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
+    monkeypatch.setattr(
+        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
+    )
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
+    launch = AsyncMock(
+        return_value=SimpleNamespace(
+            returncode=1, communicate=AsyncMock(return_value=(None, None))
+        )
+    )
+    monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
+    submit = AsyncMock()
+    monkeypatch.setattr(decision_runner, "submit_entry", submit)
+
+    [result] = await decision_runner.assess_once("entry")
+
+    assert result["status"] == "error"
+    assert result["reason"] == reason
+    assert result["model_launched"] is launched
+    assert (
+        result["decision_provenance"]
+        == decision_runner.decision_provenance().model_dump()
+    )
+    assert launch.await_count == int(launched)
+    submit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

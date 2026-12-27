@@ -12,7 +12,7 @@ from telegram.error import TelegramError
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import evidence_path, prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
-from agent.shared.decision_runner import decide_from_evidence
+from agent.shared.decision_runner import decide_from_evidence, decision_provenance
 from agent.api.factory import entry_api
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
@@ -68,6 +68,7 @@ async def run(args: Namespace) -> None:
     if args.command == "prepare":
         result = await prepare_entries(api, store, symbol=args.symbol)
     else:
+        provenance = None
         if args.decision_file is None:
             path = evidence_path(args.symbol)
             if not path.is_file():
@@ -76,15 +77,24 @@ async def run(args: Namespace) -> None:
                 )
             decision = await decide_from_evidence("entry", path)
             assert isinstance(decision, EntryDecision)
+            provenance = decision_provenance()
         else:
             decision = EntryDecision.model_validate_json(args.decision_file.read_text())
         if api.telegram_delivery_enabled():
             async with Bot(config.telegram_token) as bot:
                 result = await submit_entry(
-                    config, api, store, bot, args.symbol, decision
+                    config,
+                    api,
+                    store,
+                    bot,
+                    args.symbol,
+                    decision,
+                    provenance=provenance,
                 )
         else:
-            result = await submit_entry(config, api, store, None, args.symbol, decision)
+            result = await submit_entry(
+                config, api, store, None, args.symbol, decision, provenance=provenance
+            )
     print(json.dumps(result, indent=2))
 
 
