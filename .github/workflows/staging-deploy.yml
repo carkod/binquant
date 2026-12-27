@@ -5,6 +5,10 @@ on:
     types: [completed]
   workflow_dispatch:
 
+concurrency:
+  group: staging-deploy
+  cancel-in-progress: false
+
 env:
   ACTIONS_RUNNER_DEBUG: false
 
@@ -14,6 +18,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (
         github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.conclusion == 'success'
       )
     runs-on: ubuntu-latest
@@ -36,6 +41,25 @@ jobs:
           chmod 600 ~/.ssh/home_server_key
 
           ssh-keyscan -p 2222 100.64.83.67 >> ~/.ssh/known_hosts
+
+      # Separate from /var/www/binquant, which is production.
+      - name: Deploy commit to binquant-staging
+        env:
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          ssh -i ~/.ssh/home_server_key \
+            -p 2222 \
+            "carkod@100.64.83.67" \
+            "DEPLOY_SHA=$DEPLOY_SHA bash -s" <<'EOF'
+          set -e
+          if [ ! -d /var/www/binquant-staging/.git ]; then
+            git clone https://github.com/carkod/binquant.git /var/www/binquant-staging
+          fi
+          cd /var/www/binquant-staging
+          git fetch origin "$DEPLOY_SHA"
+          git checkout --detach "$DEPLOY_SHA"
+          git log -1 --oneline
+          EOF
 
       - name: Deploy stack
         run: |
