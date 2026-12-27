@@ -32,6 +32,15 @@ public market data read through pybinbot's `KucoinFutures`, and the same `.env`
 configuration. Shared agent helpers stay in `agent/shared/`, without
 coupling the local tool to binquant's service configuration.
 
+## Staging and production
+
+Each checkout calls the Binbot that its own `.env` names. Production runs from
+`binquant`. Staging runs from `binquant-staging` and needs `ENV=staging` with the
+staging `BINBOT_API_BASE` and credentials. With `ENV=staging`, schedules are named
+`binquant-staging-…` and Telegram messages start with `[STAGING]`. The agent
+refuses to start when staging points at the production API, or when the
+`binquant-staging` checkout does not set `ENV=staging`.
+
 Use these commands to run the local skills.
 
 | Command | What it does |

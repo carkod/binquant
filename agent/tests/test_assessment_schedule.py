@@ -35,7 +35,10 @@ def scheduled(tmp_path, monkeypatch):
     monkeypatch.setattr(
         schedule,
         "Config",
-        lambda **_: SimpleNamespace(has_environment_overrides=False),
+        Mock(
+            return_value=SimpleNamespace(has_environment_overrides=False),
+            is_staging=Mock(return_value=False),
+        ),
     )
     return tmp_path
 
@@ -262,7 +265,10 @@ def test_linux_watch_installs_persistent_systemd_user_timer(tmp_path, monkeypatc
     monkeypatch.setattr(
         schedule,
         "Config",
-        lambda **_: SimpleNamespace(has_environment_overrides=False),
+        Mock(
+            return_value=SimpleNamespace(has_environment_overrides=False),
+            is_staging=Mock(return_value=False),
+        ),
     )
     monkeypatch.setattr(
         schedule,

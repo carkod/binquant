@@ -22,6 +22,10 @@ LOG_DIR = RUNTIME_DIR / "logs"
 LOG_ROTATION = "W0"
 LOG_BACKUPS = 8
 APPROVAL_TIMEOUT_SECONDS = 15 * 60
+# Staging is selected by ENV; its checkout sits beside the production one.
+STAGING_ENV = "staging"
+STAGING_CHECKOUT_NAME = "binquant-staging"
+PRODUCTION_API_HOSTS = frozenset({"api.terminal.binbot.in", "terminal.binbot.in"})
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,7 @@ class Config:
     approver_id: int
     # Main account address; public. Needed only to trade on Hyperliquid.
     hyperliquid_wallet: str
+    environment: str
     has_environment_overrides: bool = field(
         init=False, default=False, repr=False, compare=False
     )
@@ -75,9 +80,25 @@ class Config:
         return values
 
     @classmethod
+    def is_staging(cls) -> bool:
+        """Read ENV alone, for callers that do not need the full config."""
+        return cls.load_environment_values().get("ENV") == STAGING_ENV
+
+    @staticmethod
+    def _require_separation(environment: str, api_url: str) -> None:
+        """Keep staging code and settings away from the production API."""
+        if environment != STAGING_ENV:
+            if REPOSITORY_DIR.name == STAGING_CHECKOUT_NAME:
+                raise ValueError(
+                    f"The {STAGING_CHECKOUT_NAME} checkout requires ENV={STAGING_ENV}"
+                )
+        elif urlsplit(api_url).hostname in PRODUCTION_API_HOSTS:
+            raise ValueError("ENV=staging cannot use the production Binbot API")
+
+    @classmethod
     def load_credentials(cls) -> tuple[str, str]:
         """Load analysis credentials without constructing the full config."""
-        base = token = ""
+        base = token = environment = ""
         sources = [
             cls.load_env(path)
             for path in cls._environment_file_paths("BINBOT_ENV_FILE")
@@ -94,6 +115,7 @@ class Config:
                 base = source_base
             if source_token:
                 token = source_token
+            environment = values.get("ENV") or environment
         if not base or not token:
             raise SystemExit(
                 "Missing API credentials. Set BINBOT_TERMINAL_API_BASE_URL and "
@@ -101,6 +123,7 @@ class Config:
                 "in the environment, binquant .env or .env.local. "
                 "BINBOT_ENV_FILE selects a different file."
             )
+        cls._require_separation(environment, base)
         return base.rstrip("/"), token
 
     def __init__(
@@ -173,6 +196,8 @@ class Config:
             raise ValueError(f"Missing configuration: {', '.join(missing)}")
 
         api_url = cls._validate_url(values["BINBOT_API_BASE"], "BINBOT_API_BASE")
+        environment = values.get("ENV", "")
+        cls._require_separation(environment, api_url)
         terminal_value = values.get("BINBOT_TERMINAL_URL")
         terminal_url = (
             cls._validate_url(terminal_value, "BINBOT_TERMINAL_URL")
@@ -196,6 +221,7 @@ class Config:
             "chat_id": chat_id,
             "approver_id": approver_id,
             "hyperliquid_wallet": values.get("HYPERLIQUID_WALLET", "").strip(),
+            "environment": environment,
         }
 
     @staticmethod

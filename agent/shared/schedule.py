@@ -45,8 +45,19 @@ def interval_seconds(workflow: Schedule) -> int:
     return SAMPLES_INTERVAL_SECONDS if workflow == "samples" else INTERVAL_SECONDS
 
 
+def _launchd_label(workflow: Schedule) -> str:
+    # Both checkouts can share a host, so each environment needs its own names.
+    prefix = "in.binquant.staging" if Config.is_staging() else "in.binquant"
+    return f"{prefix}.{workflow}-assessments"
+
+
+def _systemd_stem(workflow: Schedule) -> str:
+    prefix = "binquant-staging" if Config.is_staging() else "binquant"
+    return f"{prefix}-{workflow}-assessments"
+
+
 def _systemd_names(workflow: Schedule) -> tuple[str, str]:
-    stem = f"binquant-{workflow}-assessments"
+    stem = _systemd_stem(workflow)
     return f"{stem}.service", f"{stem}.timer"
 
 
@@ -110,7 +121,7 @@ def schedule_status(workflow: Schedule) -> dict:
     if sys.platform == "linux":
         status = _linux_schedule_status(workflow)
     elif sys.platform == "darwin":
-        label = f"in.binquant.{workflow}-assessments"
+        label = _launchd_label(workflow)
         status = {
             "workflow": workflow,
             "scheduled": False,
@@ -197,7 +208,7 @@ def _start_linux_schedule(workflow: Schedule, arguments: list[str]) -> dict:
             f"Environment={_unit_quote(f'HOME={Path.home()}')}",
             f"Environment={_unit_quote(f'PATH={os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")}')}",
             "ExecStart=" + " ".join(_unit_quote(argument) for argument in arguments),
-            f"SyslogIdentifier=binquant-{workflow}-assessments",
+            f"SyslogIdentifier={_systemd_stem(workflow)}",
             "",
         ]
     )
@@ -293,7 +304,7 @@ def start_schedule(
             )
         return status
     SCHEDULE_DIR.mkdir(parents=True, exist_ok=True)
-    label = f"in.binquant.{workflow}-assessments"
+    label = _launchd_label(workflow)
     log = str(SCHEDULE_DIR / f"{workflow}.log")
     payload: dict[str, Any] = {
         "Label": label,
@@ -341,7 +352,7 @@ def stop_schedule(workflow: Schedule) -> dict:
             [
                 "launchctl",
                 "bootout",
-                f"gui/{os.getuid()}/in.binquant.{workflow}-assessments",
+                f"gui/{os.getuid()}/{_launchd_label(workflow)}",
             ],
             capture_output=True,
             timeout=10,
