@@ -35,8 +35,8 @@ from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 
 Workflow = Literal["entry", "exit"]
-DECISION_MODEL = "gpt-6.1-sol"
-DECISION_REASONING_EFFORT = "low"
+DECISION_MODEL = "gpt-6-luna"
+DECISION_REASONING_EFFORT = "medium"
 
 
 def decision_provenance() -> DecisionProvenance:
