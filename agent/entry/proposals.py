@@ -13,6 +13,7 @@ from telegram import Bot
 from telegram.error import TelegramError
 
 from agent.shared.config import Config
+from agent.shared.models import DecisionProvenance
 from agent.shared.telegram_notifications import send_html_message
 
 
@@ -41,6 +42,7 @@ class EntryProposal(BaseModel):
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
     scoring_revision: str | None = None
+    decision_provenance: DecisionProvenance | None = None
     gate_analysis: list[str] = Field(default_factory=list)
 
     @property

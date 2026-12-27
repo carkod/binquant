@@ -31,6 +31,25 @@ end time once and report the window. Keep results in the conversation.
   For partial exits, reconcile all fills or report the trade as unpriced.
   Report funding as unverified unless an authoritative record is available.
   Report matched-but-unpriced trades separately from trades missing notices.
+- For Hyperliquid trades, report USDC P&L. Reconcile opening and closing fills
+  by order ID, use fees from the exchange fills, and include funding from the
+  exchange's account funding records when it can be attributed to the bot.
+
+## Compare entry decision models
+
+- Join the saved proposal's `decision_provenance.model` and
+  `decision_provenance.reasoning_effort` to the closed bot by UUID. These
+  values identify the model and effort requested by the runner when making the
+  entry decision. Review the entry model even if deployment changed before the
+  bot closed. Mark supplied decision files and older records with no verified
+  deployment evidence as unknown.
+- Compare the same exchange, scoring revision and entry mode. For each model
+  and effort, show the closed trade count, win rate, net and average P&L, fees
+  and funding. Show model attempts, errors, and opens separately when schedule
+  logs and fill records cover the comparison window. Margin holds before a
+  model call do not belong to a model. Use similar observation periods and
+  report differences in the market, settings, and opportunity count before
+  attributing any P&L change to a model switch.
 
 ## Recommend weights
 

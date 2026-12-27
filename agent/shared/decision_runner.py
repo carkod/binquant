@@ -27,6 +27,7 @@ from agent.shared.config import (
     Config,
 )
 from agent.shared.model_input import model_json
+from agent.shared.models import DecisionProvenance
 from agent.api.factory import entry_api
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
@@ -34,6 +35,12 @@ from agent.shared.store import WorkflowStore
 Workflow = Literal["entry", "exit"]
 DECISION_MODEL = "gpt-6.1-sol"
 DECISION_REASONING_EFFORT = "low"
+
+
+def decision_provenance() -> DecisionProvenance:
+    return DecisionProvenance(
+        model=DECISION_MODEL, reasoning_effort=DECISION_REASONING_EFFORT
+    )
 
 
 def _prepared_entry_score(row: dict) -> int:
@@ -51,6 +58,7 @@ def _prepared_entry_score(row: dict) -> int:
 async def decide_from_evidence(
     workflow: Workflow, path: Path
 ) -> EntryDecision | ExitDecision:
+    provenance = decision_provenance()
     prepared = json.loads(path.read_text())
     evidence = prepared["evidence"]
     deadline = min(
@@ -83,9 +91,9 @@ async def decide_from_evidence(
             "never",
             "exec",
             "--model",
-            DECISION_MODEL,
+            provenance.model,
             "-c",
-            f'model_reasoning_effort="{DECISION_REASONING_EFFORT}"',
+            f'model_reasoning_effort="{provenance.reasoning_effort}"',
             "--ephemeral",
             "--sandbox",
             "read-only",
@@ -280,16 +288,31 @@ async def assess_once(
                 path.unlink(missing_ok=True)
                 results.append({**row, **hold})
                 continue
+            provenance = decision_provenance() if workflow == "entry" else None
+            if provenance is not None:
+                row = {**row, "decision_provenance": provenance.model_dump()}
             decision = await decide_from_evidence(workflow, path)
             if isinstance(decision, EntryDecision):
                 if notify:
                     async with Bot(config.telegram_token) as telegram:
                         result = await submit_entry(
-                            config, api, store, telegram, row["symbol"], decision
+                            config,
+                            api,
+                            store,
+                            telegram,
+                            row["symbol"],
+                            decision,
+                            provenance=provenance,
                         )
                 else:
                     result = await submit_entry(
-                        config, api, store, None, row["symbol"], decision
+                        config,
+                        api,
+                        store,
+                        None,
+                        row["symbol"],
+                        decision,
+                        provenance=provenance,
                     )
             else:
                 identifier = UUID(row["bot_id"])
