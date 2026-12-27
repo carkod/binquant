@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
@@ -56,7 +58,7 @@ def _prepared_entry_score(row: dict) -> int:
 
 
 async def decide_from_evidence(
-    workflow: Workflow, path: Path
+    workflow: Workflow, path: Path, *, on_launch: Callable[[], None] | None = None
 ) -> EntryDecision | ExitDecision:
     provenance = decision_provenance()
     prepared = json.loads(path.read_text())
@@ -142,6 +144,8 @@ async def decide_from_evidence(
             env=environment,
         )
         try:
+            if on_launch is not None:
+                on_launch()
             await asyncio.wait_for(
                 process.communicate(prompt.encode()), timeout=min(remaining, 150)
             )
@@ -290,8 +294,16 @@ async def assess_once(
                 continue
             provenance = decision_provenance() if workflow == "entry" else None
             if provenance is not None:
-                row = {**row, "decision_provenance": provenance.model_dump()}
-            decision = await decide_from_evidence(workflow, path)
+                row = {
+                    **row,
+                    "decision_provenance": provenance.model_dump(),
+                    "model_launched": False,
+                }
+                decision = await decide_from_evidence(
+                    workflow, path, on_launch=partial(row.update, model_launched=True)
+                )
+            else:
+                decision = await decide_from_evidence(workflow, path)
             if isinstance(decision, EntryDecision):
                 if notify:
                     async with Bot(config.telegram_token) as telegram:

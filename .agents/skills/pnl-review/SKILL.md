@@ -45,10 +45,12 @@ end time once and report the window. Keep results in the conversation.
   deployment evidence as unknown.
 - Compare the same exchange, scoring revision and entry mode. For each model
   and effort, show the closed trade count, win rate, net and average P&L, fees
-  and funding. Show model attempts, errors, and opens separately when schedule
-  logs and fill records cover the comparison window. Margin holds before a
-  model call do not belong to a model. Use similar observation periods and
-  report differences in the market, settings, and opportunity count before
+  and funding. When schedule logs and fill records cover the comparison
+  window, count only rows with `model_launched: true` as model attempts. Show
+  errors after launch, skips before launch, and fills separately. For older
+  rows without the launch flag, report attempt counts as unverified. Use
+  similar observation periods and report differences in the market, settings,
+  and opportunity count before
   attributing any P&L change to a model switch.
 
 ## Recommend weights
