@@ -89,7 +89,13 @@ async def track_bot_status(config: Config, bot_id: UUID) -> None:
 
 
 async def run_command(config: Config, args: argparse.Namespace) -> None:
-    api = await asyncio.to_thread(exchange_api, config)
+    # Only break-even reads the exchange position. Panic and explicit targets
+    # go through Binbot alone and must work without a local wallet.
+    api = await asyncio.to_thread(
+        exchange_api,
+        config,
+        reads_account=args.command == "take-profit" and args.break_even,
+    )
     store = WorkflowStore()
     entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
     if args.command == "panic":

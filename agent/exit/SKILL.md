@@ -13,6 +13,8 @@ use the separate [entry skill](../entry/SKILL.md).
 Scheduled assessments, single assessments and direct exit commands select the
 production client from Binbot’s `autotrade_settings.exchange_id` and
 `autotrade_settings.fiat`. They use bots in that exchange and settlement currency.
+On Hyperliquid, assessments and break-even targets need `HYPERLIQUID_WALLET`.
+Panic, explicit price and percentage targets, and status watches do not.
 
 When no active bots match the scope, the scheduled worker skips model analysis
 and market-data preparation. The age fallback and bot-status checks still run;

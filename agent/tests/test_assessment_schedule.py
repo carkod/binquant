@@ -1098,6 +1098,7 @@ async def test_exit_without_active_bots_skips_model_and_market_reads_but_polls_s
     api.active_futures_bots.return_value = [bot] if filtered_out else []
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     monkeypatch.setattr("agent.exit.worker.RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(store, "pending_bot_status_events", Mock(return_value=[{}]))

@@ -36,6 +36,7 @@ from agent.api.exceptions import ProductionApiError
 from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
 from agent.shared.config import HYPERLIQUID_SAMPLES_PATH, Config
+from agent.shared.utils import position_direction
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from shared.hyperliquid_rankings import HyperliquidRankings
 
@@ -139,9 +140,7 @@ class HyperliquidBinbotApi(BoundedBinbotApi):
         return [
             HyperliquidPosition(
                 symbol=ids.get(position.symbol, position.symbol),
-                current_qty=position.quantity
-                if position.side == Position.long
-                else -position.quantity,
+                current_qty=position_direction(position.side) * position.quantity,
                 avg_entry_price=position.entry_price,
                 mark_price=position.mark_price,
             )
@@ -152,10 +151,9 @@ class HyperliquidBinbotApi(BoundedBinbotApi):
         position = self.market.get_position(self.exchange_symbol(symbol))
         if position is None:
             return HyperliquidPosition(symbol=symbol, current_qty=0)
-        sign = 1 if position.side == Position.long else -1
         return HyperliquidPosition(
             symbol=symbol,
-            current_qty=sign * position.quantity,
+            current_qty=position_direction(position.side) * position.quantity,
             avg_entry_price=position.entry_price,
             mark_price=position.mark_price,
         )
@@ -174,8 +172,8 @@ class HyperliquidProductionApi(ProductionApi):
     btc_contract = "BTC"
     supports_fee_adjusted_take_profit = False
 
-    def __init__(self, config: Config) -> None:
-        if not config.hyperliquid_wallet:
+    def __init__(self, config: Config, *, reads_account: bool = True) -> None:
+        if reads_account and not config.hyperliquid_wallet:
             raise ValueError(
                 "Set HYPERLIQUID_WALLET to the account address to trade on Hyperliquid"
             )

@@ -7,6 +7,7 @@ from telegram.error import NetworkError
 
 from agent.exit.notifications import poll_bot_status_watches
 from agent.api.production import ProductionApi, ProductionApiError
+from agent.shared import decision_runner
 from agent.tests.test_agent import (
     bot as bot,
     config as config,
@@ -52,6 +53,38 @@ async def test_bot_status_watcher_notifies_pending_active_and_completed(
     assert store.watched_bot_statuses() == [
         {"bot_id": str(bot.id), "symbol": bot.pair, "status": "completed"}
     ]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Set HYPERLIQUID_WALLET to the account address to trade on Hyperliquid",
+        "Agent assessments support KuCoin and Hyperliquid",
+    ],
+)
+@pytest.mark.asyncio
+async def test_watched_bots_are_reported_when_the_exchange_cannot_be_assessed(
+    bot, store, config, monkeypatch, reason
+):
+    store.watch_bot_status(bot.id, bot.pair, Status.pending.value, 100)
+    api = Mock()
+    api.get_bot.return_value = bot.model_copy(update={"status": Status.active})
+    api.telegram_delivery_enabled.return_value = True
+    telegram = AsyncMock()
+    telegram.__aenter__.return_value = telegram
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
+    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
+    monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
+    monkeypatch.setattr(
+        decision_runner, "exchange_api", Mock(side_effect=ValueError(reason))
+    )
+
+    with pytest.raises(ValueError, match=reason):
+        await decision_runner.assess_once("exit")
+
+    assert "pending → active" in telegram.send_message.await_args.kwargs["text"]
+    assert store.pending_bot_status_events() == []
 
 
 @pytest.mark.asyncio

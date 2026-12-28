@@ -1,11 +1,18 @@
 import asyncio
+from argparse import Namespace
 from time import sleep, time
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from pybinbot import BotResponse, Position, Status
+from pybinbot import (
+    AutotradeSettingsSchema,
+    BotResponse,
+    ExchangeId,
+    Position,
+    Status,
+)
 
 from agent.exit import main
 from agent.exit import worker
@@ -16,6 +23,7 @@ from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import (
     bot as bot,
     config as config,
+    no_service_login as no_service_login,
     store as store,
     proposal as proposal,
 )
@@ -314,3 +322,63 @@ async def test_a_percentage_take_profit_price_is_exact(
 
     assert result["target_price"] == expected
     assert result["status"] == "take-profit-set"
+
+
+@pytest.mark.parametrize(
+    "command,price,percent",
+    [("panic", None, None), ("take-profit", 110, None), ("take-profit", None, 10)],
+)
+@pytest.mark.usefixtures("no_service_login")
+@pytest.mark.asyncio
+async def test_hyperliquid_bot_commands_need_no_local_wallet(
+    config, bot, store, monkeypatch, command, price, percent
+):
+    bot.exchange_id = ExchangeId.HYPERLIQUID
+    bot.fiat = "USDC"
+    bot.pair = "XBTUSDCM"
+    assert not config.hyperliquid_wallet
+    saved = bot.model_copy(update={"trailing": False, "take_profit": 10})
+    closed = bot.model_copy(deep=True, update={"status": Status.completed})
+    closed.deal.current_position_qty = 0
+    client = Mock()
+    client.get_autotrade_settings.return_value = AutotradeSettingsSchema(
+        exchange_id=ExchangeId.HYPERLIQUID, fiat="USDC", telegram_signals=False
+    )
+    client.get_bot.side_effect = (
+        [bot, bot, closed] if command == "panic" else [bot, bot, saved, saved]
+    )
+    client.deactivate_bot.return_value = BotResponse(message="Closed")
+    client.edit_bot.return_value = BotResponse(message="Saved")
+    client.activate_bot.return_value = BotResponse(message="Activated")
+    for name in (
+        "get_autotrade_settings",
+        "get_bot",
+        "deactivate_bot",
+        "edit_bot",
+        "activate_bot",
+        "submit_bot_event_logs",
+    ):
+        monkeypatch.setattr(
+            f"agent.api.bounded_binbot_api.BoundedBinbotApi.{name}",
+            getattr(client, name),
+            raising=False,
+        )
+    monkeypatch.setattr(main, "WorkflowStore", lambda *_: store)
+
+    await main.run_command(
+        config,
+        Namespace(
+            command=command,
+            bot_id=bot.id,
+            symbol=None,
+            request_id=None,
+            price=price,
+            percent=percent,
+            break_even=False,
+        ),
+    )
+
+    if command == "panic":
+        client.deactivate_bot.assert_called_once()
+    else:
+        client.activate_bot.assert_called_once()
