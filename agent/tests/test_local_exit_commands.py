@@ -265,7 +265,7 @@ def test_break_even_covers_incurred_cost_and_taker_close(bot, position):
         avg_entry_price=100,
         realised_pnl=-0.012,
     )
-    api.futures_market.get_symbol_info.return_value = SimpleNamespace(
+    api.futures_market.get_contract_spec.return_value = SimpleNamespace(
         multiplier=10, taker_fee_rate=0.0006, tick_size=0.01
     )
     assert api.break_even_price(bot, api.client.get_futures_position.return_value) == (

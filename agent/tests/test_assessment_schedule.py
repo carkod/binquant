@@ -104,7 +104,7 @@ def test_watch_samples_only_on_hyperliquid(monkeypatch, exchange):
     monkeypatch.setattr(entry_cli, "Config", Mock())
     monkeypatch.setattr(
         entry_cli,
-        "entry_api",
+        "exchange_api",
         Mock(return_value=SimpleNamespace(exchange_id=ExchangeId(exchange))),
     )
     monkeypatch.setattr(sys, "argv", ["entry", "watch"])
@@ -135,7 +135,7 @@ def test_watch_removes_the_sampler_it_added_when_entry_cannot_start(
     monkeypatch.setattr(entry_cli, "Config", Mock())
     monkeypatch.setattr(
         entry_cli,
-        "entry_api",
+        "exchange_api",
         Mock(return_value=SimpleNamespace(exchange_id=ExchangeId.HYPERLIQUID)),
     )
 
@@ -518,7 +518,7 @@ async def test_single_entry_records_only_known_model_provenance(
     monkeypatch.setattr(entry_cli, "decide_from_evidence", run_model)
     monkeypatch.setattr(entry_cli, "submit_entry", submit)
     monkeypatch.setattr(entry_cli, "Config", Mock(return_value=config))
-    monkeypatch.setattr(entry_cli, "entry_api", Mock(return_value=api))
+    monkeypatch.setattr(entry_cli, "exchange_api", Mock(return_value=api))
     monkeypatch.setattr(entry_cli, "WorkflowStore", Mock(return_value=store))
 
     await entry_cli.run(

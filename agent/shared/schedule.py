@@ -20,7 +20,7 @@ from uuid import UUID
 
 from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config, configure_logging
 from agent.shared.decision_runner import Workflow, assess_once
-from agent.api.factory import entry_api
+from agent.api.factory import exchange_api
 from agent.api.hyperliquid.api import HyperliquidProductionApi
 from agent.api.request_stats import REQUEST_STATS
 
@@ -393,7 +393,7 @@ def start_watchdog(seconds: float) -> threading.Timer:
 
 def take_samples() -> list[dict]:
     """Record one sample when binbot trades on Hyperliquid."""
-    api = entry_api(Config())
+    api = exchange_api(Config())
     if not isinstance(api, HyperliquidProductionApi):
         return [{"status": "skipped", "reason": "Binbot is not on Hyperliquid"}]
     return [{"status": "sampled", "samples": len(api.binbot.rankings.sample())}]

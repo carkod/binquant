@@ -5,10 +5,10 @@ flowchart TD
     Entry["entry/main.py — recommendations"] --> Config["shared/config.py"]
     Exit["exit/main.py — exits and local commands"] --> Config
     Config --> Environment["binquant .env, optional .env.local and process environment"]
-    Entry --> Shared["shared/production.py and shared/context.py"]
+    Entry --> Shared["api/factory.py and shared/context.py"]
     Exit --> Shared
     Shared --> API["Binbot production API"]
-    Shared --> KuCoin["KuCoin public market data, through pybinbot"]
+    Shared --> Exchange["KuCoin or Hyperliquid public market data, through pybinbot"]
     Entry --> Store["shared/store.py — WorkflowStore"]
     Store --> EntryDB["entry.sqlite3 — ranking observations and decisions"]
     Entry -->|recommendations| Delivery["shared/telegram_notifications.py"]
@@ -27,9 +27,9 @@ flowchart TD
 Read [entry/SKILL.md](entry/SKILL.md) for `/entry-strategies` and
 [exit/SKILL.md](exit/SKILL.md) for `/exit-params`. Each skill is independently
 triggered; running one never runs the other. Repository-wide routing remains
-in the top-level `AGENTS.md`. Both skills use production API evidence, KuCoin
-public market data read through pybinbot's `KucoinFutures`, and the same `.env`
-configuration. Shared agent helpers stay in `agent/shared/`, without
+in the top-level `AGENTS.md`. Both skills use production API evidence, public
+market data from the exchange set in Binbot (KuCoin or Hyperliquid), and the same
+`.env` configuration. Shared agent helpers stay in `agent/shared/`, without
 coupling the local tool to binquant's service configuration.
 
 ## Staging and production
@@ -69,7 +69,7 @@ uv run python -m agent.exit.main take-profit --bot-id UUID --price PRICE
 
 The take-profit command only saves the setting: it turns the target into a
 percentage of the opening price, disables trailing, and activates the bot through
-BinbotApi. Binbot then places a KuCoin reduce-only conditional limit order at that
+BinbotApi. Binbot then places an exchange-native reduce-only conditional limit order at that
 price and keeps it correct. The agent stores no target, checks no prices, and does
 not need a schedule for it. The order fills at the target or better; fees and
 future funding can change the realized result. To remove a take profit, change the

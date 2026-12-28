@@ -499,7 +499,7 @@ def test_the_account_setting_picks_the_entry_api(monkeypatch, exchange, expected
         hyperliquid_wallet="0x" + "1" * 40,
     )
 
-    instance = factory.entry_api(cast(Any, config))
+    instance = factory.exchange_api(cast(Any, config))
 
     assert type(instance) is expected
     # The settings' fiat decides the margin currency and the contract ids.

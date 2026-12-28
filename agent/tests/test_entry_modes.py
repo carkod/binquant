@@ -59,7 +59,7 @@ async def test_decide_accepts_a_file_without_an_expiry(
     api, store, _ = prepared
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(entry_cli, "Config", lambda: config)
-    monkeypatch.setattr(entry_cli, "entry_api", lambda _: api)
+    monkeypatch.setattr(entry_cli, "exchange_api", lambda _: api)
     monkeypatch.setattr(entry_cli, "WorkflowStore", lambda _: store)
     monkeypatch.setattr("agent.entry.decisions.timestamp", lambda: int(STAMP * 1000))
     if mode is None:

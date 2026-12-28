@@ -162,10 +162,6 @@ class ProductionApi:
                 result[minutes] = {"error": type(error).__name__}
         return result
 
-    def exit_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
-        """Backward-compatible name for exit workflow candle fallbacks."""
-        return self.market_candle_fallbacks(symbol, intervals)
-
     def get_bot(self, bot_id: UUID) -> BotModel:
         with production_errors("bot read"):
             bot = self.client.get_bot(str(bot_id))
@@ -579,7 +575,7 @@ class ProductionApi:
         immediately before saving. Both models carry an integer current_qty.
         """
         with production_errors("break-even inputs"):
-            contract = self.futures_market.get_symbol_info(bot.pair)
+            contract = self.contract_spec(bot.pair)
         if (
             position.current_qty is None
             or position.current_qty == 0
@@ -608,7 +604,7 @@ class ProductionApi:
         """One native tick farther into profit than fee-adjusted break-even."""
         break_even = self.break_even_price(bot, position)
         with production_errors("take-profit tick read"):
-            contract = self.futures_market.get_symbol_info(bot.pair)
+            contract = self.contract_spec(bot.pair)
         tick = Decimal(str(contract.tick_size))
         direction = position_direction(bot.position)
         price = float(Decimal(str(break_even)) + direction * tick)

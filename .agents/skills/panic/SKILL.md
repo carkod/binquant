@@ -1,6 +1,6 @@
 ---
 name: panic
-description: Immediately panic-close one managed KuCoin futures bot when the user explicitly requests /panic with a bot UUID or symbol.
+description: Immediately panic-close one managed futures bot when the user explicitly requests /panic with a bot UUID or symbol.
 ---
 
 Read [the exit workflow](../../../agent/exit/SKILL.md) and follow its "Local panic"

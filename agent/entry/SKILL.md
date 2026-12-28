@@ -1,6 +1,6 @@
 ---
 name: entry-strategies
-description: Assess fresh KuCoin futures entry candidates using Moonshot and Skyfall rules, market breadth and stable trend context. Use for /entry-strategies or requests to find long or short entries; sends compact Telegram notices and applies eligible entries automatically after production checks.
+description: Assess fresh futures entry candidates using Moonshot and Skyfall rules, market breadth and stable trend context. Use for /entry-strategies or requests to find long or short entries; sends compact Telegram notices and applies eligible entries automatically after production checks.
 ---
 
 # Entry strategy workflow

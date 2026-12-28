@@ -19,7 +19,3 @@ def exchange_api(config: Config) -> ProductionApi:
         raise ProductionApiError("Agent assessments support KuCoin and Hyperliquid")
     api.use_fiat(settings.fiat)
     return api
-
-
-# Preserve the existing entry caller interface.
-entry_api = exchange_api
