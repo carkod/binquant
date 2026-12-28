@@ -271,7 +271,8 @@ async def prepare_assessments(
             evidence["stop_anchors"] = stop_anchors(evidence, bot.position)
             opened = bot.deal.opening_timestamp
             if (
-                len(evidence["stop_anchors"]) == len(STOP_TIMEFRAMES)
+                api.supports_fee_adjusted_take_profit
+                and len(evidence["stop_anchors"]) == len(STOP_TIMEFRAMES)
                 and opened > 0
                 and 0 <= time() * 1000 - opened <= 30 * 60 * 1000
             ):
@@ -369,6 +370,11 @@ async def submit_decision(
     if decision.action == "HOLD":
         return {"status": "recorded", "action": "HOLD"}
     current = await asyncio.to_thread(api.get_bot, bot_id)
+    if not api.matches_market(current):
+        return {
+            "status": "superseded",
+            "reason": "Bot no longer matches the configured exchange and fiat",
+        }
     # Strategy bots are recorded, while agent and legacy terminal bots update.
     if current.name not in MANAGED_MANUAL_BOT_NAMES:
         return {"status": "recorded", "action": decision.action, "proposal": None}

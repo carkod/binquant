@@ -20,6 +20,7 @@ from agent.shared.config import (
     ENTRY_DATABASE_PATH,
     configure_logging,
 )
+from agent.api.factory import exchange_api
 from agent.api.production import ProductionApi
 from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
@@ -29,7 +30,7 @@ from agent.shared.telegram_notifications import send_html_message
 
 
 async def run_prepare(config: Config, args: argparse.Namespace) -> None:
-    api = ProductionApi(config)
+    api = await asyncio.to_thread(exchange_api, config)
     results = await prepare_assessments(
         api, WorkflowStore(), symbol=args.symbol, bot_id=args.bot_id
     )
@@ -45,7 +46,7 @@ async def run_decide(config: Config, args: argparse.Namespace) -> None:
         assert isinstance(decision, ExitDecision)
     else:
         decision = ExitDecision.model_validate_json(args.decision_file.read_text())
-    api = ProductionApi(config)
+    api = await asyncio.to_thread(exchange_api, config)
     store = WorkflowStore()
     if api.telegram_delivery_enabled():
         async with Bot(config.telegram_token) as bot:
@@ -88,7 +89,7 @@ async def track_bot_status(config: Config, bot_id: UUID) -> None:
 
 
 async def run_command(config: Config, args: argparse.Namespace) -> None:
-    api = ProductionApi(config)
+    api = await asyncio.to_thread(exchange_api, config)
     store = WorkflowStore()
     entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
     if args.command == "panic":

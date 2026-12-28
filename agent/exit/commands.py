@@ -42,6 +42,8 @@ async def process_stale_positions(
     bot_id: UUID | None = None,
 ) -> list[dict]:
     """Set a break-even take profit on aged, low-conviction managed positions."""
+    if not api.supports_fee_adjusted_take_profit:
+        return []
     results = []
     for bot in await asyncio.to_thread(api.active_futures_bots):
         if (
@@ -92,6 +94,8 @@ def select_bot(
             raise ValueError("No active agent or terminal bot found for this symbol")
         bot = max(candidates, key=lambda item: (item.created_at, str(item.id)))
     validate_manual_bot(bot)
+    if not api.matches_market(bot):
+        raise ValueError("The bot does not match the configured exchange and fiat")
     return bot
 
 

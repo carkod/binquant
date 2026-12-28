@@ -75,6 +75,7 @@ class ProductionApi:
     quote_asset = QuoteAssets.USDT
     contract_suffix = "USDTM"
     btc_contract = "XBTUSDTM"
+    supports_fee_adjusted_take_profit = True
     # A KucoinFutures here; the Hyperliquid subclass holds its own client.
     futures_market: Any
 
@@ -172,6 +173,13 @@ class ProductionApi:
             raise ProductionApiError("Production returned a different bot")
         return bot
 
+    def matches_market(self, bot: BotModel) -> bool:
+        return (
+            bot.exchange_id == self.exchange_id
+            and bot.fiat == self.fiat
+            and bot.pair.endswith(self.contract_suffix)
+        )
+
     def active_futures_bots(self) -> list[BotModel]:
         with production_errors("bot list read"):
             bots = self.client.get_bots(status=Status.active)
@@ -180,7 +188,7 @@ class ProductionApi:
             for bot in bots
             if bot.status == Status.active
             and bot.market_type == MarketType.FUTURES
-            and bot.pair.endswith(self.contract_suffix)
+            and self.matches_market(bot)
         ]
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:

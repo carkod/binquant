@@ -30,8 +30,7 @@ from agent.shared.config import (
 )
 from agent.shared.model_input import model_json
 from agent.shared.models import DecisionProvenance
-from agent.api.factory import entry_api
-from agent.api.production import ProductionApi
+from agent.api.factory import exchange_api
 from agent.shared.store import WorkflowStore
 
 Workflow = Literal["entry", "exit"]
@@ -171,8 +170,7 @@ async def assess_once(
     notify: bool = False,
 ) -> list[dict]:
     config = Config()
-    # The exit workflow reads KuCoin only.
-    api = entry_api(config) if workflow == "entry" else ProductionApi(config)
+    api = await asyncio.to_thread(exchange_api, config)
     # The account switch is authoritative for both scheduled and one-off cycles.
     # A missing value defaults to enabled; only explicit False disables delivery.
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)

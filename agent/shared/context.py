@@ -8,9 +8,6 @@ from statistics import median
 from time import time
 from typing import Any, Literal, cast
 
-from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
-    GetPositionListData,
-)
 from pandas import DataFrame
 from pandera.typing import DataFrame as TypedDataFrame
 from pybinbot import (
@@ -576,18 +573,18 @@ async def build_market_context(
             multiplier = finite_number(evidence["contract"]["multiplier"])
             price = finite_number(evidence["contract"]["lastTradePrice"])
             direction = position_direction(bot.position)
-            exchange_position = GetPositionListData.model_validate(
-                evidence["exchange_position"]
-            )
-            if (
-                exchange_position.current_qty is None
-                or exchange_position.current_qty == 0
-            ):
+            exchange_position = evidence["exchange_position"]
+            if not isinstance(exchange_position, dict):
+                raise ValueError("Live exchange position unavailable")
+            signed_quantity = exchange_position.get("current_qty")
+            if signed_quantity is None or signed_quantity == 0:
                 blockers.append("No live exchange position is open for this bot")
                 raise ValueError("No live exchange position")
-            if (exchange_position.current_qty < 0) != (bot.position == Position.short):
+            if not isfinite(signed_quantity):
+                raise ValueError("Invalid exchange position size")
+            if (signed_quantity < 0) != (bot.position == Position.short):
                 raise ValueError("Exchange position direction disagrees with the bot")
-            quantity = abs(exchange_position.current_qty)
+            quantity = abs(signed_quantity)
             # The actual stop, or the one the budgeted stop_loss implies before
             # Binbot has written it.
             stop_price = bot.deal.stop_loss_price or (
@@ -596,11 +593,13 @@ async def build_market_context(
                 else 0.0
             )
             notional = quantity * multiplier * price
+            currency = bot.fiat.lower()
             evidence["position_metrics"] = {
                 "contracts": quantity,
                 "bot_contracts": bot.deal.current_position_qty,
-                "notional_usdt": notional,
-                "initial_margin_usdt": bot.fiat_order_size,
+                "settlement_currency": bot.fiat,
+                f"notional_{currency}": notional,
+                f"initial_margin_{currency}": bot.fiat_order_size,
                 "directional_profit_pct": (price - bot.deal.opening_price)
                 / bot.deal.opening_price
                 * 100
@@ -608,7 +607,7 @@ async def build_market_context(
                 if bot.deal.opening_price > 0
                 else None,
                 "stop_loss_base_price": stop_loss_base_price(bot),
-                "loss_at_stop_usdt": quantity
+                f"loss_at_stop_{currency}": quantity
                 * multiplier
                 * max(0.0, (bot.deal.opening_price - stop_price) * direction)
                 if stop_price > 0

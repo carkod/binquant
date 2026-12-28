@@ -553,7 +553,7 @@ async def test_single_exit_uses_the_shared_model_runner(tmp_path, monkeypatch, c
     monkeypatch.setattr(exit_cli, "evidence_path", lambda _: path)
     monkeypatch.setattr(exit_cli, "decide_from_evidence", run_model)
     monkeypatch.setattr(exit_cli, "submit_decision", submit)
-    monkeypatch.setattr(exit_cli, "ProductionApi", Mock(return_value=api))
+    monkeypatch.setattr(exit_cli, "exchange_api", Mock(return_value=api))
     monkeypatch.setattr(exit_cli, "WorkflowStore", Mock(return_value=store))
 
     await exit_cli.run_decide(
@@ -632,8 +632,7 @@ async def test_background_cycle_respects_explicit_account_delivery_disable(
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
-    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(
         decision_runner,
         "WorkflowStore",
@@ -701,8 +700,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
-    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(
         decision_runner,
         "WorkflowStore",
@@ -773,8 +771,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
         "estimate_entry_risk",
         Mock(return_value=EntryRiskEstimate(1.0, 0.01)),
     )
-    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     telegram = AsyncMock()
     telegram.__aenter__.return_value = telegram
@@ -942,8 +939,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
-    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
@@ -1005,7 +1001,7 @@ async def test_scheduled_entry_records_launch_state_on_failure(
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
@@ -1067,8 +1063,7 @@ async def test_entry_model_is_skipped_when_margin_is_unavailable(
     api.entry_required_margin.return_value = 10
     api.available_funds.side_effect = balances
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
-    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
@@ -1102,8 +1097,7 @@ async def test_exit_without_active_bots_skips_model_and_market_reads_but_polls_s
     api.telegram_delivery_enabled.return_value = False
     api.active_futures_bots.return_value = [bot] if filtered_out else []
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
-    monkeypatch.setattr(decision_runner, "ProductionApi", lambda _: api)
-    monkeypatch.setattr(decision_runner, "entry_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     monkeypatch.setattr("agent.exit.worker.RUNTIME_DIR", tmp_path)
     monkeypatch.setattr(store, "pending_bot_status_events", Mock(return_value=[{}]))

@@ -14,12 +14,14 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_dat
     GetPositionListData,
 )
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
+from pybinbot import AutotradeSettingsSchema, ExchangeId, QuoteAssets
 from requests import HTTPError, Timeout
 
 from agent.exit import worker
 from agent.exit.proposals import ExitDecision, ExitParameters
 from agent.exit.risk import check_stop_widening
 from agent.exit.worker import decision_proposal, prepare_assessments, submit_decision
+from agent.shared import config as agent_config
 from agent.shared import context as market_context
 from agent.shared.config import AGENT_DIR, Config
 from agent.shared.context import (
@@ -31,6 +33,8 @@ from agent.shared.context import (
     regime_measures,
 )
 from agent.api.exceptions import EntryRiskHold
+from agent.api.factory import exchange_api
+from agent.api.hyperliquid.api import HyperliquidPosition, HyperliquidProductionApi
 from agent.api.production import ProductionApi
 from agent.tests.test_agent import (
     bot as bot,
@@ -390,6 +394,80 @@ async def test_entry_context_can_fall_back_to_30m_when_15m_is_missing(fresh_30m)
 
 
 @pytest.mark.asyncio
+async def test_configured_hyperliquid_exit_can_tighten_a_fractional_position(
+    config, bot, store, monkeypatch
+):
+    monkeypatch.setitem(agent_config.environ, "HYPERLIQUID_WALLET", "0x" + "1" * 40)
+    config = Config()
+    monkeypatch.setattr(
+        "agent.api.bounded_binbot_api.BoundedBinbotApi.get_autotrade_settings",
+        lambda self: AutotradeSettingsSchema(
+            exchange_id=ExchangeId.HYPERLIQUID, fiat="USDC"
+        ),
+    )
+    api = exchange_api(config)
+    assert isinstance(api, HyperliquidProductionApi)
+    hyperliquid_bot = bot.model_copy(
+        update={
+            "pair": "XBTUSDCM",
+            "exchange_id": ExchangeId.HYPERLIQUID,
+            "fiat": "USDC",
+            "quote_asset": QuoteAssets.USDC,
+        }
+    )
+    wrong_exchange = hyperliquid_bot.model_copy(
+        update={"exchange_id": ExchangeId.KUCOIN}
+    )
+    wrong_fiat = hyperliquid_bot.model_copy(update={"fiat": "USDT"})
+    now = time()
+    market = market_snapshot(now)
+    market.symbol = hyperliquid_bot.pair
+    market.sources["contract"].data.update(symbol=hyperliquid_bot.pair, multiplier=1)
+    market.cvd_required = False
+    monkeypatch.setattr(api, "market_snapshot", Mock(return_value=market))
+    monkeypatch.setattr(api, "weekly_report", Mock(return_value=None))
+    update_deal = Mock()
+    monkeypatch.setattr(api, "update_deal", update_deal)
+    monkeypatch.setattr(api, "get_bot", Mock(return_value=hyperliquid_bot))
+    api.client = Mock(
+        get_single_symbol=Mock(side_effect=ValueError("Metadata unavailable")),
+        get_cvd_symbol=AsyncMock(return_value=None),
+        get_market_breadth=AsyncMock(return_value=None),
+        get_fastest_movers=AsyncMock(return_value=None),
+        get_gainers_losers_series=AsyncMock(return_value=[]),
+    )
+    api.client.get_bots.return_value = [wrong_exchange, wrong_fiat, hyperliquid_bot]
+    api.client.get_futures_positions.return_value = [
+        HyperliquidPosition(symbol=hyperliquid_bot.pair, current_qty=2.5)
+    ]
+
+    ready = await prepare_assessments(api, store)
+
+    assert [(row["status"], row["symbol"]) for row in ready] == [("ready", "XBTUSDCM")]
+    saved = json.loads(worker.evidence_path(hyperliquid_bot.id).read_text())["evidence"]
+    assert saved["position_metrics"]["contracts"] == 2.5
+    assert saved["position_metrics"]["notional_usdc"] == 275
+    decision = ExitDecision(
+        action="UPDATE",
+        parameters=ExitParameters(
+            stop_loss=2.5, trailing_profit=4, trailing_deviation=2
+        ),
+        methods=["confirmed swings"],
+        timeframes=["15m"],
+        reason="A confirmed swing supports tightening the emergency stop.",
+    )
+    telegram = Mock(send_message=AsyncMock())
+    result = await submit_decision(
+        config, api, store, telegram, hyperliquid_bot.id, decision
+    )
+
+    assert result["status"] == "auto-approved"
+    update_deal.assert_called_once()
+    assert update_deal.call_args.kwargs["bot_id"] == hyperliquid_bot.id
+    assert update_deal.call_args.kwargs["after"]["stop_loss"] == 2.5
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("minutes", [3, 5, 15])
 @pytest.mark.parametrize(
     "invalid", ["missing", "failed", "future", "stale", "short_history", "gapped"]
@@ -666,7 +744,7 @@ def test_stop_widening_uses_original_budget_and_live_position(bot):
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=100, mark_price=99
     )
-    api.futures_market.get_symbol_info.return_value = SimpleNamespace(
+    api.contract_spec.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
     check_stop_widening(api, bot, 5, 0.75)
@@ -690,7 +768,7 @@ def test_stop_widening_measures_a_planned_bot_from_its_entry_price(bot, planned)
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=101.5, mark_price=99
     )
-    api.futures_market.get_symbol_info.return_value = SimpleNamespace(
+    api.contract_spec.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
     if planned:

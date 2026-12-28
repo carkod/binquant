@@ -24,7 +24,7 @@ def check_stop_widening(
     )
     with production_errors("stop widening risk read"):
         position = api.client.get_futures_position(bot.pair)
-        contract = api.futures_market.get_symbol_info(bot.pair)
+        contract = api.contract_spec(bot.pair)
     qty = position.current_qty
     direction = position_direction(bot.position)
     if (
@@ -66,5 +66,5 @@ def check_stop_widening(
     )
     if loss > Decimal(str(budget)):
         raise EntryRiskHold(
-            f"Wider stop risks {loss:.2f} USDT against a {budget:g} USDT budget"
+            f"Wider stop risks {loss:.2f} {bot.fiat} against a {budget:g} {bot.fiat} budget"
         )

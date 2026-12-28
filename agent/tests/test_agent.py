@@ -11,9 +11,11 @@ from pybinbot import (
     BotModel,
     BotResponse,
     DealType,
+    ExchangeId,
     MarketType,
     OrderStatus,
     Position,
+    QuoteAssets,
 )
 
 from agent.exit.notifications import send_auto_approval_notice
@@ -66,6 +68,9 @@ def bot():
     return BotModel(
         id=uuid4(),
         pair="XBTUSDTM",
+        exchange_id=ExchangeId.KUCOIN,
+        fiat="USDT",
+        quote_asset=QuoteAssets.USDT,
         market_type=MarketType.FUTURES,
         name="terminal",
         status="active",

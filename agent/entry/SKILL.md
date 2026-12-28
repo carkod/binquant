@@ -86,7 +86,7 @@ these observations; after a long interruption the history gate warms up again.
 
 When `autotrade_settings.exchange_id` is `hyperliquid`, the entry worker uses
 `HyperliquidProductionApi` (`agent/api/hyperliquid/api.py`). These points replace
-the KuCoin details below. The exit workflow does not support Hyperliquid.
+the KuCoin details below. Exit assessments use the same configured exchange and fiat.
 
 - Set `HYPERLIQUID_WALLET` (the main account address, not the API wallet) in
   the binquant `.env`. The agent only reads, so it needs no private key.
