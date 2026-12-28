@@ -77,3 +77,14 @@ async def test_multiple_bots_share_one_fresh_asset_snapshot(
     results = await prepare_assessments(api, store)
     assert [r["status"] for r in results] == ["ready", "ready"]
     api.market_snapshot.assert_called_once_with(bot.pair)
+
+
+@pytest.mark.parametrize(
+    "period_ms,hours", [(3_600_000, 1), (28_800_000, 8), (None, None)]
+)
+def test_funding_rate_states_its_period(period_ms, hours):
+    result = derivatives_context(
+        {"fundingFeeRate": 0.0001, "fundingRateGranularity": period_ms}
+    )
+
+    assert result["funding_interval_hours"] == hours

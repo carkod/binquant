@@ -4,7 +4,7 @@ from decimal import Decimal
 from math import isclose, isfinite
 from typing import NamedTuple
 
-from pybinbot import BotBase, EntryMode, ceil_price_to_tick, floor_price_to_tick
+from pybinbot import BotBase, EntryMode, protective_stop_price
 
 from agent.api.constants import MAX_ENTRY_STOP_RISK_USDT
 from agent.api.exceptions import EntryRiskHold
@@ -23,16 +23,14 @@ def projected_stop_price(
     entry: float, stop_loss: float, direction: int, tick_size: float | None
 ) -> float:
     """Project Binbot's fill-relative stop, rounded away from the fill."""
-    stop = float(Decimal(str(entry)) * (1 - direction * Decimal(str(stop_loss)) / 100))
     if tick_size is None:
-        return stop
-    snap = floor_price_to_tick if direction > 0 else ceil_price_to_tick
-    try:
-        return snap(stop, tick_size)
-    except ValueError as error:
-        raise EntryRiskHold(
-            "Planned stop cannot be placed on the exchange tick grid"
-        ) from error
+        return float(
+            Decimal(str(entry)) * (1 - direction * Decimal(str(stop_loss)) / 100)
+        )
+    stop = protective_stop_price(entry, stop_loss, direction, tick_size)
+    if stop <= 0:
+        raise EntryRiskHold("Planned stop cannot be placed on the exchange tick grid")
+    return stop
 
 
 def immediate_stop_price(
@@ -61,11 +59,11 @@ def projected_entry_loss(parameters: BotBase, entry: float, stop: float) -> floa
     return parameters.fiat_order_size * parameters.futures_leverage * ratio
 
 
-def check_entry_risk_cap(loss: float) -> None:
+def check_entry_risk_cap(loss: float, fiat: str) -> None:
     if loss > MAX_ENTRY_STOP_RISK_USDT and not isclose(loss, MAX_ENTRY_STOP_RISK_USDT):
         raise EntryRiskHold(
-            f"Estimated loss at the planned stop ({loss:.4f} USDT) "
-            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} USDT)"
+            f"Estimated loss at the planned stop ({loss:.4f} {fiat}) "
+            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} {fiat})"
         )
 
 
@@ -196,4 +194,7 @@ def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
         stop = immediate_stop_price(
             proposal.parameters, quote, tick_size, proposal.stop_boundary
         )
-        check_entry_risk_cap(projected_entry_loss(proposal.parameters, quote, stop))
+        check_entry_risk_cap(
+            projected_entry_loss(proposal.parameters, quote, stop),
+            proposal.parameters.fiat,
+        )

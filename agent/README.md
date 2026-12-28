@@ -141,7 +141,7 @@ to restrict the scope; exit `watch` assesses all active bots without them.
 The legacy `--notify` option is accepted but does not override the account setting.
 Each entry cycle validates and saves the latest fastest-mover ranking to preserve
 continuity, even when funds are low or unavailable. Candidate preparation and each
-scheduled entry model call first check available USDT
+scheduled entry model call first check available funds
 against the configured base order margin. Insufficient or unavailable funds produce
 a local hold without model tokens (this is to save token usage) or Telegram messages;
 the next cycle rechecks.
@@ -217,20 +217,20 @@ estimates the loss at the initial stop, and checks the current quote again
 before activation. Entries need enough available USDT for the configured margin
 and enough notional for one contract lot.
 The worker holds entries when the estimated gross loss at the planned stop
-exceeds 3 USDT at the final leverage. The cap uses the planned trigger price,
+exceeds 3 USDT or USDC at the final leverage. The cap uses the planned trigger price,
 and Binbot handles order execution.
 Binbot treats `stop_loss` as the budgeted stop: its budget is
 `fiat_order_size * futures_leverage * stop_loss / 100`, and when Binbot's limit
 is worse than `entry_price` it buys fewer contracts so the loss at the planned
 stop stays within it. Fees and stop-limit slippage are not included. Later stop
-widening must fit the recorded budget and the current 1.50 USDT budget
+widening must fit the recorded budget and the current 1.50 USDT or USDC budget
 (`ENTRY_RISK_USDT` in `agent/api/constants.py`) using the live position.
 
 Exit assessments review emergency stops against confirmed, intact swings in
 3m, 5m, then 15m order. They require 15m trend context and all three intervals
 for trailing or fading take-profit changes. The 1h and daily snapshots give
 broader context. Binbot snapshots are primary. When required candles are missing,
-stale or incomplete, the workers query KuCoin's public UTA futures Kline
+stale or incomplete on KuCoin, the workers query KuCoin's public UTA futures Kline
 endpoint for native intervals. Candles are never aggregated or reconstructed.
 Each fallback records its source and observation time and must pass freshness,
 bar-count and coverage checks. Missing non-candle context and still-insufficient
@@ -241,7 +241,7 @@ reject the candidate. Three crossings or an unknown count earn zero crossing
 points. Live price alignment earns points when price holds the intended
 direction. After the
 model proposes a price, the worker awards one point when the snapped entry
-is within the larger of 25 bps or one tick of a fresh KuCoin ask for a long or
+is within the larger of 25 bps or one tick of a fresh exchange ask for a long or
 bid for a short. An unavailable quote earns zero. The entry decision policy is in
 [agent/entry/prompt.md](entry/prompt.md).
 

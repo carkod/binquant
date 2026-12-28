@@ -750,6 +750,7 @@ def test_stop_widening_uses_original_budget_and_live_position(bot):
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=100, mark_price=99
     )
+    api.tick_at.return_value = 0.01
     api.live_priced_contract.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
@@ -774,6 +775,7 @@ def test_stop_widening_measures_a_planned_bot_from_its_entry_price(bot, planned)
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=101.5, mark_price=99
     )
+    api.tick_at.return_value = 0.01
     api.live_priced_contract.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
@@ -1267,6 +1269,7 @@ def test_stop_widening_prices_the_limit_that_binbot_places(bot):
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=0.1899, avg_entry_price=1000.10, mark_price=999.5
     )
+    api.tick_at.return_value = 0.01
     api.live_priced_contract.return_value = SimpleNamespace(
         multiplier=1, tick_size=0.01, taker_fee_rate=0.00045
     )
@@ -1274,3 +1277,20 @@ def test_stop_widening_prices_the_limit_that_binbot_places(bot):
     with pytest.raises(EntryRiskHold, match="Wider stop risks"):
         check_stop_widening(api, bot, 0.20, 1.50)
     check_stop_widening(api, bot, 0.19, 1.50)
+
+
+def test_hyperliquid_accepts_an_average_entry_within_its_price_step(bot):
+    """Binbot averages the fills; Hyperliquid rounds to its own step."""
+    bot.position = Position.short
+    bot.deal.opening_price = 10.00512345
+    bot.orders = [SimpleNamespace(timestamp=1000)]
+    api = banded_hyperliquid_api()
+
+    def live(average):
+        return HyperliquidPosition(
+            symbol=bot.pair, current_qty=-1, avg_entry_price=average
+        )
+
+    assert api.break_even_price(bot, live(10.005)) > 0
+    with pytest.raises(ValueError, match="does not match"):
+        api.break_even_price(bot, live(10.01))
