@@ -1,14 +1,20 @@
 ---
 name: exit-params
-description: Assess active KuCoin futures bot exits, save a fixed take-profit price on a bot, and panic-close a bot when explicitly requested in Codex.
+description: Assess active futures bot exits, save a fixed take-profit price on a bot, and panic-close a bot when explicitly requested in Codex.
 ---
 
 # Exit parameter workflow
 
 Run from the binquant repository root. Local operations, prompts, state and
 schedules live in `agent/`. Reuse the published pybinbot dependency through
-`agent/shared/production.py` and the single `WorkflowStore`. Entry assessments
+`agent/api/factory.py` and the single `WorkflowStore`. Entry assessments
 use the separate [entry skill](../entry/SKILL.md).
+
+Scheduled assessments, single assessments and direct exit commands select the
+production client from Binbot’s `autotrade_settings.exchange_id` and
+`autotrade_settings.fiat`. They use bots in that exchange and settlement currency.
+On Hyperliquid, assessments and break-even targets need `HYPERLIQUID_WALLET`.
+Panic, explicit price and percentage targets, and status watches do not.
 
 When no active bots match the scope, the scheduled worker skips model analysis
 and market-data preparation. The age fallback and bot-status checks still run;
@@ -56,7 +62,7 @@ inspected before another explicit attempt; never retry a write automatically.
 
 ## Take profit
 
-`take_profit` is a bot setting. The agent only saves it. Binbot places a KuCoin
+`take_profit` is a bot setting. The agent only saves it. Binbot places an exchange-native
 reduce-only conditional limit order at that price and keeps it correct. The agent
 does not store a target, watch the price, close the position, or run a schedule
 for it.
@@ -77,7 +83,10 @@ The command turns the target into a percentage of the opening price, disables
 trailing, and saves `take_profit` through BinbotApi's edit/activate flow. It
 preserves the emergency stop and sizing. Break-even estimates incurred realized
 costs plus a taker closing fee, rounded to the native contract tick. It cannot
-predict future funding or slippage. The order price is set by binbot from the
+predict future funding or slippage. On Hyperliquid, explicit price and percentage
+targets are available. Fee-adjusted break-even, the 36-hour fallback, and the
+automatic fading target are unavailable because the position and contract reads
+lack the required cost inputs. The order price is set by binbot from the
 saved percentage, rounded to the exchange tick away from entry, so it can differ
 from the requested price by a few ticks.
 
@@ -106,7 +115,7 @@ bot, not from agent state.
 
 ## Recurring assessments and status notices
 
-A scheduled cycle checks active managed `agent` and legacy `terminal` futures
+On exchanges with fee-adjusted break-even support, a scheduled cycle checks active managed `agent` and legacy `terminal` futures
 bots for the age fallback before model analysis, preserving explicit scope filters.
 After 36 hours from `deal.opening_timestamp` (milliseconds), a position with
 unleveraged directional price return **−1% <= return < +1%** and no fixed take
@@ -176,7 +185,7 @@ in an expandable section.
 
 Configuration comes from binquant's `.env` and optional `.env.local` through
 `agent/shared/config.py`. Never expose credentials. Binbot supplies private
-account data. Missing native candles use the existing public KuCoin fallback;
+account data. Only KuCoin uses the existing public candle fallback;
 never aggregate or reconstruct bars. Emergency stop reviews use completed swing
 evidence in 3m, 5m, 15m order and require 15m trend context. Trailing and fading
 take-profit changes require all three intervals. See the [human usage guide](../README.md).

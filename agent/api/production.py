@@ -75,6 +75,7 @@ class ProductionApi:
     quote_asset = QuoteAssets.USDT
     contract_suffix = "USDTM"
     btc_contract = "XBTUSDTM"
+    supports_fee_adjusted_take_profit = True
     # A KucoinFutures here; the Hyperliquid subclass holds its own client.
     futures_market: Any
 
@@ -161,16 +162,19 @@ class ProductionApi:
                 result[minutes] = {"error": type(error).__name__}
         return result
 
-    def exit_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
-        """Backward-compatible name for exit workflow candle fallbacks."""
-        return self.market_candle_fallbacks(symbol, intervals)
-
     def get_bot(self, bot_id: UUID) -> BotModel:
         with production_errors("bot read"):
             bot = self.client.get_bot(str(bot_id))
         if bot.id != bot_id:
             raise ProductionApiError("Production returned a different bot")
         return bot
+
+    def matches_market(self, bot: BotModel) -> bool:
+        return (
+            bot.exchange_id == self.exchange_id
+            and bot.fiat == self.fiat
+            and bot.pair.endswith(self.contract_suffix)
+        )
 
     def active_futures_bots(self) -> list[BotModel]:
         with production_errors("bot list read"):
@@ -180,7 +184,7 @@ class ProductionApi:
             for bot in bots
             if bot.status == Status.active
             and bot.market_type == MarketType.FUTURES
-            and bot.pair.endswith(self.contract_suffix)
+            and self.matches_market(bot)
         ]
 
     def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
@@ -571,7 +575,7 @@ class ProductionApi:
         immediately before saving. Both models carry an integer current_qty.
         """
         with production_errors("break-even inputs"):
-            contract = self.futures_market.get_symbol_info(bot.pair)
+            contract = self.contract_spec(bot.pair)
         if (
             position.current_qty is None
             or position.current_qty == 0
@@ -600,7 +604,7 @@ class ProductionApi:
         """One native tick farther into profit than fee-adjusted break-even."""
         break_even = self.break_even_price(bot, position)
         with production_errors("take-profit tick read"):
-            contract = self.futures_market.get_symbol_info(bot.pair)
+            contract = self.contract_spec(bot.pair)
         tick = Decimal(str(contract.tick_size))
         direction = position_direction(bot.position)
         price = float(Decimal(str(break_even)) + direction * tick)

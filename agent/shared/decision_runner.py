@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import Callable
 from functools import partial
@@ -30,9 +31,11 @@ from agent.shared.config import (
 )
 from agent.shared.model_input import model_json
 from agent.shared.models import DecisionProvenance
-from agent.api.factory import entry_api
+from agent.api.factory import exchange_api
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
+
+logger = logging.getLogger(__name__)
 
 Workflow = Literal["entry", "exit"]
 DECISION_MODEL = "gpt-6-luna"
@@ -163,6 +166,31 @@ async def decide_from_evidence(
                 await process.wait()
 
 
+async def poll_status_watches(config: Config, store: WorkflowStore) -> None:
+    """Record and report watched bot changes without an exchange client.
+
+    Watches only read bots from Binbot, so this runs before `exchange_api`:
+    an exchange that cannot be assessed must not stop status notices.
+    """
+    if not (store.watched_bot_statuses() or store.pending_bot_status_events()):
+        return
+    api = ProductionApi(config)
+    try:
+        notify = api.telegram_delivery_enabled()
+    except Exception as error:
+        # Events are stored, so a later run delivers them.
+        logger.warning("Delivery settings unavailable (%s)", type(error).__name__)
+        notify = False
+    try:
+        if notify:
+            async with Bot(config.telegram_token) as telegram:
+                await poll_bot_status_watches(telegram, store, api, config)
+        else:
+            await poll_bot_status_watches(None, store, api, config)
+    except Exception as error:
+        logger.warning("Bot status watches failed (%s)", type(error).__name__)
+
+
 async def assess_once(
     workflow: Workflow,
     *,
@@ -171,11 +199,12 @@ async def assess_once(
     notify: bool = False,
 ) -> list[dict]:
     config = Config()
-    # The exit workflow reads KuCoin only.
-    api = entry_api(config) if workflow == "entry" else ProductionApi(config)
     # The account switch is authoritative for both scheduled and one-off cycles.
     # A missing value defaults to enabled; only explicit False disables delivery.
     store = WorkflowStore(ENTRY_DATABASE_PATH if workflow == "entry" else DATABASE_PATH)
+    if workflow == "exit":
+        await poll_status_watches(config, store)
+    api = await asyncio.to_thread(exchange_api, config)
     target_results = []
     if workflow == "exit":
         entry_store = WorkflowStore(ENTRY_DATABASE_PATH)
@@ -204,15 +233,12 @@ async def assess_once(
             "uncertain",
             "failed",
         }
-        needs_notice = (
-            store.watched_bot_statuses()
-            or store.pending_bot_status_events()
-            or any(row["status"] in target_notice_statuses for row in target_results)
+        needs_notice = any(
+            row["status"] in target_notice_statuses for row in target_results
         )
         if notify and needs_notice:
             try:
                 async with Bot(config.telegram_token) as telegram:
-                    await poll_bot_status_watches(telegram, store, api, config)
                     for row in target_results:
                         if row["status"] in target_notice_statuses:
                             link = config.bot_dashboard_url(row["bot_id"])
@@ -235,8 +261,6 @@ async def assess_once(
             except Exception as error:
                 for row in target_results:
                     row["notification_error"] = type(error).__name__
-        elif needs_notice:
-            await poll_bot_status_watches(None, store, api, config)
     if workflow == "entry":
         prepared = await prepare_entries(api, store, symbol=symbol)
     else:

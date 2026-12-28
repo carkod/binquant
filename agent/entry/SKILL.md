@@ -1,6 +1,6 @@
 ---
 name: entry-strategies
-description: Assess fresh KuCoin futures entry candidates using Moonshot and Skyfall rules, market breadth and stable trend context. Use for /entry-strategies or requests to find long or short entries; sends compact Telegram notices and applies eligible entries automatically after production checks.
+description: Assess fresh futures entry candidates using Moonshot and Skyfall rules, market breadth and stable trend context. Use for /entry-strategies or requests to find long or short entries; sends compact Telegram notices and applies eligible entries automatically after production checks.
 ---
 
 # Entry strategy workflow
@@ -86,7 +86,7 @@ these observations; after a long interruption the history gate warms up again.
 
 When `autotrade_settings.exchange_id` is `hyperliquid`, the entry worker uses
 `HyperliquidProductionApi` (`agent/api/hyperliquid/api.py`). These points replace
-the KuCoin details below. The exit workflow does not support Hyperliquid.
+the KuCoin details below. Exit assessments use the same configured exchange and fiat.
 
 - Set `HYPERLIQUID_WALLET` (the main account address, not the API wallet) in
   the binquant `.env`. The agent only reads, so it needs no private key.

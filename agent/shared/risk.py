@@ -2,9 +2,7 @@
 
 from decimal import Decimal
 
-from kucoin_universal_sdk.generate.futures.market.model_get_symbol_resp import (
-    GetSymbolResp,
-)
+from pybinbot import ContractSpec
 
 from agent.api.exceptions import EntryRiskHold
 
@@ -17,7 +15,7 @@ def widens_stop(before: float, after: float) -> bool:
 
 
 def contract_price_terms(
-    contract: GetSymbolResp,
+    contract: ContractSpec,
 ) -> tuple[Decimal, Decimal, Decimal]:
     """Read the multiplier, taker fee and tick used to price contract exits."""
     values = (contract.multiplier, contract.taker_fee_rate, contract.tick_size)

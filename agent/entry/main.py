@@ -13,14 +13,14 @@ from agent.entry.decisions import EntryDecision
 from agent.entry.worker import evidence_path, prepare_entries, submit_entry
 from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
 from agent.shared.decision_runner import decide_from_evidence, decision_provenance
-from agent.api.factory import entry_api
+from agent.api.factory import exchange_api
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
 
 def watch_entries(symbol: str | None) -> dict:
     """Schedule entry assessments, with the sampler they need on Hyperliquid."""
-    if entry_api(Config()).exchange_id != ExchangeId.HYPERLIQUID:
+    if exchange_api(Config()).exchange_id != ExchangeId.HYPERLIQUID:
         return start_schedule("entry", symbol=symbol)
     already_sampling = schedule_status("samples")["scheduled"]
     samples = start_schedule("samples")
@@ -62,7 +62,7 @@ def stop_entries() -> dict:
 
 async def run(args: Namespace) -> None:
     config = Config()
-    api = entry_api(config)
+    api = exchange_api(config)
     store = WorkflowStore(ENTRY_DATABASE_PATH)
     result: list[dict] | dict
     if args.command == "prepare":

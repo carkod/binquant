@@ -5,7 +5,7 @@ description: Save a user-requested fixed exit price, percentage or fee-adjusted 
 
 Read [the exit workflow](../../../agent/exit/SKILL.md) and follow its "Take
 profit" operation for the explicitly requested bot and target. Report the saved
-take profit. Explain that binbot places a resting KuCoin limit order, that the
+take profit. Explain that binbot places a resting limit order on the configured exchange, that the
 agent does not monitor it, and that there is no missed-candle or market-close
 behavior: if slippage is the concern, use `/panic`. Require a target mode if the
 user has not supplied one. Do not start a Telegram listener or a schedule.

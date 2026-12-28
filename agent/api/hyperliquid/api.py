@@ -1,4 +1,4 @@
-"""The entry agent's production reads when binbot trades on Hyperliquid.
+"""The local agent's production reads when binbot trades on Hyperliquid.
 
 Market data, rankings, positions and funds come straight from Hyperliquid's
 public API, on this machine's own request budget. Bots are still created and
@@ -36,6 +36,7 @@ from agent.api.exceptions import ProductionApiError
 from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
 from agent.shared.config import HYPERLIQUID_SAMPLES_PATH, Config
+from agent.shared.utils import position_direction
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from shared.hyperliquid_rankings import HyperliquidRankings
 
@@ -75,11 +76,13 @@ def recent_tape(name: str) -> list[dict]:
 
 
 class HyperliquidPosition(BaseModel):
-    """A position in the shape the entry checks read. Sizes are in coins, so
+    """A position for shared entry and exit checks. Sizes are in coins, so
     they are not whole contracts as on KuCoin."""
 
     symbol: str
     current_qty: float
+    avg_entry_price: float | None = None
+    mark_price: float | None = None
 
 
 class HyperliquidBinbotApi(BoundedBinbotApi):
@@ -137,20 +140,23 @@ class HyperliquidBinbotApi(BoundedBinbotApi):
         return [
             HyperliquidPosition(
                 symbol=ids.get(position.symbol, position.symbol),
-                current_qty=position.quantity
-                if position.side == Position.long
-                else -position.quantity,
+                current_qty=position_direction(position.side) * position.quantity,
+                avg_entry_price=position.entry_price,
+                mark_price=position.mark_price,
             )
             for position in positions
         ]
 
     def get_futures_position(self, symbol: str) -> HyperliquidPosition:
         position = self.market.get_position(self.exchange_symbol(symbol))
-        quantity = 0.0
-        if position is not None:
-            sign = 1 if position.side == Position.long else -1
-            quantity = sign * position.quantity
-        return HyperliquidPosition(symbol=symbol, current_qty=quantity)
+        if position is None:
+            return HyperliquidPosition(symbol=symbol, current_qty=0)
+        return HyperliquidPosition(
+            symbol=symbol,
+            current_qty=position_direction(position.side) * position.quantity,
+            avg_entry_price=position.entry_price,
+            mark_price=position.mark_price,
+        )
 
     def get_available_fiat(
         self, exchange: str, fiat: str = "USDC", is_margin=False
@@ -164,9 +170,10 @@ class HyperliquidProductionApi(ProductionApi):
     quote_asset = QuoteAssets.USDC
     contract_suffix = "USDCM"
     btc_contract = "BTC"
+    supports_fee_adjusted_take_profit = False
 
-    def __init__(self, config: Config) -> None:
-        if not config.hyperliquid_wallet:
+    def __init__(self, config: Config, *, reads_account: bool = True) -> None:
+        if reads_account and not config.hyperliquid_wallet:
             raise ValueError(
                 "Set HYPERLIQUID_WALLET to the account address to trade on Hyperliquid"
             )
@@ -311,4 +318,6 @@ class HyperliquidProductionApi(ProductionApi):
             )
 
     def break_even_price(self, bot, position) -> float:
-        raise ProductionApiError("The exit workflow does not support Hyperliquid yet")
+        raise ProductionApiError(
+            "Fee-adjusted break-even is unavailable on Hyperliquid"
+        )
