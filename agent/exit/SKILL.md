@@ -83,10 +83,10 @@ The command turns the target into a percentage of the opening price, disables
 trailing, and saves `take_profit` through BinbotApi's edit/activate flow. It
 preserves the emergency stop and sizing. Break-even estimates incurred realized
 costs plus a taker closing fee, rounded to the native contract tick. It cannot
-predict future funding or slippage. On Hyperliquid, explicit price and percentage
-targets are available. Fee-adjusted break-even, the 36-hour fallback, and the
-automatic fading target are unavailable because the position and contract reads
-lack the required cost inputs. The order price is set by binbot from the
+predict future funding or slippage. On Hyperliquid, incurred costs are the fill
+fees and closed P&L only, without funding. Take-profit estimates use the taker
+rate that Binbot stored at symbol ingestion; a stop widening reads the account's
+current rate. The order price is set by binbot from the
 saved percentage, rounded to the exchange tick away from entry, so it can differ
 from the requested price by a few ticks.
 
@@ -115,7 +115,7 @@ bot, not from agent state.
 
 ## Recurring assessments and status notices
 
-On exchanges with fee-adjusted break-even support, a scheduled cycle checks active managed `agent` and legacy `terminal` futures
+A scheduled cycle checks active managed `agent` and legacy `terminal` futures
 bots for the age fallback before model analysis, preserving explicit scope filters.
 After 36 hours from `deal.opening_timestamp` (milliseconds), a position with
 unleveraged directional price return **−1% <= return < +1%** and no fixed take

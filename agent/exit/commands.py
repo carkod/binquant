@@ -42,8 +42,6 @@ async def process_stale_positions(
     bot_id: UUID | None = None,
 ) -> list[dict]:
     """Set a break-even take profit on aged, low-conviction managed positions."""
-    if not api.supports_fee_adjusted_take_profit:
-        return []
     results = []
     for bot in await asyncio.to_thread(api.active_futures_bots):
         if (

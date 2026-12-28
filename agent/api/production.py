@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
-from math import isfinite
+from math import isfinite, nextafter
 from time import time
 from typing import Any
 from uuid import UUID
@@ -59,7 +59,11 @@ from agent.api.utils import (
     validate_manual_bot,
 )
 from agent.shared.config import Config
-from agent.shared.models import FuturesMarketSnapshot, MarketObservation
+from agent.shared.models import (
+    FuturesMarketSnapshot,
+    HyperliquidPosition,
+    MarketObservation,
+)
 from agent.shared.risk import contract_price_terms, widens_stop
 from agent.shared.utils import position_direction, trail_armed
 
@@ -75,7 +79,9 @@ class ProductionApi:
     quote_asset = QuoteAssets.USDT
     contract_suffix = "USDTM"
     btc_contract = "XBTUSDTM"
-    supports_fee_adjusted_take_profit = True
+    position_model: type[GetPositionListData | HyperliquidPosition] = (
+        GetPositionListData
+    )
     # A KucoinFutures here; the Hyperliquid subclass holds its own client.
     futures_market: Any
 
@@ -376,6 +382,22 @@ class ProductionApi:
     def contract_spec(self, symbol: str) -> ContractSpec:
         return self.futures_market.get_contract_spec(symbol)
 
+    def priced_contract(self, symbol: str) -> ContractSpec:
+        """Contract terms with the taker fee to estimate a take profit."""
+        return self.contract_spec(symbol)
+
+    def live_priced_contract(self, symbol: str) -> ContractSpec:
+        """Contract terms with the current taker fee, to guard a risk limit."""
+        return self.contract_spec(symbol)
+
+    def tick_at(self, contract: ContractSpec, price: float) -> float:
+        """The price step at `price`. It is fixed on KuCoin."""
+        return contract.tick_size
+
+    def position_realised_pnl(self, bot: BotModel, position: Any) -> float:
+        """Result already booked on the live position. Negative is a cost."""
+        return float(position.realised_pnl)
+
     def entry_required_margin(self) -> float:
         """Read the same unleveraged margin used by entry_parameters."""
         with production_errors("entry settings read"):
@@ -566,16 +588,19 @@ class ProductionApi:
         return price
 
     def break_even_price(
-        self, bot: BotModel, position: GetPositionDetailsResp | GetPositionListData
+        self,
+        bot: BotModel,
+        position: GetPositionDetailsResp | GetPositionListData | HyperliquidPosition,
     ) -> float:
         """Estimate a tick-aligned exit including incurred costs and a taker close.
 
         The caller supplies the live position: an assessment reuses the row
         from the cycle's position list, and a write reads a fresh one
-        immediately before saving. Both models carry an integer current_qty.
+        immediately before saving. KuCoin sizes are contracts, Hyperliquid
+        sizes are coins with a multiplier of 1.
         """
         with production_errors("break-even inputs"):
-            contract = self.contract_spec(bot.pair)
+            contract = self.priced_contract(bot.pair)
         if (
             position.current_qty is None
             or position.current_qty == 0
@@ -587,26 +612,33 @@ class ProductionApi:
             raise ValueError(
                 "Exchange position does not match the bot's opening price and direction"
             )
-        multiplier, fee, tick = map(float, contract_price_terms(contract))
-        pnl = float(position.realised_pnl)
+        multiplier, fee, _ = map(float, contract_price_terms(contract))
+        with production_errors("break-even inputs"):
+            pnl = self.position_realised_pnl(bot, position)
         if not isfinite(pnl):
             raise ValueError("A finite realized P&L is required for break-even")
         cost_per_unit = max(0, -pnl) / (abs(position.current_qty) * multiplier)
+        # The step is that of the target, which can be in another price band
+        # than the entry. Round away from the entry.
         if bot.position == Position.short:
             price = (bot.deal.opening_price - cost_per_unit) / (1 + fee)
-            return floor_price_to_tick(price, tick)
+            return floor_price_to_tick(price, self.tick_at(contract, price))
         price = (bot.deal.opening_price + cost_per_unit) / (1 - fee)
-        return ceil_price_to_tick(price, tick)
+        return ceil_price_to_tick(price, self.tick_at(contract, price))
 
     def fading_take_profit_price(
-        self, bot: BotModel, position: GetPositionDetailsResp | GetPositionListData
+        self,
+        bot: BotModel,
+        position: GetPositionDetailsResp | GetPositionListData | HyperliquidPosition,
     ) -> float:
-        """One native tick farther into profit than fee-adjusted break-even."""
+        """The next valid price farther into profit than fee-adjusted break-even."""
         break_even = self.break_even_price(bot, position)
         with production_errors("take-profit tick read"):
             contract = self.contract_spec(bot.pair)
-        tick = Decimal(str(contract.tick_size))
         direction = position_direction(bot.position)
+        # A short that starts on a band boundary steps into the finer band below.
+        from_price = break_even if direction > 0 else nextafter(break_even, 0)
+        tick = Decimal(str(self.tick_at(contract, from_price)))
         price = float(Decimal(str(break_even)) + direction * tick)
         rounding = floor_price_to_tick if direction < 0 else ceil_price_to_tick
         return rounding(price, float(tick))

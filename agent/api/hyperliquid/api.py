@@ -15,6 +15,7 @@ from time import time
 from typing import Any
 
 from pybinbot import (
+    BotModel,
     ContractSpec,
     ExchangeId,
     FastestMoversSnapshot,
@@ -26,18 +27,19 @@ from pybinbot import (
     tick_size_at_price,
 )
 from pybinbot.streaming.hyperliquid.hyperliquid_async_client import HYPERLIQUID_WS_URL
-from pydantic import BaseModel
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 from agent.api.bounded_binbot_api import BoundedBinbotApi
 from agent.api.constants import OPEN_INTEREST_HISTORY_POINTS
-from agent.api.exceptions import ProductionApiError
 from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
 from agent.shared.config import HYPERLIQUID_SAMPLES_PATH, Config
-from agent.shared.utils import position_direction
-from agent.shared.models import FuturesMarketSnapshot, MarketObservation
+from agent.shared.models import (
+    FuturesMarketSnapshot,
+    HyperliquidPosition,
+    MarketObservation,
+)
 from shared.hyperliquid_rankings import HyperliquidRankings
 
 logger = logging.getLogger(__name__)
@@ -73,16 +75,6 @@ def recent_tape(name: str) -> list[dict]:
             message = json.loads(socket.recv(timeout=max(0, deadline - time())))
             if message.get("channel") == "trades" and message["data"]:
                 return message["data"]
-
-
-class HyperliquidPosition(BaseModel):
-    """A position for shared entry and exit checks. Sizes are in coins, so
-    they are not whole contracts as on KuCoin."""
-
-    symbol: str
-    current_qty: float
-    avg_entry_price: float | None = None
-    mark_price: float | None = None
 
 
 class HyperliquidBinbotApi(BoundedBinbotApi):
@@ -138,11 +130,8 @@ class HyperliquidBinbotApi(BoundedBinbotApi):
                 if symbol.symbol
             }
         return [
-            HyperliquidPosition(
-                symbol=ids.get(position.symbol, position.symbol),
-                current_qty=position_direction(position.side) * position.quantity,
-                avg_entry_price=position.entry_price,
-                mark_price=position.mark_price,
+            HyperliquidPosition.from_exchange(
+                ids.get(position.symbol, position.symbol), position
             )
             for position in positions
         ]
@@ -151,12 +140,7 @@ class HyperliquidBinbotApi(BoundedBinbotApi):
         position = self.market.get_position(self.exchange_symbol(symbol))
         if position is None:
             return HyperliquidPosition(symbol=symbol, current_qty=0)
-        return HyperliquidPosition(
-            symbol=symbol,
-            current_qty=position_direction(position.side) * position.quantity,
-            avg_entry_price=position.entry_price,
-            mark_price=position.mark_price,
-        )
+        return HyperliquidPosition.from_exchange(symbol, position)
 
     def get_available_fiat(
         self, exchange: str, fiat: str = "USDC", is_margin=False
@@ -170,7 +154,7 @@ class HyperliquidProductionApi(ProductionApi):
     quote_asset = QuoteAssets.USDC
     contract_suffix = "USDCM"
     btc_contract = "BTC"
-    supports_fee_adjusted_take_profit = False
+    position_model = HyperliquidPosition
 
     def __init__(self, config: Config, *, reads_account: bool = True) -> None:
         if reads_account and not config.hyperliquid_wallet:
@@ -213,12 +197,7 @@ class HyperliquidProductionApi(ProductionApi):
             "symbol": symbol,
             "multiplier": spec.multiplier,
             "lotSize": spec.lot_size,
-            "tickSize": tick_size_at_price(
-                price,
-                spec.tick_size,
-                len(f"{spec.tick_size:.10f}".rstrip("0").split(".")[1]),
-                spec.price_significant_figures,
-            ),
+            "tickSize": self.tick_at(spec, price),
             "lastTradePrice": price,
             "markPrice": float(context["markPx"]),
             "indexPrice": float(context["oraclePx"]),
@@ -317,7 +296,30 @@ class HyperliquidProductionApi(ProductionApi):
                 self.binbot.exchange_symbol(symbol)
             )
 
-    def break_even_price(self, bot, position) -> float:
-        raise ProductionApiError(
-            "Fee-adjusted break-even is unavailable on Hyperliquid"
+    def priced_contract(self, symbol: str) -> ContractSpec:
+        """With the taker fee that Binbot stored at symbol ingestion."""
+        rate = self.client.get_single_symbol(symbol).taker_fee_rate
+        return self.contract_spec(symbol).model_copy(update={"taker_fee_rate": rate})
+
+    def live_priced_contract(self, symbol: str) -> ContractSpec:
+        """With the account's taker fee now: the stored rate can be days old."""
+        rate = self.hyperliquid.get_taker_fee_rate(self.binbot.exchange_symbol(symbol))
+        return self.contract_spec(symbol).model_copy(update={"taker_fee_rate": rate})
+
+    def tick_at(self, contract: ContractSpec, price: float) -> float:
+        """The price step at `price`: it grows with the price on Hyperliquid."""
+        return tick_size_at_price(
+            price,
+            contract.tick_size,
+            len(f"{contract.tick_size:.10f}".rstrip("0").split(".")[1]),
+            contract.price_significant_figures,
+        )
+
+    def position_realised_pnl(self, bot: BotModel, position: Any) -> float:
+        """Closed price P&L less fill fees. Funding is not included."""
+        if not bot.orders:
+            raise ValueError("The bot has no orders to read its fills from")
+        return self.hyperliquid.get_position_realised_pnl(
+            self.binbot.exchange_symbol(bot.pair),
+            min(order.timestamp for order in bot.orders),
         )

@@ -14,7 +14,13 @@ from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_dat
     GetPositionListData,
 )
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
-from pybinbot import AutotradeSettingsSchema, ExchangeId, QuoteAssets
+from pybinbot import (
+    AutotradeSettingsSchema,
+    ContractSpec,
+    ExchangeId,
+    Position,
+    QuoteAssets,
+)
 from requests import HTTPError, Timeout
 
 from agent.exit import worker
@@ -744,7 +750,7 @@ def test_stop_widening_uses_original_budget_and_live_position(bot):
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=100, mark_price=99
     )
-    api.contract_spec.return_value = SimpleNamespace(
+    api.live_priced_contract.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
     check_stop_widening(api, bot, 5, 0.75)
@@ -768,7 +774,7 @@ def test_stop_widening_measures_a_planned_bot_from_its_entry_price(bot, planned)
     api.client.get_futures_position.return_value = SimpleNamespace(
         current_qty=10, avg_entry_price=101.5, mark_price=99
     )
-    api.contract_spec.return_value = SimpleNamespace(
+    api.live_priced_contract.return_value = SimpleNamespace(
         multiplier=0.01, tick_size=0.01, taker_fee_rate=0.0006
     )
     if planned:
@@ -1152,3 +1158,119 @@ async def test_without_a_shared_cache_every_call_reads_everything():
     assert api.client.get_market_breadth.await_count == 2
     assert api.client.get_fastest_movers.await_count == 2
     assert api.client.get_futures_positions.call_count == 2
+
+
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+def test_hyperliquid_break_even_covers_fill_costs_and_the_taker_close(bot, position):
+    bot.pair = "XBTUSDCM"
+    bot.position = position
+    bot.deal.opening_price = 50000
+    bot.orders = [SimpleNamespace(timestamp=2000), SimpleNamespace(timestamp=1000)]
+    api = HyperliquidProductionApi.__new__(HyperliquidProductionApi)
+    api.hyperliquid = Mock()
+    api.hyperliquid.get_contract_spec.return_value = ContractSpec(
+        symbol="BTC",
+        settle_currency="USDC",
+        multiplier=1,
+        lot_size=0.00001,
+        min_size=0.00001,
+        tick_size=0.1,
+        price_significant_figures=5,
+    )
+    api.hyperliquid.get_position_realised_pnl.return_value = -0.5
+    api.client = api.binbot = Mock()
+    api.binbot.exchange_symbol.return_value = "BTC"
+    api.client.get_single_symbol.return_value.taker_fee_rate = 0.00045
+    live = HyperliquidPosition(
+        symbol=bot.pair,
+        current_qty=0.01 if position == Position.long else -0.01,
+        avg_entry_price=50000,
+    )
+
+    # Five significant figures allow whole dollars only at this price.
+    assert api.break_even_price(bot, live) == (
+        50073 if position == Position.long else 49927
+    )
+    api.hyperliquid.get_position_realised_pnl.assert_called_once_with("BTC", 1000)
+
+
+def banded_hyperliquid_api() -> HyperliquidProductionApi:
+    """A market with five significant figures and a 0.0001 minimum tick."""
+    api = HyperliquidProductionApi.__new__(HyperliquidProductionApi)
+    api.hyperliquid = Mock()
+    api.hyperliquid.get_contract_spec.return_value = ContractSpec(
+        symbol="ABC",
+        settle_currency="USDC",
+        multiplier=1,
+        lot_size=0.1,
+        min_size=0.1,
+        tick_size=0.0001,
+        price_significant_figures=5,
+    )
+    api.hyperliquid.get_position_realised_pnl.return_value = 0.0
+    api.client = api.binbot = Mock()
+    api.binbot.exchange_symbol.return_value = "ABC"
+    api.client.get_single_symbol.return_value.taker_fee_rate = 0.00045
+    return api
+
+
+@pytest.mark.parametrize(
+    "position,entry,pnl,break_even,fading",
+    [
+        # The short has already paid its opening fee.
+        (Position.short, 10.005, -10.005 * 0.00045, 9.9959, 9.9958),
+        (Position.long, 9.999, 0.0, 10.004, 10.005),
+    ],
+)
+def test_hyperliquid_targets_use_the_tick_of_their_own_price_band(
+    bot, monkeypatch, position, entry, pnl, break_even, fading
+):
+    bot.position = position
+    bot.deal.opening_price = entry
+    bot.orders = [SimpleNamespace(timestamp=1000)]
+    api = banded_hyperliquid_api()
+    monkeypatch.setattr(api, "position_realised_pnl", Mock(return_value=pnl))
+    live = HyperliquidPosition(
+        symbol=bot.pair,
+        current_qty=1 if position == Position.long else -1,
+        avg_entry_price=entry,
+    )
+
+    assert api.break_even_price(bot, live) == break_even
+    assert api.fading_take_profit_price(bot, live) == fading
+
+
+def test_a_short_fading_target_steps_into_the_finer_band_below(bot, monkeypatch):
+    bot.position = Position.short
+    api = banded_hyperliquid_api()
+    monkeypatch.setattr(api, "break_even_price", Mock(return_value=10.0))
+
+    assert api.fading_take_profit_price(bot, Mock()) == 9.9999
+
+
+def test_hyperliquid_stop_widening_reads_the_current_fee(bot, monkeypatch):
+    api = banded_hyperliquid_api()
+    monkeypatch.setattr(
+        api.hyperliquid, "get_taker_fee_rate", Mock(return_value=0.0007)
+    )
+
+    assert api.live_priced_contract(bot.pair).taker_fee_rate == 0.0007
+    assert api.priced_contract(bot.pair).taker_fee_rate == 0.00045
+
+
+def test_stop_widening_prices_the_limit_that_binbot_places(bot):
+    """Across a price band: a raw stop of 998.0998 rests at 998.09, limit 993.09."""
+    bot.deal.opening_price = 1000.10
+    bot.deal.current_position_qty = 0.1899
+    bot.deal.stop_loss_price = 998.19
+    api = Mock()
+    api.client.get_futures_position.return_value = SimpleNamespace(
+        current_qty=0.1899, avg_entry_price=1000.10, mark_price=999.5
+    )
+    api.live_priced_contract.return_value = SimpleNamespace(
+        multiplier=1, tick_size=0.01, taker_fee_rate=0.00045
+    )
+
+    with pytest.raises(EntryRiskHold, match="Wider stop risks"):
+        check_stop_widening(api, bot, 0.20, 1.50)
+    check_stop_widening(api, bot, 0.19, 1.50)
