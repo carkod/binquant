@@ -116,7 +116,7 @@ the KuCoin details below. Exit assessments use the same configured exchange and 
 Common API, market context, `WorkflowStore`, configuration and Telegram sending
 live in `agent/shared/`; entry selection policy stays in `entry/rules.py`.
 Load the existing binquant root `.env` and optional `.env.local` through
-`agent/shared/config.py`; use the published pybinbot dependency. The market
+`agent/shared/config.py`; use the published pybinbot dependency. On KuCoin, the market
 snapshot (contract, order book, trade tape and completed candles) comes from
 KuCoin's public futures API through pybinbot's `KucoinFutures`, and its candles
 are primary. Each candidate preparation fetches a trade tape directly from
@@ -134,14 +134,14 @@ must not be treated as zero or fabricated. The [human usage guide]
 writes local entry state only. `decide` sends a compact notice when
 `autotrade_settings.telegram_signals` is not explicitly `false`. The score
 appears beneath the linked symbol and direction. Bullets list available funds,
-entry, invalidation, USDT margin, leverage and stop/trailing parameters, with
+entry, invalidation, margin, leverage and stop/trailing parameters, with
 an explicit Open dashboard link below. An expandable section shows points earned
 and possible for each scoring factor, with brief supporting observations. Full
 reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking, even with
 insufficient or unavailable funds, to preserve ranking continuity. Before candidate
 market preparation and each background model call, check that available
-KuCoin USDT covers the configured base order size through the existing Binbot
+funds in the account's fiat cover the configured base order size through the existing Binbot
 client. Insufficient or unavailable funds hold the assessment locally without
 candidate analysis, model calls or Telegram delivery; ranking snapshots continue
 and the next scheduled cycle checks funds again.
@@ -152,7 +152,7 @@ covers at least one contract lot at the selected leverage. Telegram shows
 the margin and estimated price-move loss at the initial stop. The worker
 rechecks the live quote against the entry plan before creation and activation.
 Binbot can buy fewer contracts when its limit is worse than the planned
-entry. The exit worker uses the 1.50 USDT budget in `agent/api/constants.py`
+entry. The exit worker uses the 1.50 USDT or USDC budget in `agent/api/constants.py`
 when checking later stop widening.
 Each cycle also reads the latest weekly research report from Binbot's public
 `/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
@@ -163,15 +163,16 @@ earns no points. Scores start at zero. The six-hour 15m crossing count can earn
 Book pressure can earn nine points. Supporting tape earns eight points with at
 least 20 trades over at least 60 seconds, or two points for a thinner sample.
 Symbol CVD can earn three.
-Open interest is read directly from KuCoin's 5m history in each candidate's
-market snapshot, with the live level from the contract. It is the fourth flow
+Open interest comes from 5m points in each candidate's
+market snapshot (KuCoin's history, or the local samples on Hyperliquid), with the live level from the contract. It is the fourth flow
 vote and earns three points when the latest 5m change is positive and faster
 than the one before, the same 5m candle moved in the entry direction, and the
 live level has not fallen below the latest point. The mandatory flow agreement
 needs two of four votes: book pressure, tape, CVD and open interest.
 Flow agreement earns four points at two supporting votes and 16 points at
 three or four supporting votes.
-Each cycle shares the latest two completed hourly KuCoin BTC futures candles.
+Each cycle shares the latest two completed hourly BTC futures candles of the
+exchange.
 The Market breadth factor earns 14 points when the BTC close-to-close move
 and symbol breadth both support the entry. When they disagree, following
 breadth earns seven. Neutral or unavailable direction earns zero.
@@ -190,14 +191,14 @@ creation is reported for inspection and never retried automatically. The funds
 check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker
 snaps entry and invalidation to the tick in Binbot's symbol table (the source of
-truth re-ingested from KuCoin), rounding them away from each other so the stop
+truth re-ingested from the exchange), rounding them away from each other so the stop
 distance never shrinks. It rounds the stop percentage up and the trailing
 percentages down to two decimals. It then displays, persists and verifies those
 parameters through creation and activation; the decision rules for those values
 are in `prompt.md`.
 The worker builds the parameters and proposal before it records an ENTER. If
 the margin, lot size, live pullback entry range or planned stop risk fails,
-record HOLD. The cap in `agent/api/constants.py` is 3 USDT of estimated gross
+record HOLD. The cap in `agent/api/constants.py` is 3 USDT or USDC of estimated gross
 loss at the initial stop using the configured margin and final leverage.
 If building fails for other reasons, it records `ENTRY_NOT_EXECUTED` with the
 reason, returns `not-executed`, and creates no bot and sends no message. Report
@@ -223,7 +224,8 @@ Entry momentum comes from the latest contiguous hour of completed 15m
 candles ending at the latest 15m close. The worker uses its 30m fallback when
 the 15m sequence is unavailable or incomplete. The fallback requires 85%
 recent coverage and two consecutive candles ending at the latest 30m close.
-When neither KuCoin read alone qualifies, the worker can combine completed
+When neither KuCoin read alone qualifies (this fallback is
+KuCoin only), the worker can combine completed
 native candles of the same interval by open time. It keeps valid primary
 candles at shared timestamps and validates the combined history against the
 same requirements. The 15m crossings check also tries the combined history

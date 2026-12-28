@@ -24,7 +24,7 @@ end time once and report the window. Keep results in the conversation.
   entities. Use the exported scoring breakdown for verified notices, and
   report missing or conflicting matches separately. Match by UUID even when
   the same symbol was traded more than once.
-- Estimate USDT P&L from signed fill-price change, filled contracts, contract
+- Estimate P&L in the bot's fiat from signed fill-price change, filled contracts, contract
   multiplier, and recorded commissions and interest. Prefer the proposal's
   saved `contract_multiplier`. For older proposals, use the matching entry
   assessment or a verified contract specification effective on the fill date.

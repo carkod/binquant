@@ -607,7 +607,8 @@ class ProductionApi:
             or (position.current_qty < 0) != (bot.position == Position.short)
             or position.avg_entry_price is None
             or not isfinite(position.avg_entry_price)
-            or abs(position.avg_entry_price - bot.deal.opening_price) > 1e-10
+            or abs(position.avg_entry_price - bot.deal.opening_price)
+            > self.tick_at(contract, bot.deal.opening_price)
         ):
             raise ValueError(
                 "Exchange position does not match the bot's opening price and direction"

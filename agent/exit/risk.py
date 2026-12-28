@@ -44,7 +44,8 @@ def check_stop_widening(
     if (
         bot.deal.opening_price <= 0
         or position.avg_entry_price is None
-        or abs(position.avg_entry_price - bot.deal.opening_price) > 1e-10
+        or abs(position.avg_entry_price - bot.deal.opening_price)
+        > api.tick_at(contract, bot.deal.opening_price)
     ):
         raise EntryRiskHold(
             "Live average entry does not match the bot for stop widening"

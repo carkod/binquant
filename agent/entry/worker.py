@@ -873,15 +873,18 @@ async def build_entry_proposal(
         raise EntryRiskHold("Available margin is unknown")
     if parameters.entry_price is not None:
         reference_price = parameters.entry_price
-    tick_size = (evidence.get("contract") or {}).get("tickSize")
-    if (
-        not isinstance(tick_size, (int, float))
-        or not isfinite(tick_size)
-        or tick_size <= 0
-    ):
-        tick_size = None
+    contract = evidence.get("contract") or {}
+    # The price step now, and the one Binbot places stops on. They are the same
+    # on KuCoin, which sends no separate stop step.
+    price_tick, stop_tick = (
+        step if isinstance(step, (int, float)) and isfinite(step) and step > 0 else None
+        for step in (
+            contract.get("tickSize"),
+            contract.get("stopTickSize", contract.get("tickSize")),
+        )
+    )
     actual_stop = projected_stop_price(
-        reference_price, parameters.stop_loss, direction, tick_size
+        reference_price, parameters.stop_loss, direction, stop_tick
     )
     stop_boundary = None
     if decision.entry_mode == "immediate":
@@ -916,7 +919,7 @@ async def build_entry_proposal(
         proximity = entry_quote_proximity(
             quote,
             reference_price,
-            tick_size,
+            price_tick,
         )
         points = int(proximity.get("within_tolerance", False))
         breakdown[ENTRY_QUOTE_SCORE_FACTOR] = {"earned": points, "possible": 1}
@@ -939,9 +942,9 @@ async def build_entry_proposal(
         stretch_limit=pullback.get("stretch_limit"),
         requires_pullback=pullback["hold"],
         stop_boundary=stop_boundary,
-        tick_size=tick_size,
+        tick_size=stop_tick,
     )
-    check_entry_risk_cap(risk_estimate.loss_usdt)
+    check_entry_risk_cap(risk_estimate.loss_usdt, parameters.fiat)
     return EntryProposal(
         symbol=symbol,
         parameters=parameters,
@@ -951,7 +954,7 @@ async def build_entry_proposal(
         invalidation_price=actual_stop,
         risk_stop=actual_stop,
         stop_boundary=stop_boundary,
-        tick_size=tick_size,
+        tick_size=stop_tick,
         contract_multiplier=risk_estimate.contract_multiplier,
         estimated_risk=risk_estimate.loss_usdt,
         risk_budget=ENTRY_RISK_USDT,

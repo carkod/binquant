@@ -185,7 +185,7 @@ Use the independent evidence blocks rather than legacy LiveMarketContext:
   stored 24-hour top-mover lists. Distinguish one-hour moves from 24-hour ranks,
   stale snapshots from fresh ones, and missing ranks from zero performance.
 - `derivatives` holds the live contract's funding, open interest and mark/index
-  basis. It has no history, so do not assert OI changes, funding percentiles or
+  basis. `funding_rate` is for one `funding_interval_hours` period. It has no history, so do not assert OI changes, funding percentiles or
   liquidation pressure.
 - Candle structure includes confirmed wick prices and timestamps and nearby
   support/resistance. Levels are candidate anchors, not guaranteed bounce zones.

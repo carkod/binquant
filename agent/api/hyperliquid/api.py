@@ -198,6 +198,8 @@ class HyperliquidProductionApi(ProductionApi):
             "multiplier": spec.multiplier,
             "lotSize": spec.lot_size,
             "tickSize": self.tick_at(spec, price),
+            # Binbot places stops on the contract's minimum step.
+            "stopTickSize": spec.tick_size,
             "lastTradePrice": price,
             "markPrice": float(context["markPx"]),
             "indexPrice": float(context["oraclePx"]),

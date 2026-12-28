@@ -31,7 +31,7 @@ report its actual duration. Supporting tape earns eight points with at least
 20 trades over at least 60 seconds, or two points for a thinner sample.
 Supporting symbol CVD earns three points.
 
-`open_interest` is read directly from KuCoin's 5m open-interest history. Its
+`open_interest` holds the exchange's 5m open-interest points. Its
 vote and three points need a positive latest 5m change that is faster than the
 one before it, a 5m candle over the same interval that moved in the trade
 direction, and a live contract level that has not fallen below the latest
@@ -79,7 +79,7 @@ default. For a conditional limit with a specific deadline supported by the
 setup, give that future deadline in Unix milliseconds. Use null for immediate
 entries and HOLD.
 After you propose the entry, the worker can add one point for proximity to
-a refreshed KuCoin quote. Return the prepared score without this point.
+a refreshed exchange quote. Return the prepared score without this point.
 Choose the initial stop using `stop_anchors` in 3m, 5m, 15m, then 30m order. A
 missing timeframe has insufficient completed candle data, and an empty list
 means no confirmed intact swing. Within the first timeframe with a usable
@@ -111,7 +111,7 @@ invalidation lowers conviction. Never fabricate structure or use forming
 candles. The worker applies eligible entries automatically after its production
 and freshness checks.
 The worker uses the configured base order size as margin and holds an entry
-if the estimated gross loss at the planned stop exceeds 3 USDT at final
+if the estimated gross loss at the planned stop exceeds 3 USDT or USDC at final
 leverage. Keep the stop outside its verified anchor. Do not invent sizing or
 submit orders from the model decision.
 
@@ -133,5 +133,5 @@ inability to derive valid prices from the supplied data. HOLD must use null
 entry mode, entry/invalidation, stop anchor and trailing parameters, and name that
 precise failure. Write the reason as
 brief bullet points, never a long prose paragraph. Use at most 8 methods, 4 timeframe labels and 2000
-characters for the reason. Native KuCoin candles may fill gaps; never reconstruct
+characters for the reason. Native exchange candles may fill gaps; never reconstruct
 candles or substitute public data for Binbot private-account data.

@@ -44,9 +44,12 @@ def derivatives_context(contract: dict, *, for_entry: bool = False) -> dict:
     contract."""
     rate = contract.get("fundingFeeRate")
     mark, index = contract.get("markPrice"), contract.get("indexPrice")
+    period_ms = contract.get("fundingRateGranularity")
     result: dict[str, Any] = {
         "source": "production contract",
         "funding_rate": rate,
+        # Hyperliquid pays hourly, KuCoin usually every 8 hours.
+        "funding_interval_hours": period_ms / 3_600_000 if period_ms else None,
         "mark_index_basis_bps": (float(mark) / float(index) - 1) * 10_000
         if mark is not None and index is not None and float(index) > 0
         else None,
