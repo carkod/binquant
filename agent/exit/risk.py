@@ -6,8 +6,7 @@ from math import isfinite
 from pybinbot import (
     BotModel,
     Position,
-    ceil_price_to_tick,
-    floor_price_to_tick,
+    protective_stop_price,
     stop_limit_price,
 )
 
@@ -63,16 +62,13 @@ def check_stop_widening(
         )
     multiplier, fee, tick = contract_price_terms(contract)
     entry = Decimal(str(bot.deal.opening_price))
-    base = Decimal(str(stop_loss_base_price(bot)))
-    stop = base * (1 - direction * Decimal(str(stop_loss)) / 100)
-    if not 0 < stop:
-        raise EntryRiskHold("Proposed stop price is invalid")
-    # Price the worst fill as Binbot places the order: the stop on the
-    # contract's step, rounded away from the market, then its limit.
-    round_stop = floor_price_to_tick if direction > 0 else ceil_price_to_tick
-    limit = stop_limit_price(
-        round_stop(float(stop), float(tick)), Position(bot.position), float(tick)
+    # Price the worst fill as Binbot places the order: the stop, then its limit.
+    stop = protective_stop_price(
+        stop_loss_base_price(bot), stop_loss, direction, float(tick)
     )
+    if stop <= 0:
+        raise EntryRiskHold("Proposed stop price is invalid")
+    limit = stop_limit_price(stop, Position(bot.position), float(tick))
     loss = Decimal(str(abs(qty))) * loss_per_contract(
         entry, Decimal(str(limit)), direction, multiplier, fee
     )
