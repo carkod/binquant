@@ -36,9 +36,7 @@ Explain the specific observations and timeframes supporting every increase, why
 the current setting is too tight, and what would invalidate the trend thesis.
 Quantify the proposed stop/activation/trailing prices and the added potential
 loss or profit giveback, using actual position size and the contract multiplier
-without leverage. On Hyperliquid, keep or tighten the emergency stop because
-its fee data needed to validate widening is unavailable. Widen the emergency
-stop only while the current invalidation
+without leverage. Widen the emergency stop only while the current invalidation
 remains intact and a newly supported swing justifies a different anchor. The
 worker checks the live position and original entry risk budget before saving a
 wider emergency stop, using the current budget for older bots.

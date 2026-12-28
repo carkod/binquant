@@ -3,7 +3,13 @@
 from decimal import Decimal
 from math import isfinite
 
-from pybinbot import BotModel
+from pybinbot import (
+    BotModel,
+    Position,
+    ceil_price_to_tick,
+    floor_price_to_tick,
+    stop_limit_price,
+)
 
 from agent.api.constants import ENTRY_RISK_USDT
 from agent.api.exceptions import EntryRiskHold
@@ -24,7 +30,7 @@ def check_stop_widening(
     )
     with production_errors("stop widening risk read"):
         position = api.client.get_futures_position(bot.pair)
-        contract = api.contract_spec(bot.pair)
+        contract = api.live_priced_contract(bot.pair)
     qty = position.current_qty
     direction = position_direction(bot.position)
     if (
@@ -61,8 +67,14 @@ def check_stop_widening(
     stop = base * (1 - direction * Decimal(str(stop_loss)) / 100)
     if not 0 < stop:
         raise EntryRiskHold("Proposed stop price is invalid")
+    # Price the worst fill as Binbot places the order: the stop on the
+    # contract's step, rounded away from the market, then its limit.
+    round_stop = floor_price_to_tick if direction > 0 else ceil_price_to_tick
+    limit = stop_limit_price(
+        round_stop(float(stop), float(tick)), Position(bot.position), float(tick)
+    )
     loss = Decimal(str(abs(qty))) * loss_per_contract(
-        entry, stop, direction, multiplier, fee, tick
+        entry, Decimal(str(limit)), direction, multiplier, fee
     )
     if loss > Decimal(str(budget)):
         raise EntryRiskHold(

@@ -6,8 +6,6 @@ from pybinbot import ContractSpec
 
 from agent.api.exceptions import EntryRiskHold
 
-FILL_ALLOWANCE = Decimal("0.005")
-
 
 def widens_stop(before: float, after: float) -> bool:
     """A stop of 0 is disabled, so setting one adds protection instead of widening."""
@@ -32,13 +30,12 @@ def contract_price_terms(
 
 def loss_per_contract(
     entry: Decimal,
-    stop: Decimal,
+    exit_price: Decimal,
     direction: int,
     multiplier: Decimal,
     fee: Decimal,
-    tick: Decimal,
 ) -> Decimal:
-    exit_price = stop * (1 - direction * FILL_ALLOWANCE) - direction * tick
+    """Price loss to `exit_price` plus the taker fee on both legs."""
     return multiplier * (
         max(Decimal(0), (entry - exit_price) * direction) + (entry + exit_price) * fee
     )

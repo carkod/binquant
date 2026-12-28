@@ -8,9 +8,6 @@ from time import time
 from typing import Literal
 from uuid import UUID
 
-from kucoin_universal_sdk.generate.futures.positions.model_get_position_list_data import (
-    GetPositionListData,
-)
 from pybinbot import (
     BotBase,
     BotModel,
@@ -271,8 +268,7 @@ async def prepare_assessments(
             evidence["stop_anchors"] = stop_anchors(evidence, bot.position)
             opened = bot.deal.opening_timestamp
             if (
-                api.supports_fee_adjusted_take_profit
-                and len(evidence["stop_anchors"]) == len(STOP_TIMEFRAMES)
+                len(evidence["stop_anchors"]) == len(STOP_TIMEFRAMES)
                 and opened > 0
                 and 0 <= time() * 1000 - opened <= 30 * 60 * 1000
             ):
@@ -282,7 +278,7 @@ async def prepare_assessments(
                         "target_price": await asyncio.to_thread(
                             api.fading_take_profit_price,
                             bot,
-                            GetPositionListData.model_validate(
+                            api.position_model.model_validate(
                                 evidence["exchange_position"]
                             ),
                         ),
