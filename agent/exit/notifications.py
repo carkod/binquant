@@ -17,13 +17,13 @@ from agent.shared.config import Config
 from agent.api.production import ProductionApi
 from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
-from agent.shared.telegram_notifications import send_html_message
+from agent.shared.telegram_notifications import Notifier, send_html_message
 
 logger = logging.getLogger(__name__)
 
 
 async def send_auto_approval_notice(
-    bot: Bot,
+    bot: Notifier,
     config: Config,
     proposal: ExitProposal,
     *,
@@ -109,7 +109,7 @@ async def poll_bot_status_watches(
 
 
 async def send_assessed_take_profit_notice(
-    bot: Bot, config: Config, result: dict, reason: str
+    bot: Notifier, config: Config, result: dict, reason: str
 ) -> None:
     """Report the existing configuration pipeline's saved/activated/uncertain outcome."""
     link = config.bot_dashboard_url(result["bot_id"])

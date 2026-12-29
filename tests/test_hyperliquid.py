@@ -73,7 +73,9 @@ async def test_only_enabled_contracts_are_streamed_under_their_exchange_name():
 
     [client] = await factory.create_connector()
 
-    assert list(client._subscriptions) == [("BTC", "15m")]
+    assert list(client._subscriptions.values()) == [
+        {"type": "candle", "coin": "BTC", "interval": "15m"}
+    ]
 
 
 def provider(api: Any) -> Any:

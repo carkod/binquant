@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from functools import partial
+from pathlib import Path
 from time import time
 from typing import Literal
 from uuid import UUID
@@ -15,7 +16,6 @@ from pybinbot import (
     Status,
     round_numbers,
 )
-from telegram import Bot
 
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.exit.chop import chop_review
@@ -55,6 +55,7 @@ from agent.api.utils import (
 )
 from agent.shared.risk import widens_stop
 from agent.shared.store import WorkflowStore
+from agent.shared.telegram_notifications import Notifier
 
 logger = logging.getLogger(__name__)
 
@@ -360,9 +361,11 @@ async def submit_decision(
     config: Config,
     api: ProductionApi,
     store: WorkflowStore,
-    telegram_bot: Bot | None,
+    telegram_bot: Notifier | None,
     bot_id: UUID,
     decision: ExitDecision,
+    *,
+    entry_database_path: Path | None = None,
 ) -> dict:
     """Validate an agent decision against its prepared evidence; propose it if needed."""
     if has_fixed_take_profit(await asyncio.to_thread(api.get_bot, bot_id)):
@@ -460,7 +463,7 @@ async def submit_decision(
         result = await assessed_take_profit(
             api,
             store,
-            WorkflowStore(ENTRY_DATABASE_PATH),
+            WorkflowStore(entry_database_path or ENTRY_DATABASE_PATH),
             config,
             current,
             target,
@@ -488,7 +491,9 @@ async def submit_decision(
         return {"status": "recorded", "action": "UPDATE", "proposal": "not-notified"}
     risk_check = {}
     if widens_stop(proposal.before.stop_loss, proposal.after.stop_loss):
-        risk_budget = WorkflowStore(ENTRY_DATABASE_PATH).entry_risk_budget(bot_id)
+        risk_budget = WorkflowStore(
+            entry_database_path or ENTRY_DATABASE_PATH
+        ).entry_risk_budget(bot_id)
         risk_check["validate_risk"] = partial(
             check_stop_widening,
             api,

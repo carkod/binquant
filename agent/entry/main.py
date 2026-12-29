@@ -5,15 +5,22 @@ import json
 from pathlib import Path
 from argparse import ArgumentParser, Namespace
 from subprocess import SubprocessError
+from typing import Any
 from telegram import Bot
 from pybinbot import ExchangeId
 from telegram.error import TelegramError
 
 from agent.entry.decisions import EntryDecision
 from agent.entry.worker import evidence_path, prepare_entries, submit_entry
-from agent.shared.config import ENTRY_DATABASE_PATH, configure_logging, Config
+from agent.shared.config import (
+    ENTRY_DATABASE_PATH,
+    PAPER_ENTRY_DATABASE_PATH,
+    configure_logging,
+    Config,
+)
 from agent.shared.decision_runner import decide_from_evidence, decision_provenance
 from agent.api.factory import exchange_api
+from agent.api.paper import paper_book
 from agent.shared.store import WorkflowStore
 from agent.shared.schedule import schedule_status, start_schedule, stop_schedule
 
@@ -65,8 +72,12 @@ async def run(args: Namespace) -> None:
     api = exchange_api(config)
     store = WorkflowStore(ENTRY_DATABASE_PATH)
     result: list[dict] | dict
+    paper = paper_book(config, api)
+    if paper and not paper.api.entry_enabled():
+        paper = None
+    paper_extra: dict[str, Any] = {"paper": paper} if paper else {}
     if args.command == "prepare":
-        result = await prepare_entries(api, store, symbol=args.symbol)
+        result = await prepare_entries(api, store, symbol=args.symbol, **paper_extra)
     else:
         provenance = None
         if args.decision_file is None:
@@ -90,10 +101,18 @@ async def run(args: Namespace) -> None:
                     args.symbol,
                     decision,
                     provenance=provenance,
+                    **paper_extra,
                 )
         else:
             result = await submit_entry(
-                config, api, store, None, args.symbol, decision, provenance=provenance
+                config,
+                api,
+                store,
+                None,
+                args.symbol,
+                decision,
+                provenance=provenance,
+                **paper_extra,
             )
     print(json.dumps(result, indent=2))
 
@@ -117,6 +136,9 @@ def main() -> None:
         help="Release a symbol's unconfirmed entry after inspecting it in production",
     )
     release.add_argument("--symbol", required=True, type=str.upper)
+    release.add_argument(
+        "--paper", action="store_true", help="Release the paper entry instead"
+    )
     prepare = commands.add_parser(
         "prepare", help="Prepare Rising and Falling entries with breadth context"
     )
@@ -146,7 +168,8 @@ def main() -> None:
         print(json.dumps(status, indent=2))
         return
     if args.command == "release":
-        released = WorkflowStore(ENTRY_DATABASE_PATH).release_uncertain(args.symbol)
+        database = PAPER_ENTRY_DATABASE_PATH if args.paper else ENTRY_DATABASE_PATH
+        released = WorkflowStore(database).release_uncertain(args.symbol)
         print(json.dumps({"symbol": args.symbol, "released": released}))
         return
     configure_logging()

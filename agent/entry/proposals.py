@@ -2,19 +2,19 @@
 
 from datetime import UTC, datetime
 from html import escape
-from math import isfinite
+from math import inf, isfinite
 from time import time
 from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 from pybinbot import BotBase, EntryMode, Position
-from telegram import Bot
 from telegram.error import TelegramError
 
+from agent.api.constants import MAX_ENTRY_STOP_RISK_USDT
 from agent.shared.config import Config
 from agent.shared.models import DecisionProvenance
-from agent.shared.telegram_notifications import send_html_message
+from agent.shared.telegram_notifications import Notifier, send_html_message
 
 
 class EntryProposal(BaseModel):
@@ -44,6 +44,12 @@ class EntryProposal(BaseModel):
     scoring_revision: str | None = None
     decision_provenance: DecisionProvenance | None = None
     gate_analysis: list[str] = Field(default_factory=list)
+    paper: bool = False
+
+    @property
+    def risk_cap(self) -> float:
+        # The loss cap protects real money. Every agent entry is measured on paper.
+        return inf if self.paper else MAX_ENTRY_STOP_RISK_USDT
 
     @property
     def has_sufficient_funds(self) -> bool:
@@ -178,7 +184,7 @@ def gate_description(evidence: dict) -> list[str]:
 
 
 async def send_entry_notice(
-    bot: Bot,
+    bot: Notifier,
     config: Config,
     proposal: EntryProposal,
     *,
@@ -220,7 +226,9 @@ def entry_message_text(
         "",
         "• <b>Available funds</b>: "
         + (
-            f"{proposal.available_funds:g} {proposal.parameters.fiat}"
+            "unlimited (paper)"
+            if proposal.paper
+            else f"{proposal.available_funds:g} {proposal.parameters.fiat}"
             if proposal.available_funds is not None
             else "unavailable"
         ),
@@ -298,7 +306,7 @@ def entry_message_text(
 
 
 async def send_auto_entry_notice(
-    bot: Bot,
+    bot: Notifier,
     config: Config,
     proposal: EntryProposal,
     *,

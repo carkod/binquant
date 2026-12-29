@@ -83,6 +83,9 @@ def _deduplicate_position(evidence: dict) -> None:
 def model_view(prepared: dict) -> dict:
     """Return a copy without lists that another kept list already contains."""
     view = deepcopy(prepared)
+    # Which bot set can take the decision is no part of the decision.
+    view.pop("live_hold", None)
+    view.pop("paper", None)
     evidence = view.get("evidence")
     if not isinstance(evidence, dict):
         return view

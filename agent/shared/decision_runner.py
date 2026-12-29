@@ -5,12 +5,13 @@ import json
 import logging
 import os
 from collections.abc import Callable
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
 from time import time
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from telegram import Bot
@@ -20,7 +21,11 @@ from agent.entry.worker import entry_funds_hold, prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
 from agent.exit.commands import process_stale_positions
 from agent.exit.notifications import poll_bot_status_watches
-from agent.shared.telegram_notifications import send_html_message
+from agent.shared.telegram_notifications import (
+    Notifier,
+    PaperNotifier,
+    send_html_message,
+)
 from html import escape
 from agent.exit.worker import prepare_assessments, submit_decision
 from agent.shared.config import (
@@ -32,6 +37,7 @@ from agent.shared.config import (
 from agent.shared.model_input import model_json
 from agent.shared.models import DecisionProvenance
 from agent.api.factory import exchange_api
+from agent.api.paper import PaperBook, paper_book
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
 
@@ -226,59 +232,146 @@ async def assess_once(
                 },
             ]
         raise
-    if workflow == "exit":
-        target_notice_statuses = {
-            "take-profit-set",
-            "stale-take-profit-error",
-            "uncertain",
-            "failed",
-        }
-        needs_notice = any(
-            row["status"] in target_notice_statuses for row in target_results
-        )
-        if notify and needs_notice:
-            try:
-                async with Bot(config.telegram_token) as telegram:
-                    for row in target_results:
-                        if row["status"] in target_notice_statuses:
-                            link = config.bot_dashboard_url(row["bot_id"])
-                            detail = (
-                                f"Target: {row['target_price']:g}"
-                                if "target_price" in row
-                                else f"Error: {escape(row.get('error', 'Unknown'))}"
-                            )
-                            outcome = (
-                                "AUTO-APPROVED · 36h fee-adjusted break-even take profit"
-                                if row["status"] == "take-profit-set"
-                                else row["status"]
-                            )
-                            await send_html_message(
-                                telegram,
-                                config.chat_id,
-                                f'<b>TAKE PROFIT · <a href="{escape(link, quote=True)}">{escape(row["symbol"])}</a></b>\n{escape(outcome)}\n{detail}',
-                                None,
-                            )
-            except Exception as error:
-                for row in target_results:
-                    row["notification_error"] = type(error).__name__
+
+    def telegram() -> Bot:
+        return Bot(config.telegram_token)
+
+    paper = await asyncio.to_thread(paper_book, config, api)
     if workflow == "entry":
-        prepared = await prepare_entries(api, store, symbol=symbol)
-    else:
-        prepared = await prepare_assessments(api, store, symbol=symbol, bot_id=bot_id)
-    if workflow == "entry":
+        if paper and not await asyncio.to_thread(paper.api.entry_enabled):
+            paper = None
+        paper_extra: dict[str, Any] = {"paper": paper} if paper else {}
+        prepared = await prepare_entries(api, store, symbol=symbol, **paper_extra)
         # Funds go to the best candidates first. The worker's prepared score is
         # authoritative (a decision with another score is rejected), so the
         # order is known before any model call. Each entry is then decided and
         # submitted at once, instead of waiting for every other decision while
-        # its evidence ages.
+        # its evidence ages. Paper-only candidates go last.
         prepared = sorted(
             prepared,
             key=lambda row: (
-                _prepared_entry_score(row) if row["status"] == "ready" else -1
+                not row.get("live_hold"),
+                _prepared_entry_score(row) if row["status"] == "ready" else -1,
             ),
             reverse=True,
         )
-    results = list(target_results)
+        return await assess_rows(
+            workflow,
+            config,
+            api,
+            store,
+            prepared,
+            telegram if notify else None,
+            paper=paper,
+        )
+    if notify:
+        await notify_take_profits(config, telegram, target_results)
+    prepared = await prepare_assessments(api, store, symbol=symbol, bot_id=bot_id)
+    results = [
+        *target_results,
+        *await assess_rows(
+            workflow, config, api, store, prepared, telegram if notify else None
+        ),
+    ]
+    # Every live bot is reviewed before the first paper bot.
+    if paper:
+        try:
+            results.extend(
+                await assess_paper_exits(paper, symbol=symbol, bot_id=bot_id)
+            )
+        except Exception as error:
+            results.append(
+                {"paper": True, "status": "error", "reason": type(error).__name__}
+            )
+    return results
+
+
+async def notify_take_profits(
+    config: Config, telegram: Callable[[], Notifier], rows: list[dict]
+) -> None:
+    """Report the age rule's take profits."""
+    statuses = {"take-profit-set", "stale-take-profit-error", "uncertain", "failed"}
+    if not any(row["status"] in statuses for row in rows):
+        return
+    try:
+        async with telegram() as sender:
+            for row in rows:
+                if row["status"] in statuses:
+                    link = config.bot_dashboard_url(row["bot_id"])
+                    detail = (
+                        f"Target: {row['target_price']:g}"
+                        if "target_price" in row
+                        else f"Error: {escape(row.get('error', 'Unknown'))}"
+                    )
+                    outcome = (
+                        "AUTO-APPROVED · 36h fee-adjusted break-even take profit"
+                        if row["status"] == "take-profit-set"
+                        else row["status"]
+                    )
+                    await send_html_message(
+                        sender,
+                        config.chat_id,
+                        f'<b>TAKE PROFIT · <a href="{escape(link, quote=True)}">{escape(row["symbol"])}</a></b>\n{escape(outcome)}\n{detail}',
+                        None,
+                    )
+    except Exception as error:
+        for row in rows:
+            row["notification_error"] = type(error).__name__
+
+
+async def assess_paper_exits(
+    paper: PaperBook, *, symbol: str | None, bot_id: UUID | None
+) -> list[dict]:
+    """The live exit rules on the open paper bots."""
+    notifier = await paper.notifier()
+
+    def telegram() -> PaperNotifier:
+        return notifier
+
+    target_results = await process_stale_positions(
+        paper.api,
+        paper.exit_store,
+        paper.entry_store,
+        paper.config,
+        symbol=symbol,
+        bot_id=bot_id,
+    )
+    await notify_take_profits(paper.config, telegram, target_results)
+    prepared = await prepare_assessments(
+        paper.api, paper.exit_store, symbol=symbol, bot_id=bot_id
+    )
+    results = [
+        *target_results,
+        *await assess_rows(
+            "exit",
+            paper.config,
+            paper.api,
+            paper.exit_store,
+            prepared,
+            telegram,
+            entry_database_path=paper.entry_store.path,
+        ),
+    ]
+    return [{**row, "paper": True} for row in results]
+
+
+async def assess_rows(
+    workflow: Workflow,
+    config: Config,
+    api: ProductionApi,
+    store: WorkflowStore,
+    prepared: list[dict],
+    telegram: Callable[[], Notifier] | None,
+    *,
+    paper: PaperBook | None = None,
+    entry_database_path: Path | None = None,
+) -> list[dict]:
+    """Decide and submit each ready row. `telegram` is None when delivery is off."""
+    entry_extra: dict[str, Any] = {"paper": paper} if paper else {}
+    exit_extra: dict[str, Any] = (
+        {"entry_database_path": entry_database_path} if entry_database_path else {}
+    )
+    results = []
     for row in prepared:
         if row["status"] != "ready":
             results.append(row)
@@ -291,7 +384,9 @@ async def assess_once(
             if time() - evidence["captured_at"] > 15:
                 path.unlink(missing_ok=True)
                 if workflow == "entry":
-                    refreshed = await prepare_entries(api, store, symbol=row["symbol"])
+                    refreshed = await prepare_entries(
+                        api, store, symbol=row["symbol"], **entry_extra
+                    )
                 else:
                     refreshed = await prepare_assessments(
                         api, store, bot_id=UUID(row["bot_id"])
@@ -312,10 +407,19 @@ async def assess_once(
                 path = Path(row["evidence_file"])
             # A previous candidate may have used the remaining margin. Never
             # spend model tokens on the next entry without a fresh funds read.
-            if workflow == "entry" and (hold := await entry_funds_hold(api)):
-                path.unlink(missing_ok=True)
-                results.append({**row, **hold})
-                continue
+            if (
+                workflow == "entry"
+                and not row.get("live_hold")
+                and (hold := await entry_funds_hold(api))
+            ):
+                if not row.get("paper"):
+                    path.unlink(missing_ok=True)
+                    results.append({**row, **hold})
+                    continue
+                # Only paper can take this decision now.
+                saved = json.loads(path.read_text())
+                path.write_text(json.dumps({**saved, "live_hold": hold["reason"]}))
+                row = {**row, "live_hold": hold["reason"]}
             provenance = decision_provenance() if workflow == "entry" else None
             if provenance is not None:
                 row = {
@@ -328,38 +432,27 @@ async def assess_once(
                 )
             else:
                 decision = await decide_from_evidence(workflow, path)
-            if isinstance(decision, EntryDecision):
-                if notify:
-                    async with Bot(config.telegram_token) as telegram:
-                        result = await submit_entry(
-                            config,
-                            api,
-                            store,
-                            telegram,
-                            row["symbol"],
-                            decision,
-                            provenance=provenance,
-                        )
-                else:
+            async with telegram() if telegram else nullcontext() as sender:
+                if isinstance(decision, EntryDecision):
                     result = await submit_entry(
                         config,
                         api,
                         store,
-                        None,
+                        sender,
                         row["symbol"],
                         decision,
                         provenance=provenance,
+                        **entry_extra,
                     )
-            else:
-                identifier = UUID(row["bot_id"])
-                if notify:
-                    async with Bot(config.telegram_token) as telegram:
-                        result = await submit_decision(
-                            config, api, store, telegram, identifier, decision
-                        )
                 else:
                     result = await submit_decision(
-                        config, api, store, None, identifier, decision
+                        config,
+                        api,
+                        store,
+                        sender,
+                        UUID(row["bot_id"]),
+                        decision,
+                        **exit_extra,
                     )
             results.append(
                 {**row, **result, "decision": decision.model_dump(mode="json")}

@@ -2,6 +2,7 @@
 
 import logging
 from logging.handlers import TimedRotatingFileHandler
+from copy import copy
 from dataclasses import dataclass, field
 from os import environ
 from pathlib import Path
@@ -15,6 +16,9 @@ REPOSITORY_DIR = AGENT_DIR.parent
 DATABASE_PATH = AGENT_DIR / "state.sqlite3"
 RUNTIME_DIR = AGENT_DIR / "runtime"
 ENTRY_DATABASE_PATH = AGENT_DIR / "entry.sqlite3"
+# Paper bots keep their own state, apart from live locks and risk budgets.
+PAPER_DATABASE_PATH = AGENT_DIR / "paper.sqlite3"
+PAPER_ENTRY_DATABASE_PATH = AGENT_DIR / "paper_entry.sqlite3"
 ENTRY_RUNTIME_DIR = RUNTIME_DIR / "entry"
 HYPERLIQUID_SAMPLES_PATH = ENTRY_RUNTIME_DIR / "hyperliquid_samples.sqlite"
 LOG_DIR = RUNTIME_DIR / "logs"
@@ -42,6 +46,9 @@ class Config:
     # Main account address; public. Needed only to trade on Hyperliquid.
     hyperliquid_wallet: str
     environment: str
+    # The legacy Binquant bot, which carries the paper notices. Optional.
+    paper_telegram_token: str = field(repr=False)
+    bot_page: str = field(init=False, default="bots/futures/edit")
     has_environment_overrides: bool = field(
         init=False, default=False, repr=False, compare=False
     )
@@ -222,6 +229,7 @@ class Config:
             "approver_id": approver_id,
             "hyperliquid_wallet": values.get("HYPERLIQUID_WALLET", "").strip(),
             "environment": environment,
+            "paper_telegram_token": values.get("TELEGRAM_BOT_KEY", ""),
         }
 
     @staticmethod
@@ -239,7 +247,14 @@ class Config:
         return urlunsplit((parts.scheme, parts.netloc.removeprefix("api."), "", "", ""))
 
     def bot_dashboard_url(self, bot_id: UUID | str) -> str:
-        return f"{self.terminal_url}/bots/futures/edit/{bot_id}"
+        return f"{self.terminal_url}/{self.bot_page}/{bot_id}"
+
+    def paper(self) -> Config:
+        """The same settings for paper notices and dashboard links."""
+        config = copy(self)
+        object.__setattr__(config, "telegram_token", self.paper_telegram_token)
+        object.__setattr__(config, "bot_page", "paper-trading")
+        return config
 
 
 def configure_logging(workflow: str | None = None) -> None:

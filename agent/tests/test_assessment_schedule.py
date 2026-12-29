@@ -557,7 +557,7 @@ async def test_single_exit_uses_the_shared_model_runner(tmp_path, monkeypatch, c
     monkeypatch.setattr(exit_cli, "WorkflowStore", Mock(return_value=store))
 
     await exit_cli.run_decide(
-        config, argparse.Namespace(bot_id=bot_id, decision_file=None)
+        config, argparse.Namespace(bot_id=bot_id, decision_file=None, paper=False)
     )
 
     run_model.assert_awaited_once_with("exit", path)
