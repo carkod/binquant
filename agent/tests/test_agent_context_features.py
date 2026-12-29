@@ -64,7 +64,13 @@ async def test_multiple_bots_share_one_fresh_asset_snapshot(
     monkeypatch.setattr(
         worker,
         "build_market_context",
-        AsyncMock(return_value={"blockers": [], "candles": {}}),
+        AsyncMock(
+            return_value={
+                "blockers": [],
+                "candles": {},
+                "contract": {"lastTradePrice": 100},
+            }
+        ),
     )
     api = Mock()
     bot.pair = "ALTUSDTM"

@@ -6,8 +6,6 @@ from math import inf, isclose, isfinite
 from statistics import median
 from typing import Any
 
-from pandas import DataFrame
-from pybinbot.strategy.price_crossings import price_crossings_six_hours
 
 from pybinbot import (
     FastestMoversSnapshot,
@@ -22,6 +20,7 @@ from agent.api.constants import (
     ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
     ENTRY_TAPE_MAX_AGE_SECONDS,
 )
+from agent.shared.chop import PRICE_CROSSING_LIMIT, price_crossing_count
 from agent.shared.context import completed_candles
 from agent.shared.models import MarketObservation
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
@@ -48,7 +47,6 @@ ENTRY_MOVER_SNAPSHOT_LIMIT = 50
 PREVIOUS_TOP_MOVERS_LIMIT = 10
 PREVIOUS_TOP_MOVERS_FLAG = "Already in the previous top ten"
 PREVIOUS_LEADER_RANK_MAX_GAP_SECONDS = 45 * 60
-PRICE_CROSSING_LIMIT = 4
 PRICE_CROSSING_REWARD_LIMIT = 3
 SPIKE_FADE_PCT = 3.0
 PULLBACK_CONFIRMATION_SECONDS = 360
@@ -73,19 +71,8 @@ WEEKLY_REPORT_ASSET_FIELDS = (
 
 def price_crossing_quality(raw_candles: list, price: float, now: float) -> dict:
     """Count six-hour crossings using completed native 15m candles."""
-    minutes = 15
     blockers = []
-    try:
-        rows = completed_candles(raw_candles, minutes, now)
-        frame = DataFrame(
-            rows, columns=["open_time", "open", "high", "low", "close", "volume"]
-        )
-        frame["close_time"] = frame["open_time"] + minutes * 60_000 - 1
-        count = price_crossings_six_hours(
-            frame, price, now_ms=now * 1000, interval_ms=minutes * 60_000
-        )
-    except TypeError, ValueError, OverflowError:
-        count = None
+    count = price_crossing_count(raw_candles, price, now)
     if count is not None and count >= PRICE_CROSSING_LIMIT:
         blockers.append(
             f"15m six-hour price crossings: {count} >= {PRICE_CROSSING_LIMIT}; repeated trading through current price"

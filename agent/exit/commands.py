@@ -288,6 +288,8 @@ async def assessed_take_profit(
     bot: BotModel,
     target_price: float,
     captured_at: float,
+    *,
+    young_only: bool,
 ) -> dict:
     """Apply a prepared model target using the shared configuration operation lock."""
     command_id = uuid4().int % (2**63 - 1)
@@ -307,7 +309,9 @@ async def assessed_take_profit(
         saved = await apply_command(
             store,
             command_id,
-            lambda: api.configure_fading_take_profit(bot, target_price, captured_at),
+            lambda: api.configure_assessed_take_profit(
+                bot, target_price, captured_at, young_only=young_only
+            ),
             close=False,
         )
     except Exception as error:

@@ -15,7 +15,7 @@ Retain 1h/1d context for the broader trend. List all used timeframes in the
 decision. The 15m snapshot is required for trend context. If 3m or 5m data is
 unusable, assess only the emergency stop using the remaining timeframes.
 HOLD if the trail is armed; changing it needs all three snapshots.
-Adjustments to trailing settings and fading TAKE_PROFIT require all three
+Adjustments to trailing settings and TAKE_PROFIT require all three
 snapshots. Use completed candles only.
 
 Choose stop_loss, trailing_profit and trailing_deviation using your judgment for
@@ -124,7 +124,8 @@ Settling/fading review:
   require 0 < trailing_deviation < trailing_profit. Preserve the emergency stop
   for these profit-preservation adjustments. Keep the trailing parameters if no
   safe combination both arms now and leaves sufficient noise/entry room. Do not
-  substitute a fixed target for an older fading position.
+  substitute a fixed target for an older fading position, except through the
+  choppy-market review below.
 - The trail is armed when deal.stop_loss_price is past deal.opening_price on
   the profit side; that price is then the actual protection. Edit/activate keeps
   an armed trail and never loosens it. stop_loss and wider trailing values do
@@ -151,7 +152,8 @@ Newly opened fading positions:
   choose TAKE_PROFIT. Creation time is irrelevant. Require supplied completed
   candles to support a plausible recovery to the target: identify the relevant
   levels and confirmation. Unsupported recovery, unknown fees/target, an armed
-  trail, missing evidence or an older position requires HOLD instead.
+  trail, missing evidence or an older position requires HOLD instead, unless the
+  choppy-market review supplies its own target.
 - Use exactly fading_take_profit.target_price, supplied from the existing
   fee-adjusted break-even helper plus one native tick farther into profit,
   rounded outward. For shorts this is lower; for longs higher. Do not invent an
@@ -163,6 +165,24 @@ Newly opened fading positions:
   are subsequently skipped. The deterministic 36-hour fallback is separate.
 - Binbot owns the native limit order. There is no missed-candle, market-close or
   agent-side price watcher, and neither a fill nor retained profit is guaranteed.
+
+Choppy-market review:
+- `chop_review` counts six-hour crossings of the current price on completed 15m
+  candles, the same measure as entry. `triggered` asks for this review. It is
+  not a reason to act on its own: most of the window can predate the position.
+- Only when `chop_review.target_price` is supplied may you choose TAKE_PROFIT
+  here, at any position age. The worker supplies it for an unarmed trail whose
+  15m momentum no longer favors the position, with the target still ahead of
+  the market.
+- Choose it only if the trade has lost momentum on the completed candles and the
+  target is realistically reachable: name the recent levels that price has
+  traded and why a return to them is plausible. Otherwise HOLD or UPDATE.
+- `btc_crossings` and `breadth_flips` are supporting evidence of a market-wide
+  chop. Neither can justify the action alone. Unknown values are not zero.
+  `breadth_flips` covers only the hours that it reports.
+- Use exactly the supplied target. The emergency stop, trailing values and
+  sizing are preserved; trailing is disabled. Start `reason` with the crossing
+  count and the levels that support the target.
 
 All parameter values are percentage points (2.5 means 2.5%). Return all three
 parameters, with at most two decimal places. Stop loss must be positive. Trailing

@@ -59,8 +59,9 @@ from agent.entry.sizing import (
 from agent.shared.config import Config, ENTRY_RUNTIME_DIR as RUNTIME_DIR
 from agent.shared.context import (
     build_market_context,
-    completed_candles,
     has_recent_candles,
+    merge_candle_observations,
+    valid_observed_candles,
 )
 from agent.shared.market_wide import (
     BREADTH,
@@ -478,7 +479,7 @@ async def prepare_entries(
                         now = time()
                         primary = market.sources.get(source)
                         merged = (
-                            _merge_candle_observations(
+                            merge_candle_observations(
                                 primary, observation, minutes, now
                             )
                             if minutes in (15, 30) and primary is not None
@@ -733,57 +734,6 @@ def crossing_candles(observation: MarketObservation | None, now: float) -> list:
     return observation.data
 
 
-def _valid_observed_candles(
-    observation: MarketObservation, minutes: int, now: float
-) -> dict[int, list]:
-    """Use valid native candles already closed when their source was read."""
-    if (
-        observation.error
-        or not isfinite(observation.observed_at)
-        or observation.observed_at > now + 10
-        or not isinstance(observation.data, list)
-    ):
-        return {}
-    interval_ms = minutes * 60_000
-    cutoff = min(now, observation.observed_at)
-    candles = {}
-    for raw in observation.data:
-        if not isinstance(raw, (list, tuple)):
-            continue
-        try:
-            rows = completed_candles([raw], minutes, cutoff)
-        except TypeError, ValueError, OverflowError:
-            continue
-        for row in rows:
-            opened_at, open_price, high, low, close, volume = row
-            if (
-                opened_at % interval_ms == 0
-                and 0 < low <= min(open_price, close)
-                and max(open_price, close) <= high
-                and volume >= 0
-            ):
-                candles[opened_at] = row
-    return candles
-
-
-def _merge_candle_observations(
-    primary: MarketObservation,
-    fallback: MarketObservation,
-    minutes: int,
-    now: float,
-) -> MarketObservation | None:
-    """Fill gaps with observed candles, preferring primary bars at shared opens."""
-    primary_rows = _valid_observed_candles(primary, minutes, now)
-    fallback_rows = _valid_observed_candles(fallback, minutes, now)
-    if not primary_rows or fallback_rows.keys() <= primary_rows.keys():
-        return None
-    merged = fallback_rows | primary_rows
-    return MarketObservation(
-        observed_at=max(primary.observed_at, fallback.observed_at),
-        data=[merged[opened_at] for opened_at in sorted(merged)],
-    )
-
-
 def _additional_fallback_closes(
     observation: MarketObservation,
     minutes: int,
@@ -794,7 +744,7 @@ def _additional_fallback_closes(
     retained_opens = {row[0] for row in retained_rows}
     return sorted(
         (opened_at + minutes * 60_000, row[4])
-        for opened_at, row in _valid_observed_candles(observation, minutes, now).items()
+        for opened_at, row in valid_observed_candles(observation, minutes, now).items()
         if opened_at not in retained_opens
     )
 
