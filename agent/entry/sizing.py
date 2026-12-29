@@ -59,11 +59,13 @@ def projected_entry_loss(parameters: BotBase, entry: float, stop: float) -> floa
     return parameters.fiat_order_size * parameters.futures_leverage * ratio
 
 
-def check_entry_risk_cap(loss: float, fiat: str) -> None:
-    if loss > MAX_ENTRY_STOP_RISK_USDT and not isclose(loss, MAX_ENTRY_STOP_RISK_USDT):
+def check_entry_risk_cap(
+    loss: float, fiat: str, cap: float = MAX_ENTRY_STOP_RISK_USDT
+) -> None:
+    if loss > cap and not isclose(loss, cap):
         raise EntryRiskHold(
             f"Estimated loss at the planned stop ({loss:.4f} {fiat}) "
-            f"exceeds the entry risk cap ({MAX_ENTRY_STOP_RISK_USDT:.2f} {fiat})"
+            f"exceeds the entry risk cap ({cap:.2f} {fiat})"
         )
 
 
@@ -197,4 +199,5 @@ def recheck_entry_price(api: ProductionApi, proposal: EntryProposal) -> None:
         check_entry_risk_cap(
             projected_entry_loss(proposal.parameters, quote, stop),
             proposal.parameters.fiat,
+            proposal.risk_cap,
         )

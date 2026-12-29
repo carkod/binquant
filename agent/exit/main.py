@@ -18,9 +18,11 @@ from agent.shared.config import (
     Config,
     DATABASE_PATH,
     ENTRY_DATABASE_PATH,
+    PAPER_DATABASE_PATH,
     configure_logging,
 )
 from agent.api.factory import exchange_api
+from agent.api.paper import paper_book
 from agent.api.production import ProductionApi
 from agent.api.utils import bot_status_value
 from agent.shared.store import WorkflowStore
@@ -34,6 +36,11 @@ async def run_prepare(config: Config, args: argparse.Namespace) -> None:
     results = await prepare_assessments(
         api, WorkflowStore(), symbol=args.symbol, bot_id=args.bot_id
     )
+    if paper := await asyncio.to_thread(paper_book, config, api):
+        rows = await prepare_assessments(
+            paper.api, paper.exit_store, symbol=args.symbol, bot_id=args.bot_id
+        )
+        results += [{**row, "paper": True} for row in rows]
     print(json.dumps(results, indent=2))
 
 
@@ -47,14 +54,29 @@ async def run_decide(config: Config, args: argparse.Namespace) -> None:
     else:
         decision = ExitDecision.model_validate_json(args.decision_file.read_text())
     api = await asyncio.to_thread(exchange_api, config)
-    store = WorkflowStore()
-    if api.telegram_delivery_enabled():
+    if args.paper:
+        paper = await asyncio.to_thread(paper_book, config, api)
+        if paper is None:
+            raise RuntimeError("Paper trading is unavailable")
+        notifier = await paper.notifier()
+        result = await submit_decision(
+            paper.config,
+            paper.api,
+            paper.exit_store,
+            notifier,
+            args.bot_id,
+            decision,
+            entry_database_path=paper.entry_store.path,
+        )
+    elif api.telegram_delivery_enabled():
         async with Bot(config.telegram_token) as bot:
             result = await submit_decision(
-                config, api, store, bot, args.bot_id, decision
+                config, api, WorkflowStore(), bot, args.bot_id, decision
             )
     else:
-        result = await submit_decision(config, api, store, None, args.bot_id, decision)
+        result = await submit_decision(
+            config, api, WorkflowStore(), None, args.bot_id, decision
+        )
     print(json.dumps(result, indent=2))
 
 
@@ -158,6 +180,10 @@ def main() -> None:
     for name in ("track-status", "untrack-status", "release"):
         command = commands.add_parser(name)
         command.add_argument("--bot-id", type=UUID, required=True)
+        if name == "release":
+            command.add_argument(
+                "--paper", action="store_true", help="The bot is a paper bot"
+            )
     prepare = commands.add_parser("prepare", help="Prepare fresh assessment evidence")
     scope = prepare.add_mutually_exclusive_group()
     scope.add_argument("--symbol", type=str.upper)
@@ -166,6 +192,7 @@ def main() -> None:
         "decide", help="Assess and apply prepared exit evidence"
     )
     decide.add_argument("--bot-id", type=UUID, required=True)
+    decide.add_argument("--paper", action="store_true", help="The bot is a paper bot")
     decide.add_argument(
         "--decision-file", type=Path, help="Use a supplied decision JSON"
     )
@@ -211,7 +238,8 @@ def main() -> None:
         print(json.dumps(status, indent=2))
         return
     if args.command == "release":
-        released = WorkflowStore().release_uncertain(str(args.bot_id))
+        database = PAPER_DATABASE_PATH if args.paper else DATABASE_PATH
+        released = WorkflowStore(database).release_uncertain(str(args.bot_id))
         print(json.dumps({"bot_id": str(args.bot_id), "released": released}))
         return
     config = Config()

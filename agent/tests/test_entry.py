@@ -1692,9 +1692,7 @@ async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
 
 
 @pytest.mark.asyncio
-async def test_auto_approval_without_window_creates_bot_and_reports_status(
-    config, prepared, monkeypatch
-):
+async def test_entry_opens_a_bot_and_reports_status(config, prepared, monkeypatch):
     api, store, evidence = prepared
     api.open_entry.return_value = SimpleNamespace(
         id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
@@ -1720,18 +1718,16 @@ async def test_auto_approval_without_window_creates_bot_and_reports_status(
     )
     telegram = Mock(send_message=AsyncMock())
 
-    status = await worker.auto_approve_entry(
-        config, api, store, telegram, proposal, evidence
-    )
+    status = await worker.open_bot(config, api, store, telegram, proposal, evidence)
 
-    assert status == "auto-approved"
+    assert status == "opened"
     api.open_entry.assert_called_once()
     assert api.open_entry.call_args.args[1] == STAMP + 120
     message = telegram.send_message.await_args.kwargs
-    assert "AUTO-APPROVED · conditional limit submitted" in message["text"]
+    assert "BOT OPENED · conditional limit submitted" in message["text"]
     assert "• <b>Entry expires</b>: 2026-12-02 12:15:00 UTC" in message["text"]
     assert message["reply_markup"] is None
-    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    assert store.previous_decision(SYMBOL)["action"] == "BOT_OPENED"
 
 
 @pytest.mark.asyncio
@@ -1756,7 +1752,7 @@ async def test_cancelled_auto_entry_waits_for_write_and_settles_claim(config, pr
         expires_at=STAMP + 120,
     )
     task = asyncio.create_task(
-        worker.auto_approve_entry(
+        worker.open_bot(
             config,
             api,
             store,
@@ -1785,11 +1781,11 @@ async def test_optional_telegram_recommendation_has_no_action_buttons(config, pr
     assert result["notified"] is True
     message = telegram.send_message.await_args.kwargs
     assert config.bot_dashboard_url(api.open_entry.return_value.id) in message["text"]
-    assert "AUTO-APPROVED" in message["text"]
+    assert "BOT OPENED" in message["text"]
     assert "• <b>Available funds</b>: 100 USDT" in message["text"]
     assert message["text"].index("Score") < message["text"].index("Available funds")
     assert message["text"].startswith(
-        "<b>✅ AUTO-APPROVED · conditional limit submitted</b>"
+        "<b>✅ BOT OPENED · conditional limit submitted</b>"
     )
     assert f">{SYMBOL}</a> · LONG</b>" in message["text"]
     assert "<b>Score</b>: 80/100" in message["text"]
@@ -1957,7 +1953,7 @@ async def test_uncertain_delivery_keeps_record_and_requires_inspection_before_an
     api, store, _ = prepared
     telegram = Mock(send_message=AsyncMock(side_effect=TimedOut()))
     await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
-    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    assert store.previous_decision(SYMBOL)["action"] == "BOT_OPENED"
     assert store.recent_status()[0]["status"] == "applied"
     with pytest.raises(ValueError, match="prepare first"):
         await worker.submit_entry(config, api, store, telegram, SYMBOL, decision())
@@ -2601,7 +2597,7 @@ async def test_malformed_gate_evidence_does_not_stop_an_eligible_entry(
 
     assert result["status"] == "recorded" and result["notified"] is True
     api.open_entry.assert_called_once()
-    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    assert store.previous_decision(SYMBOL)["action"] == "BOT_OPENED"
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])

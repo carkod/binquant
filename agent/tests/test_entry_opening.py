@@ -9,7 +9,7 @@ from pybinbot import AutotradeSettingsSchema, BotResponse, EntryMode, Status
 from requests import Timeout
 from telegram.error import NetworkError
 
-from agent.entry.worker import auto_approve_entry
+from agent.entry.worker import open_bot
 from agent.entry.proposals import EntryProposal, gate_description, send_entry_notice
 from agent.entry.sizing import recheck_entry_price, estimate_entry_risk
 from agent.api.exceptions import (
@@ -205,9 +205,7 @@ def test_entry_budget_survives_proposal_cleanup(store, entry_proposal, bot):
         "risk_budget": 1.25,
     }
     store.create(payload, 123)
-    assert store.begin_auto_approval(
-        entry_proposal.id, chat_id=123, user_id=123, now=time()
-    )
+    assert store.claim_proposal(entry_proposal.id, chat_id=123, now=time())
     store.pin_created_entry(entry_proposal.id, bot.id)
     store.finish(entry_proposal.id, applied=True)
     store.create({**payload, "id": "failed-before-creation"}, 123)
@@ -490,9 +488,7 @@ async def test_compact_entry_message_has_terms_without_action_buttons(
 
 
 @pytest.mark.asyncio
-async def test_insufficient_funds_message_has_no_approval_buttons(
-    config, store, entry_proposal
-):
+async def test_insufficient_funds_message_has_no_buttons(config, store, entry_proposal):
     telegram = Mock(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))
     proposal = entry_proposal.model_copy(update={"available_funds": 9})
 
@@ -502,7 +498,7 @@ async def test_insufficient_funds_message_has_no_approval_buttons(
     assert "• <b>Available funds</b>: 9 USDT" in message["text"]
     assert "<b>Score</b>" in message["text"]
     assert message["text"].index("Score") < message["text"].index("Available funds")
-    assert "exceeds available funds; auto-approval skipped" in message["text"]
+    assert "exceeds available funds; bot not opened" in message["text"]
     assert message["reply_markup"] is None
     assert not store.awaiting_response(proposal.symbol, time())
 
@@ -565,10 +561,9 @@ def test_created_identity_is_persisted_before_activation(
         "bot_id": entry_proposal.symbol,
     }
     store.create(payload, 123)
-    assert store.begin_auto_approval(
+    assert store.claim_proposal(
         entry_proposal.id,
         chat_id=123,
-        user_id=123,
         now=time(),
     )
     events = []
@@ -617,7 +612,7 @@ def test_expiry_after_creation_preserves_inactive_bot(
     entry_api.client.activate_bot.assert_not_called()
 
 
-def test_disabled_trailing_cannot_be_approved(entry_api, entry_proposal):
+def test_disabled_trailing_cannot_be_opened(entry_api, entry_proposal):
     parameters = entry_proposal.parameters.model_copy(update={"trailing": False})
     with pytest.raises(ValueError, match="enabled trailing"):
         entry_api.open_entry(parameters, entry_proposal.expires_at, Mock())
@@ -704,14 +699,12 @@ async def test_recommendation_description_lists_each_gate_as_a_bullet(
 async def test_failed_notice_after_unclaimed_entry_does_not_raise(
     config, store, entry_api, entry_proposal, monkeypatch
 ):
-    monkeypatch.setattr(store, "begin_auto_approval", Mock(return_value=False))
+    monkeypatch.setattr(store, "claim_proposal", Mock(return_value=False))
     telegram = Mock(send_message=AsyncMock(side_effect=NetworkError("down")))
 
-    status = await auto_approve_entry(
-        config, entry_api, store, telegram, entry_proposal, {}
-    )
+    status = await open_bot(config, entry_api, store, telegram, entry_proposal, {})
 
-    assert status == "auto-approval-skipped"
+    assert status == "open-skipped"
     entry_api.client.create_bot.assert_not_called()
 
 

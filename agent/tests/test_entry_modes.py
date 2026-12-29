@@ -16,7 +16,7 @@ from agent.entry.decisions import EntryDecision
 from agent.entry.sizing import estimate_entry_risk, recheck_entry_price
 from agent.tests.test_agent import config as config
 from agent.tests.test_entry import STAMP, SYMBOL, decision, prepared as prepared
-from agent.tests.test_entry_approvals import (
+from agent.tests.test_entry_opening import (
     entry_api as entry_api,
     entry_proposal as entry_proposal,
     risk_api as risk_api,
@@ -200,7 +200,7 @@ async def test_actionable_immediate_decision_uses_a_quote_without_sending_a_pric
     assert parameters.entry_mode == "immediate"
     assert parameters.entry_price is None
     assert api.entry_parameters.call_args.args[2] == 100
-    assert store.previous_decision(SYMBOL)["action"] == "AUTO_APPROVED"
+    assert store.previous_decision(SYMBOL)["action"] == "BOT_OPENED"
     text = telegram.send_message.await_args.kwargs["text"]
     assert "Entry reference</b>: 100 (immediate)" in text
     assert "Entry expires" not in text

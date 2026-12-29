@@ -1,6 +1,6 @@
 ---
 name: pnl-review
-description: Review Binquant entry Telegram notices against completed production bot P&L and propose which entry score factors to promote or demote.
+description: Review Binquant entry Telegram notices against completed live or paper bot P&L and propose which entry score factors to promote or demote.
 ---
 
 # Review entry P&L
@@ -34,6 +34,23 @@ end time once and report the window. Keep results in the conversation.
 - For Hyperliquid trades, report USDC P&L. Reconcile opening and closing fills
   by order ID, use fees from the exchange fills, and include funding from the
   exchange's account funding records when it can be attributed to the bot.
+
+## Paper bots
+
+Paper bots measure every agent entry, also the ones that live did not open.
+Review them when the user asks, or when there are too few live trades. Report
+live and paper results separately. Do not add them together: one decision can
+have both.
+
+- Read the bots with `client.get_paper_bots()` and the same filters as above.
+- Join them to `agent/paper_entry.sqlite3`, opened with `mode=ro`, in the same
+  way. The paper bot UUID is in `proposals.payload.created_bot_id`.
+- Paper fills are simulated. Use `deal.total_commissions` for fees.
+  pybinbot drops the funding field. Read `data[].deal.total_funding` with
+  `client.request(url=client.bb_paper_trading_url, params={"status": "all",
+  "limit": 200, "offset": 0})` and page with `offset`.
+- To compare live and paper, use pairs with the same symbol and decision time.
+  Show the difference in order size.
 
 ## Compare entry decision models
 

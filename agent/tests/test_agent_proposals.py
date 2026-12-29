@@ -9,22 +9,20 @@ from agent.tests.test_agent import proposal as proposal
 from agent.tests.test_agent import store as store
 
 
-def test_auto_approval_claims_are_still_tracked_and_block_conflicting_operations(
-    proposal, store
-):
+def test_proposal_claims_are_tracked_and_block_conflicting_operations(proposal, store):
     store.create(proposal.model_dump(mode="json"), 123)
-    assert store.begin_auto_approval(proposal.id, chat_id=123, user_id=123, now=time())
+    assert store.claim_proposal(proposal.id, chat_id=123, now=time())
     assert store.awaiting_response(proposal.bot_id, time())
     store.finish(proposal.id, applied=True)
     assert not store.awaiting_response(proposal.bot_id, time())
 
 
-def test_reopening_store_prunes_finished_auto_approval_and_preserves_assessments(
+def test_reopening_store_prunes_finished_proposals_and_preserves_assessments(
     proposal, store
 ):
     store.record_assessment(proposal.bot_id, {}, {"action": "UPDATE"})
     store.create(proposal.model_dump(mode="json"), 123)
-    assert store.begin_auto_approval(proposal.id, chat_id=123, user_id=123, now=time())
+    assert store.claim_proposal(proposal.id, chat_id=123, now=time())
     store.finish(proposal.id, applied=True)
 
     reloaded = WorkflowStore(store.path)

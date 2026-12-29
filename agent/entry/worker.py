@@ -4,9 +4,11 @@ import asyncio
 import json
 import logging
 import re
+from copy import deepcopy
 from functools import partial
 from math import isfinite
 from time import time
+from uuid import uuid4
 
 from aiohttp import ClientError
 from pybinbot import (
@@ -15,7 +17,6 @@ from pybinbot import (
     Status,
     coerce_number,
 )
-from telegram import Bot
 
 from agent.shared.models import DecisionProvenance, MarketObservation
 from agent.entry.decisions import EntryDecision
@@ -77,8 +78,10 @@ from agent.api.constants import (
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
 from agent.api.exceptions import EntryRiskHold, ProductionApiError
+from agent.api.paper import PaperBook
 from agent.api.production import ProductionApi
 from agent.shared.store import WorkflowStore
+from agent.shared.telegram_notifications import Notifier, PaperNotifier
 from agent.shared.stop_anchors import ENTRY_STOP_TIMEFRAMES, stop_anchors
 from agent.shared.utils import position_direction
 
@@ -91,36 +94,31 @@ def evidence_path(symbol: str):
     return RUNTIME_DIR / f"evidence-{symbol}.json"
 
 
-async def auto_approve_entry(
+async def open_bot(
     config: Config,
     api: ProductionApi,
     store: WorkflowStore,
-    telegram_bot: Bot,
+    telegram_bot: Notifier,
     proposal: EntryProposal,
     evidence: dict,
 ) -> str:
     payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
     store.create(payload, config.chat_id)
-    if not store.begin_auto_approval(
-        proposal.id,
-        chat_id=config.chat_id,
-        user_id=config.approver_id,
-        now=time(),
-    ):
-        store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
+    if not store.claim_proposal(proposal.id, chat_id=config.chat_id, now=time()):
+        store.finish(proposal.id, applied=False, error="proposal-claim-failed")
         try:
             await send_auto_entry_notice(
                 telegram_bot,
                 config,
                 proposal,
-                status_line="⚠️ AUTO-APPROVAL SKIPPED · proposal could not be claimed safely",
+                status_line="⚠️ BOT NOT OPENED · proposal could not be claimed safely",
             )
         except Exception as delivery_error:
             logger.warning(
-                "Auto-approval skipped notice delivery failed (%s)",
+                "Bot-not-opened notice delivery failed (%s)",
                 type(delivery_error).__name__,
             )
-        return "auto-approval-skipped"
+        return "open-skipped"
     created_ids = []
 
     def remember_created(bot_id):
@@ -157,7 +155,7 @@ async def auto_approve_entry(
             proposal.symbol,
             evidence,
             {
-                "action": "AUTO_APPROVAL_FAILED",
+                "action": "BOT_OPEN_FAILED",
                 "proposal_id": proposal.id,
                 "created_bot_id": created_ids[0] if created_ids else None,
                 "error": type(error).__name__,
@@ -174,23 +172,21 @@ async def auto_approve_entry(
                 telegram_bot,
                 config,
                 proposal,
-                status_line=(
-                    f"⚠️ AUTO-APPROVAL FAILED · {outcome} ({type(error).__name__})"
-                ),
+                status_line=(f"⚠️ BOT OPEN FAILED · {outcome} ({type(error).__name__})"),
                 bot_id=created_ids[0] if created_ids else None,
             )
         except Exception as delivery_error:
             logger.warning(
-                "Auto-approval failure notice delivery failed (%s)",
+                "Bot-open failure notice delivery failed (%s)",
                 type(delivery_error).__name__,
             )
-        return "auto-approval-failed"
+        return "open-failed"
     store.finish(proposal.id, applied=True)
     store.record_assessment(
         proposal.symbol,
         evidence,
         {
-            "action": "AUTO_APPROVED",
+            "action": "BOT_OPENED",
             "proposal_id": proposal.id,
             "created_bot_id": str(opened.id),
         },
@@ -203,22 +199,20 @@ async def auto_approve_entry(
     await asyncio.to_thread(
         api.log,
         opened.id,
-        f"Entry proposal {proposal.id} auto-approved; {outcome}",
+        f"Bot opened from entry proposal {proposal.id}; {outcome}",
     )
     try:
         await send_auto_entry_notice(
             telegram_bot,
             config,
             proposal,
-            status_line=f"✅ AUTO-APPROVED · {outcome}",
+            status_line=f"✅ BOT OPENED · {outcome}",
             bot_id=str(opened.id),
             entry_expires_at=opened.entry_expires_at,
         )
     except Exception as error:
-        logger.warning(
-            "Auto-approved entry message delivery failed (%s)", type(error).__name__
-        )
-    return "auto-approved"
+        logger.warning("Bot-opened message delivery failed (%s)", type(error).__name__)
+    return "opened"
 
 
 async def reconcile_uncertain_entries(
@@ -336,8 +330,16 @@ async def prepare_entries(
     *,
     symbol: str | None = None,
     shared: MarketWideCache | None = None,
+    paper: PaperBook | None = None,
 ) -> list[dict]:
+    """Prepare the candidates that the live or the paper bot set can take.
+
+    Without `paper`, only the live set counts. With it, a candidate the live set
+    cannot take is still scored for paper, and its evidence records why.
+    """
     await reconcile_uncertain_entries(api, store, time())
+    if paper is not None:
+        await reconcile_uncertain_entries(paper.api, paper.entry_store, time())
     shared = shared or MarketWideCache()
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     # A failed or held refresh must not leave an earlier actionable recommendation.
@@ -361,8 +363,10 @@ async def prepare_entries(
         ranking_error = error
     else:
         previous = store.observe(current)
-    if hold := await entry_funds_hold(api):
-        return [hold]
+    paper_pairs = None if paper is None else await paper_open_pairs(paper)
+    funds_hold = await entry_funds_hold(api)
+    if funds_hold and paper_pairs is None:
+        return [funds_hold]
     if ranking_error is not None:
         raise ranking_error
     async with asyncio.timeout(30):
@@ -415,17 +419,26 @@ async def prepare_entries(
         evidence = {"candidate": candidate, "entry_breadth": breadth, "symbol": pair}
         score = 0
         blockers = []
+        live_hold = None
+        if pair in active:
+            live_hold = "An active futures bot already uses this symbol"
+        elif store.awaiting_response(pair, time()):
+            live_hold = "An earlier entry for this symbol is in flight or unconfirmed"
+        elif funds_hold:
+            live_hold = funds_hold["reason"]
+        paper_open = (
+            paper is not None
+            and paper_pairs is not None
+            and pair not in paper_pairs
+            and not paper.entry_store.awaiting_response(pair, time())
+        )
         if pair not in tradeable:
             blockers.append(
                 "Not an active Binbot symbol (inactive, delisted, scheduled for "
                 "delisting, pre-market or in cooldown)"
             )
-        elif pair in active:
-            blockers.append("An active futures bot already uses this symbol")
-        elif store.awaiting_response(pair, time()):
-            blockers.append(
-                "An earlier entry for this symbol is in flight or unconfirmed"
-            )
+        elif live_hold and not paper_open:
+            blockers.append(live_hold)
         try:
             if not blockers:
                 market = await asyncio.to_thread(api.market_snapshot, pair)
@@ -565,15 +578,26 @@ async def prepare_entries(
                     # A failed position read is stored as None with a warning;
                     # name it instead of failing validation on a missing value.
                     exchange_position = evidence.get("exchange_position")
+                    position_issue = None
                     if exchange_position is None:
-                        blockers.append(
+                        position_issue = (
                             "Exchange position unavailable; a confirmed flat "
                             "exchange position is required"
                         )
                     elif coerce_number(exchange_position.get("current_qty")) != 0:
-                        blockers.append(
+                        position_issue = (
                             "A confirmed flat exchange position is required"
                         )
+                    if position_issue and not live_hold:
+                        live_hold = position_issue
+                        if not paper_open:
+                            blockers.append(position_issue)
+                    if live_hold and paper_open:
+                        # The paper account is flat on this symbol.
+                        evidence["exchange_position"] = {
+                            "symbol": pair,
+                            "current_qty": 0,
+                        }
                     # A complete six-hour window can establish crossings even
                     # when its source is too short for market context.
                     now = time()
@@ -696,11 +720,15 @@ async def prepare_entries(
                 results.append({"symbol": pair, "status": "held", "reason": blockers})
                 continue
             path = evidence_path(pair)
+            books = (
+                {} if paper is None else {"live_hold": live_hold, "paper": paper_open}
+            )
             path.write_text(
                 json.dumps(
                     {
                         "evidence": evidence,
                         "previous_decision": store.previous_decision(pair),
+                        **books,
                     },
                     allow_nan=False,
                 )
@@ -712,6 +740,7 @@ async def prepare_entries(
                     "strategy": candidate["strategy"],
                     "status": "ready",
                     "evidence_file": str(path),
+                    **books,
                 }
             )
         except Exception as error:
@@ -725,6 +754,21 @@ async def prepare_entries(
             )
             results.append({"symbol": pair, "status": "error", "reason": reason})
     return results
+
+
+async def paper_open_pairs(paper: PaperBook) -> set[str] | None:
+    """Pairs with an open paper bot, or None when paper can take no new one."""
+    try:
+        settings, pairs = await asyncio.gather(
+            asyncio.to_thread(paper.api.client.get_autotrade_settings),
+            asyncio.to_thread(paper.api.client.get_paper_active_pairs),
+        )
+    except Exception as error:
+        logger.warning("Paper bots unavailable (%s)", type(error).__name__)
+        return None
+    if len(pairs) >= settings.max_active_autotrade_bots:
+        return None
+    return set(pairs)
 
 
 def crossing_candles(observation: MarketObservation | None, now: float) -> list:
@@ -766,6 +810,8 @@ async def build_entry_proposal(
     position: str,
     decision: EntryDecision,
     evidence: dict,
+    *,
+    paper: bool = False,
 ) -> EntryProposal:
     assert (
         decision.entry_mode is not None
@@ -894,8 +940,8 @@ async def build_entry_proposal(
         stop_boundary=stop_boundary,
         tick_size=stop_tick,
     )
-    check_entry_risk_cap(risk_estimate.loss_usdt, parameters.fiat)
-    return EntryProposal(
+    proposal = EntryProposal(
+        paper=paper,
         symbol=symbol,
         parameters=parameters,
         score=score,
@@ -918,22 +964,94 @@ async def build_entry_proposal(
         scoring_revision=evidence.get("scoring_revision"),
         decision_provenance=evidence.get("decision_provenance"),
     )
+    check_entry_risk_cap(risk_estimate.loss_usdt, parameters.fiat, proposal.risk_cap)
+    return proposal
+
+
+def paper_copy(api: ProductionApi, live: EntryProposal) -> EntryProposal:
+    """The live proposal with the paper order size: the same decision and quote."""
+    parameters = live.parameters.model_copy(
+        update={"fiat_order_size": api.entry_required_margin()}
+    )
+    assert live.risk_stop is not None
+    estimate = estimate_entry_risk(
+        api,
+        parameters,
+        api.available_funds(),
+        live.risk_stop,
+        trigger=live.trigger,
+        max_chase=live.max_chase,
+        stretch_limit=live.stretch_limit,
+        requires_pullback=live.requires_pullback,
+        stop_boundary=live.stop_boundary,
+        tick_size=live.tick_size,
+    )
+    return live.model_copy(
+        update={
+            "id": uuid4().hex,
+            "parameters": parameters,
+            "available_funds": api.available_funds(),
+            "estimated_risk": estimate.loss_usdt,
+            "paper": True,
+        }
+    )
+
+
+async def open_paper_entry(
+    paper: PaperBook,
+    telegram_bot: PaperNotifier,
+    symbol: str,
+    decision: EntryDecision,
+    evidence: dict,
+    live: EntryProposal | None,
+) -> dict:
+    """Open the paper bot of an ENTER decision. A failure never affects live."""
+    try:
+        if live is None:
+            proposal = await build_entry_proposal(
+                paper.api,
+                symbol,
+                evidence["candidate"]["position"],
+                decision,
+                evidence,
+                paper=True,
+            )
+        else:
+            proposal = await asyncio.to_thread(paper_copy, paper.api, live)
+        status = await open_bot(
+            paper.config,
+            paper.api,
+            paper.entry_store,
+            telegram_bot,
+            proposal,
+            evidence,
+        )
+    except Exception as error:
+        logger.warning(
+            "Paper entry for %s was not opened (%s)", symbol, failure_reason(error)
+        )
+        return {"status": "not-opened", "reason": failure_reason(error)}
+    return {"status": status}
 
 
 async def submit_entry(
     config: Config,
     api: ProductionApi,
     store: WorkflowStore,
-    telegram_bot: Bot | None,
+    telegram_bot: Notifier | None,
     symbol: str,
     decision: EntryDecision,
     *,
     provenance: DecisionProvenance | None = None,
+    paper: PaperBook | None = None,
 ) -> dict:
     path = evidence_path(symbol)
     if not path.is_file():
         raise ValueError("No prepared entry evidence; run prepare first")
-    evidence = json.loads(path.read_text())["evidence"]
+    prepared = json.loads(path.read_text())
+    evidence = prepared["evidence"]
+    live_hold = prepared.get("live_hold")
+    paper_open = paper is not None and prepared.get("paper", False)
     if provenance is not None:
         evidence["decision_provenance"] = provenance.model_dump()
     candidate = evidence["candidate"]
@@ -1013,16 +1131,35 @@ async def submit_entry(
             raise ValueError(
                 "Invalidation must be below a long entry or above a short entry"
             )
-        if any(
+        if not live_hold and any(
             bot.pair == symbol
             for bot in await asyncio.to_thread(api.active_futures_bots)
         ):
-            raise ValueError(
-                "An active futures bot already uses this symbol; prepare again"
-            )
+            if not paper_open:
+                raise ValueError(
+                    "An active futures bot already uses this symbol; prepare again"
+                )
+            live_hold = "An active futures bot already uses this symbol"
         if time() >= eligible_until:
             raise ValueError("Entry evidence is blocked or stale; prepare again")
     proposal: EntryProposal | None = None
+    paper_evidence = deepcopy(evidence)
+
+    async def with_paper(result: dict) -> dict:
+        # After the live work, so that paper never delays it.
+        if paper is None or not paper_open or decision.action != "ENTER":
+            return result
+        telegram = await paper.notifier()
+        outcome = await open_paper_entry(
+            paper,
+            telegram,
+            symbol,
+            decision,
+            evidence if proposal else paper_evidence,
+            proposal,
+        )
+        return {**result, "paper": outcome}
+
     if decision.action == "ENTER":
         # Build everything that can fail before ENTER is persisted, so a
         # decision that cannot be executed is never recorded as an entry.
@@ -1032,12 +1169,14 @@ async def submit_entry(
                 and decision.entry_expires_at is not None
                 and decision.entry_expires_at <= time() * 1000
             ):
+                paper_open = False
                 raise EntryRiskHold("The conditional entry deadline has passed")
             if issue := stop_anchor_issue(
                 evidence, Position(candidate["position"]), decision
             ):
+                paper_open = False
                 raise EntryRiskHold(issue)
-            if telegram_bot is not None:
+            if telegram_bot is not None and not live_hold:
                 proposal = await build_entry_proposal(
                     api,
                     symbol,
@@ -1050,7 +1189,7 @@ async def submit_entry(
                 symbol, evidence, {"action": "HOLD", "reason": str(error)}
             )
             path.unlink()
-            return {
+            held = {
                 "status": "held",
                 "action": "HOLD",
                 "symbol": symbol,
@@ -1058,6 +1197,7 @@ async def submit_entry(
                 "reason": str(error),
                 "notified": False,
             }
+            return await with_paper(held)
         except Exception as error:
             reason = failure_reason(error)
             store.record_assessment(
@@ -1071,7 +1211,7 @@ async def submit_entry(
             )
             path.unlink()
             logger.warning("Entry for %s was not executed (%s)", symbol, reason)
-            return {
+            failed = {
                 "status": "not-executed",
                 "action": decision.action,
                 "symbol": symbol,
@@ -1080,32 +1220,38 @@ async def submit_entry(
                 "dashboard_url": link,
                 "notified": False,
             }
+            return await with_paper(failed)
     # Persist before delivery; an uncertain send must not be retried automatically.
     store.record_assessment(symbol, evidence, decision.model_dump(mode="json"))
     path.unlink()
     notified = False
     if telegram_bot is not None and proposal is not None:
         if proposal.has_sufficient_funds:
-            status = await auto_approve_entry(
+            status = await open_bot(
                 config, api, store, telegram_bot, proposal, evidence
             )
-            if status != "auto-approved":
-                logger.warning(
-                    "Entry proposal auto-approval did not complete (%s)", status
-                )
+            if status != "opened":
+                logger.warning("Bot was not opened (%s)", status)
         else:
-            await send_entry_notice(
-                telegram_bot,
-                config,
-                proposal,
-                status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
-            )
+            try:
+                await send_entry_notice(
+                    telegram_bot,
+                    config,
+                    proposal,
+                    status_line="BOT NOT OPENED · insufficient or unavailable funds",
+                )
+            except RuntimeError:
+                # A lost live notice must not lose the paper entry.
+                await with_paper({})
+                raise
         notified = True
-    return {
-        "status": "recorded",
-        "action": decision.action,
-        "symbol": symbol,
-        "position": candidate["position"],
-        "dashboard_url": link,
-        "notified": notified,
-    }
+    return await with_paper(
+        {
+            "status": "recorded",
+            "action": decision.action,
+            "symbol": symbol,
+            "position": candidate["position"],
+            "dashboard_url": link,
+            "notified": notified,
+        }
+    )

@@ -447,13 +447,11 @@ class WorkflowStore:
                 ),
             )
 
-    def begin_auto_approval(
-        self, proposal_id: str, *, chat_id: int, user_id: int, now: float
-    ) -> bool:
-        """Atomically claim a just-created proposal for explicit auto-approval."""
+    def claim_proposal(self, proposal_id: str, *, chat_id: int, now: float) -> bool:
+        """Atomically claim a just-created proposal before its write."""
         with closing(connect(self.path)) as db, db:
             result = db.execute(
-                "UPDATE proposals SET status = 'applying', decided_by = ?, decided_at = ? "
+                "UPDATE proposals SET status = 'applying', decided_at = ? "
                 "WHERE id = ? AND status = 'sending' AND expires_at > ? AND chat_id = ? "
                 "AND NOT EXISTS (SELECT 1 FROM proposals other "
                 "WHERE other.bot_id = proposals.bot_id AND other.id != proposals.id "
@@ -461,7 +459,7 @@ class WorkflowStore:
                 "AND NOT EXISTS (SELECT 1 FROM panic_commands "
                 "WHERE panic_commands.bot_id = proposals.bot_id "
                 "AND panic_commands.status IN ('applying', 'uncertain'))",
-                (user_id, now, proposal_id, now, chat_id),
+                (now, proposal_id, now, chat_id),
             )
         return result.rowcount == 1
 

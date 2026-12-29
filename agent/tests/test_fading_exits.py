@@ -431,9 +431,7 @@ async def test_model_fixed_target_is_blocked_by_entry_operation(
     entry_store.create(
         {"id": "entry", "bot_id": bot.pair, "expires_at": NOW + 60}, config.chat_id
     )
-    assert entry_store.begin_auto_approval(
-        "entry", chat_id=config.chat_id, user_id=config.approver_id, now=NOW
-    )
+    assert entry_store.claim_proposal("entry", chat_id=config.chat_id, now=NOW)
     result = await worker.submit_decision(
         config, api, store, Mock(send_message=AsyncMock()), bot.id, decision(bot)
     )

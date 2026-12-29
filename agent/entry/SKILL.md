@@ -111,6 +111,19 @@ the KuCoin details below. Exit assessments use the same configured exchange and 
   applies, so a very active market can earn only two.
 - Order value must be at least 10 USDC (margin multiplied by leverage).
 
+## Paper bots (Hyperliquid)
+
+When the paper autotrade settings have `autotrade` on, each ENTER decision also
+opens a paper bot. The model is called one time for each candidate, and the live
+and paper bots use the same decision. Live funds, an open live bot, the loss cap
+and Telegram delivery do not stop the paper bot. The paper order size is the
+paper `base_order_size`. An open paper bot for the symbol, or the paper
+`max_active_autotrade_bots` limit, stops a new paper bot only.
+
+Paper state is in `agent/paper_entry.sqlite3`. Release an unconfirmed paper entry
+with `release --symbol SYMBOL --paper`. Paper notices use `TELEGRAM_BOT_KEY` and
+start with `[PAPER]`.
+
 ## Runtime and delivery
 
 Common API, market context, `WorkflowStore`, configuration and Telegram sending
@@ -186,7 +199,7 @@ within 25 bps or one tick of the executable quote, whichever is larger. The
 worker maps final eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
 61–80 → 3x, and 81 or higher → 5x, overriding symbol leverage. Eligible notified
 entries are created and activated automatically without an expiry window.
-Telegram receives a result message marked `AUTO-APPROVED`; failed or uncertain
+Telegram receives a result message marked `BOT OPENED`; failed or uncertain
 creation is reported for inspection and never retried automatically. The funds
 check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker

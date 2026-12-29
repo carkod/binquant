@@ -70,9 +70,7 @@ async def test_local_panic_blocks_while_entry_is_applying(
     entry_store.create(
         {"id": "entry", "bot_id": bot.pair, "expires_at": time() + 60}, 123
     )
-    assert entry_store.begin_auto_approval(
-        "entry", chat_id=123, user_id=123, now=time()
-    )
+    assert entry_store.claim_proposal("entry", chat_id=123, now=time())
     result = await panic(api, store, entry_store, config, bot_id=bot.id)
     assert result["status"] == "write-in-progress"
     api.panic_close.assert_not_called()

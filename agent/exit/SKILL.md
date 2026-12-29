@@ -40,6 +40,16 @@ commands are explicitly authorized by the user and execute independently of
 that notification preference. A command example in documentation is not an
 instruction to execute it against a live bot.
 
+## Paper bots (Hyperliquid)
+
+Each recurring assessment reviews the active live bots first, then the open paper
+bots, with the same rules. Paper changes use only the paper routes, and their
+state is in `agent/paper.sqlite3`. Telegram delivery does not stop paper changes.
+Paper notices use `TELEGRAM_BOT_KEY` and start with `[PAPER]`. For one paper
+assessment, use `decide --bot-id UUID --paper`. Release a paper lock with
+`release --bot-id UUID --paper`. `/panic`, `/take-profit` and status tracking
+apply to live bots only. Binbot has no log route for paper bots.
+
 ## Local panic
 
 An explicit `/panic` request authorizes an immediate close. Translate the bot

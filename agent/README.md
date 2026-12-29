@@ -19,8 +19,8 @@ flowchart TD
     Codex["Codex /panic and /take-profit"] --> Commands["exit/commands.py"]
     Commands -->|deactivate or edit/activate bot| Shared
     Exit -->|guarded model take profit| Commands
-    Entry -->|auto-approved entry| Shared
-    Exit -->|auto-approved Update deal| Shared
+    Entry -->|open bot| Shared
+    Exit -->|Update deal| Shared
     API --> Binbot["Binbot native orders, streaming protection and fills"]
 ```
 
@@ -47,7 +47,7 @@ Use these commands to run the local skills.
 | --- | --- |
 | `/entry-strategies` | Finds potential long or short entries from fresh market evidence and sends compact Telegram notices. Eligible entries are applied automatically after production checks. |
 | `/exit-params` | Assesses active futures bots and sends notices when exit parameters change. Eligible updates are applied automatically after production checks. |
-| [`/pnl-review`](../.agents/skills/pnl-review/SKILL.md) | Matches entry notice scores to completed production bot P&L and proposes score changes. Defaults to the last seven days. Accepts a Telegram Desktop JSON export for delivery verification. |
+| [`/pnl-review`](../.agents/skills/pnl-review/SKILL.md) | Matches entry notice scores to completed live or paper bot P&L and proposes score changes. Defaults to the last seven days. Accepts a Telegram Desktop JSON export for delivery verification. |
 
 `/entry-strategies` can be narrowed to a symbol, for example
 `/entry-strategies SOLUSDTM`. `/exit-params` always assesses all active bots; a
@@ -162,7 +162,7 @@ on for new entry bots, with activation and deviation percentages from the skill
 decision. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
 61–80 gives 3x and 81 or higher gives 5x. The worker checks available funds again, creates and activates an `agent` futures
-bot using the displayed size and settings, then reports the result. Auto-approval
+bot using the displayed size and settings, then reports the result. Opening a bot
 has no expiry window; evidence and proposal freshness deadlines still apply. Failed
 or uncertain writes are reported for inspection and never retried automatically.
 Detailed rationale remains in local history. Logs, launchd files and latest results
@@ -244,6 +244,18 @@ model proposes a price, the worker awards one point when the snapped entry
 is within the larger of 25 bps or one tick of a fresh exchange ask for a long or
 bid for a short. An unavailable quote earns zero. The entry decision policy is in
 [agent/entry/prompt.md](entry/prompt.md).
+
+## Paper bots
+
+On Hyperliquid, the agent can measure the result of every entry with Binbot paper
+bots. Turn on `autotrade` in the Binbot paper autotrade settings. Each ENTER
+decision then opens a paper bot, also when live funds are low or a live bot is
+open for the symbol. Exit assessments review open paper bots after the live bots.
+See [entry/SKILL.md](entry/SKILL.md) and [exit/SKILL.md](exit/SKILL.md). Paper
+notices need `TELEGRAM_BOT_KEY`.
+
+Paper entries use more model calls: candidates are assessed when live entries are
+held, and each open paper bot gets one exit assessment in each 15-minute cycle.
 
 ## Assessment models and input size
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from functools import partial
+from pathlib import Path
 from time import time
 from typing import Literal
 from uuid import UUID
@@ -15,11 +16,10 @@ from pybinbot import (
     Status,
     round_numbers,
 )
-from telegram import Bot
 
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.exit.chop import chop_review
-from agent.exit.notifications import send_auto_approval_notice
+from agent.exit.notifications import send_update_notice
 from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
@@ -30,7 +30,7 @@ from agent.exit.risk import check_stop_widening
 from agent.exit.target import assessed_target
 from agent.shared.stop_anchors import STOP_TIMEFRAMES, stop_anchors
 from agent.shared.config import (
-    APPROVAL_TIMEOUT_SECONDS,
+    PROPOSAL_TIMEOUT_SECONDS,
     Config,
     RUNTIME_DIR,
     ENTRY_DATABASE_PATH,
@@ -55,6 +55,7 @@ from agent.api.utils import (
 )
 from agent.shared.risk import widens_stop
 from agent.shared.store import WorkflowStore
+from agent.shared.telegram_notifications import Notifier
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def decision_proposal(
         before=before,
         after=after,
         created_at=now,
-        expires_at=now + APPROVAL_TIMEOUT_SECONDS,
+        expires_at=now + PROPOSAL_TIMEOUT_SECONDS,
         reason=decision.reason,
     )
 
@@ -360,9 +361,11 @@ async def submit_decision(
     config: Config,
     api: ProductionApi,
     store: WorkflowStore,
-    telegram_bot: Bot | None,
+    telegram_bot: Notifier | None,
     bot_id: UUID,
     decision: ExitDecision,
+    *,
+    entry_database_path: Path | None = None,
 ) -> dict:
     """Validate an agent decision against its prepared evidence; propose it if needed."""
     if has_fixed_take_profit(await asyncio.to_thread(api.get_bot, bot_id)):
@@ -460,7 +463,7 @@ async def submit_decision(
         result = await assessed_take_profit(
             api,
             store,
-            WorkflowStore(ENTRY_DATABASE_PATH),
+            WorkflowStore(entry_database_path or ENTRY_DATABASE_PATH),
             config,
             current,
             target,
@@ -488,7 +491,9 @@ async def submit_decision(
         return {"status": "recorded", "action": "UPDATE", "proposal": "not-notified"}
     risk_check = {}
     if widens_stop(proposal.before.stop_loss, proposal.after.stop_loss):
-        risk_budget = WorkflowStore(ENTRY_DATABASE_PATH).entry_risk_budget(bot_id)
+        risk_budget = WorkflowStore(
+            entry_database_path or ENTRY_DATABASE_PATH
+        ).entry_risk_budget(bot_id)
         risk_check["validate_risk"] = partial(
             check_stop_widening,
             api,
@@ -497,15 +502,10 @@ async def submit_decision(
         )
     payload = proposal.model_dump(mode="json")
     store.create(payload, config.chat_id)
-    if not store.begin_auto_approval(
-        proposal.id,
-        chat_id=config.chat_id,
-        user_id=config.approver_id,
-        now=time(),
-    ):
-        store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
+    if not store.claim_proposal(proposal.id, chat_id=config.chat_id, now=time()):
+        store.finish(proposal.id, applied=False, error="proposal-claim-failed")
         try:
-            await send_auto_approval_notice(
+            await send_update_notice(
                 telegram_bot,
                 config,
                 proposal,
@@ -515,10 +515,10 @@ async def submit_decision(
             )
         except Exception as delivery_error:
             logger.warning(
-                "Auto-approval skipped notice delivery failed (%s)",
+                "Skipped update notice delivery failed (%s)",
                 type(delivery_error).__name__,
             )
-        return {"status": "auto-approval-skipped", "proposal": proposal.id}
+        return {"status": "update-skipped", "proposal": proposal.id}
     write_task = asyncio.create_task(
         asyncio.to_thread(
             api.update_deal,
@@ -552,11 +552,10 @@ async def submit_decision(
         await asyncio.to_thread(
             api.log,
             proposal.bot_id,
-            f"Auto-approval for proposal {proposal.id} {outcome} "
-            f"({safe_error_detail(error)})",
+            f"Update for proposal {proposal.id} {outcome} ({safe_error_detail(error)})",
         )
         try:
-            await send_auto_approval_notice(
+            await send_update_notice(
                 telegram_bot,
                 config,
                 proposal,
@@ -566,18 +565,18 @@ async def submit_decision(
             )
         except Exception as delivery_error:
             logger.warning(
-                "Auto-approval failure notice delivery failed (%s)",
+                "Update failure notice delivery failed (%s)",
                 type(delivery_error).__name__,
             )
-        return {"status": "auto-approval-failed", "proposal": proposal.id}
+        return {"status": "update-failed", "proposal": proposal.id}
     store.finish(proposal.id, applied=True)
     await asyncio.to_thread(
         api.log,
         proposal.bot_id,
-        f"Auto-approval applied for proposal {proposal.id}: {proposal.changes}",
+        f"Update applied for proposal {proposal.id}: {proposal.changes}",
     )
     try:
-        await send_auto_approval_notice(
+        await send_update_notice(
             telegram_bot,
             config,
             proposal,
@@ -586,7 +585,7 @@ async def submit_decision(
         )
     except Exception as error:
         logger.warning(
-            "Auto-approved exit message delivery failed (%s)",
+            "Exit update message delivery failed (%s)",
             type(error).__name__,
         )
-    return {"status": "auto-approved", "proposal": proposal.id}
+    return {"status": "updated", "proposal": proposal.id}

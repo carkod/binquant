@@ -557,7 +557,7 @@ async def test_single_exit_uses_the_shared_model_runner(tmp_path, monkeypatch, c
     monkeypatch.setattr(exit_cli, "WorkflowStore", Mock(return_value=store))
 
     await exit_cli.run_decide(
-        config, argparse.Namespace(bot_id=bot_id, decision_file=None)
+        config, argparse.Namespace(bot_id=bot_id, decision_file=None, paper=False)
     )
 
     run_model.assert_awaited_once_with("exit", path)
@@ -871,7 +871,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     assert sent_before_decision == [0, 0, 0, 1, 2, 3]
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
     assert all(
-        message.startswith("<b>✅ AUTO-APPROVED · conditional limit submitted</b>")
+        message.startswith("<b>✅ BOT OPENED · conditional limit submitted</b>")
         for message in messages
     )
     assert [message.split("</a>")[0].rsplit(">", 1)[-1] for message in messages] == [
