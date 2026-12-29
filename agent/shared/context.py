@@ -25,7 +25,7 @@ from agent.api.constants import (
     ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
     ENTRY_TAPE_MAX_AGE_SECONDS,
 )
-from agent.shared.models import FuturesMarketSnapshot
+from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.shared.analysis import recommend, structure
 from agent.shared.context_features import (
     derivatives_context,
@@ -77,6 +77,57 @@ def completed_candles(raw: list, minutes: int, now: float) -> list:
         }.values()
     )
     return candles
+
+
+def valid_observed_candles(
+    observation: MarketObservation, minutes: int, now: float
+) -> dict[int, list]:
+    """Use valid native candles already closed when their source was read."""
+    if (
+        observation.error
+        or not isfinite(observation.observed_at)
+        or observation.observed_at > now + 10
+        or not isinstance(observation.data, list)
+    ):
+        return {}
+    interval_ms = minutes * 60_000
+    cutoff = min(now, observation.observed_at)
+    candles = {}
+    for raw in observation.data:
+        if not isinstance(raw, (list, tuple)):
+            continue
+        try:
+            rows = completed_candles([raw], minutes, cutoff)
+        except TypeError, ValueError, OverflowError:
+            continue
+        for row in rows:
+            opened_at, open_price, high, low, close, volume = row
+            if (
+                opened_at % interval_ms == 0
+                and 0 < low <= min(open_price, close)
+                and max(open_price, close) <= high
+                and volume >= 0
+            ):
+                candles[opened_at] = row
+    return candles
+
+
+def merge_candle_observations(
+    primary: MarketObservation,
+    fallback: MarketObservation,
+    minutes: int,
+    now: float,
+) -> MarketObservation | None:
+    """Fill gaps with observed candles, preferring primary bars at shared opens."""
+    primary_rows = valid_observed_candles(primary, minutes, now)
+    fallback_rows = valid_observed_candles(fallback, minutes, now)
+    if not primary_rows or fallback_rows.keys() <= primary_rows.keys():
+        return None
+    merged = fallback_rows | primary_rows
+    return MarketObservation(
+        observed_at=max(primary.observed_at, fallback.observed_at),
+        data=[merged[opened_at] for opened_at in sorted(merged)],
+    )
 
 
 def _minimum_candle_coverage(entry_30m: bool) -> float:

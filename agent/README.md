@@ -266,3 +266,9 @@ saved/activated or uncertain outcome. Fixed take-profit bots are then excluded
 from model review. Binbot owns every native order and fill; the agent never
 watches the target or closes after a missed candle. The separate 36-hour fallback
 and explicit local take-profit commands retain their existing behavior.
+
+Each assessment also counts the six-hour 15m price crossings that entry uses.
+At four or more, an unarmed position whose 15m momentum is lost can receive the
+same fee-adjusted break-even take profit at any age, if the model finds the
+target reachable. The emergency stop is kept. BTC crossings and breadth flips
+are supporting evidence only.

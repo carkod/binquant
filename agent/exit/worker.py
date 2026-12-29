@@ -18,6 +18,7 @@ from pybinbot import (
 from telegram import Bot
 
 from agent.shared.models import FuturesMarketSnapshot, MarketObservation
+from agent.exit.chop import chop_review
 from agent.exit.notifications import send_auto_approval_notice
 from agent.exit.proposals import (
     ExitDecision,
@@ -26,6 +27,7 @@ from agent.exit.proposals import (
     exit_parameters,
 )
 from agent.exit.risk import check_stop_widening
+from agent.exit.target import assessed_target
 from agent.shared.stop_anchors import STOP_TIMEFRAMES, stop_anchors
 from agent.shared.config import (
     APPROVAL_TIMEOUT_SECONDS,
@@ -33,7 +35,12 @@ from agent.shared.config import (
     RUNTIME_DIR,
     ENTRY_DATABASE_PATH,
 )
-from agent.shared.context import build_market_context, has_recent_candles
+from agent.shared.chop import has_crossing_window
+from agent.shared.context import (
+    build_market_context,
+    has_recent_candles,
+    valid_observed_candles,
+)
 from agent.shared.market_wide import MarketWideCache
 from agent.api.constants import (
     MANAGED_MANUAL_BOT_NAMES,
@@ -178,6 +185,27 @@ def has_fixed_take_profit(bot: BotModel) -> bool:
     return not bot.trailing and bot.take_profit > 0
 
 
+def combine_15m(
+    primary: MarketObservation | None,
+    fallback: MarketObservation | None,
+    now: float,
+) -> MarketObservation | None:
+    """Valid native 15m bars that had closed when read; primary bars win."""
+    observations = [item for item in (fallback, primary) if item is not None]
+    rows: dict[int, list] = {}
+    observed_at = []
+    for observation in observations:
+        valid = valid_observed_candles(observation, 15, now)
+        if valid:
+            rows.update(valid)
+            observed_at.append(observation.observed_at)
+    if not rows:
+        return None
+    return MarketObservation(
+        observed_at=max(observed_at), data=[rows[key] for key in sorted(rows)]
+    )
+
+
 def evidence_path(bot_id: UUID):
     return RUNTIME_DIR / f"evidence-{bot_id}.json"
 
@@ -220,6 +248,14 @@ async def prepare_assessments(
                 for minutes in (3, 5)
                 if not has_recent_candles(market, minutes, time())
             }
+            # The 15m context and the crossing count read one window, so a
+            # missing latest or interior bar is resolved before either.
+            primary_15m = market.sources.get("candles_15")
+            if not has_recent_candles(market, 15, time()) or not has_crossing_window(
+                primary_15m.data if primary_15m else [], time()
+            ):
+                fallback_intervals.add(15)
+            fallback_15m = None
             candle_fallbacks = {}
             if fallback_intervals and isinstance(api, ProductionApi):
                 try:
@@ -238,16 +274,23 @@ async def prepare_assessments(
                             "error": candle_data.get("error", "Unavailable"),
                         }
                         continue
-                    market.sources[f"candles_{minutes}"] = MarketObservation(
+                    observation = MarketObservation(
                         observed_at=candle_data["observed_at"],
                         data=candle_data["data"],
                     )
+                    if minutes == 15:
+                        fallback_15m = observation
+                    else:
+                        market.sources[f"candles_{minutes}"] = observation
                     candle_fallbacks[str(minutes)] = {
                         "source": "kucoin_futures_uta",
                         "interval": candle_data["source_interval"],
                         "observed_at": candle_data["observed_at"],
                         "bars": len(candle_data["data"]),
                     }
+            combined_15m = combine_15m(primary_15m, fallback_15m, time())
+            if combined_15m is not None:
+                market.sources["candles_15"] = combined_15m
             evidence = await build_market_context(
                 api,
                 bot.pair,
@@ -266,6 +309,9 @@ async def prepare_assessments(
                 results.append({**result, "status": "held", "reason": reason})
                 continue
             evidence["stop_anchors"] = stop_anchors(evidence, bot.position)
+            evidence["chop_review"] = await chop_review(
+                api, bot, market, evidence, shared
+            )
             opened = bot.deal.opening_timestamp
             if (
                 len(evidence["stop_anchors"]) == len(STOP_TIMEFRAMES)
@@ -274,13 +320,8 @@ async def prepare_assessments(
             ):
                 try:
                     evidence["fading_take_profit"] = {
-                        # Reuse the position this assessment has just read.
-                        "target_price": await asyncio.to_thread(
-                            api.fading_take_profit_price,
-                            bot,
-                            api.position_model.model_validate(
-                                evidence["exchange_position"]
-                            ),
+                        "target_price": await assessed_target(
+                            api, bot, evidence["exchange_position"]
                         ),
                         "policy": "one tick beyond fee-adjusted break-even; requires supported recovery",
                     }
@@ -400,7 +441,10 @@ async def submit_decision(
                 "status": "superseded",
                 "reason": "Bot settings or position changed since prepare",
             }
-        target = evidence.get("fading_take_profit", {}).get("target_price")
+        choppy_target = evidence.get("chop_review", {}).get("target_price")
+        target = choppy_target or evidence.get("fading_take_profit", {}).get(
+            "target_price"
+        )
         if target is None or target != decision.target_price:
             raise ValueError(
                 "TAKE_PROFIT must use the prepared fee-adjusted one-tick target"
@@ -421,6 +465,7 @@ async def submit_decision(
             current,
             target,
             evidence["captured_at"],
+            young_only=choppy_target is None,
         )
         try:
             await send_assessed_take_profit_notice(

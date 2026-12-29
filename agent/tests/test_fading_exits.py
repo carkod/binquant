@@ -85,7 +85,7 @@ def test_fading_target_preserves_parameters_and_uses_edit_activate(api, bot, pos
     )
     before = exit_parameters(bot)
     api.configure_fixed_take_profit = Mock(return_value=bot)
-    assert api.configure_fading_take_profit(bot, target, NOW) == bot
+    assert api.configure_assessed_take_profit(bot, target, NOW, young_only=True) == bot
     assert exit_parameters(bot) == before
     args, kwargs = api.configure_fixed_take_profit.call_args
     assert args == (bot, target)
@@ -145,7 +145,7 @@ def test_direct_model_writer_cannot_bypass_live_constraints(api, bot, failure):
         bot.trailing = False
         bot.take_profit = 1
     with pytest.raises(ValueError):
-        api.configure_fading_take_profit(expected, target, captured)
+        api.configure_assessed_take_profit(expected, target, captured, young_only=True)
     api.client.edit_bot.assert_not_called()
     api.client.activate_bot.assert_not_called()
 
@@ -173,7 +173,7 @@ def test_deadline_crossing_suppresses_write_and_marks_saved_edit_uncertain(
     with pytest.raises(
         UnconfirmedWriteError if stage == "before-activate" else ValueError
     ):
-        api.configure_fading_take_profit(bot, target, NOW)
+        api.configure_assessed_take_profit(bot, target, NOW, young_only=True)
     assert api.client.edit_bot.call_count == (stage == "before-activate")
     api.client.activate_bot.assert_not_called()
 
@@ -211,7 +211,7 @@ async def test_model_activation_failure_notifies_safe_backend_detail_and_retains
 ):
     prepare(tmp_path, bot, monkeypatch)
     monkeypatch.setattr(worker, "WorkflowStore", lambda _path: entry_store)
-    api.configure_fading_take_profit = Mock(
+    api.configure_assessed_take_profit = Mock(
         side_effect=UnconfirmedWriteError(
             "Fixed take-profit activation is unconfirmed: exchange rejected limit"
         )
@@ -232,7 +232,7 @@ async def test_model_activation_failure_notifies_safe_backend_detail_and_retains
         config, api, store, telegram, bot.id, decision(bot)
     )
     assert again["status"] == "write-in-progress"
-    api.configure_fading_take_profit.assert_called_once()
+    api.configure_assessed_take_profit.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -382,12 +382,15 @@ async def test_prepare_supplies_only_young_positions_with_fee_adjusted_target(
 ):
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     api.active_futures_bots = Mock(return_value=[bot])
-    api.market_snapshot = Mock(return_value=SimpleNamespace(captured_at=NOW))
+    api.market_snapshot = Mock(
+        return_value=SimpleNamespace(captured_at=NOW, sources={})
+    )
     monkeypatch.setattr(worker, "has_recent_candles", lambda *_: True)
     position = {"current_qty": 1, "avg_entry_price": 100, "realised_pnl": -0.1}
     context = {
         "captured_at": NOW,
         "blockers": [],
+        "contract": {"lastTradePrice": 99},
         "bot": bot.model_dump(mode="json", exclude={"logs", "orders"}),
         "exchange_position": position,
         "candles": {
@@ -461,6 +464,6 @@ def test_final_live_read_detects_position_or_protection_race(api, bot, stage, ch
         UnconfirmedWriteError if stage == "before-activate" else ValueError,
         match="changed",
     ):
-        api.configure_fading_take_profit(bot, target, NOW)
+        api.configure_assessed_take_profit(bot, target, NOW, young_only=True)
     assert api.client.edit_bot.call_count == (stage == "before-activate")
     api.client.activate_bot.assert_not_called()

@@ -75,8 +75,9 @@ Translate the user's request into an exact bot or symbol and one target mode:
 
 `--symbol SYMBOL` may replace `--bot-id`; it uses the same newest-bot selection
 as panic. Require an explicitly requested price, percentage or break-even mode;
-routine assessments may choose only the guarded young-position fading target
-defined in [prompt.md](prompt.md), never an arbitrary fixed target. The scheduled 36-hour
+routine assessments may choose only the guarded young-position fading target or
+choppy-market target defined in [prompt.md](prompt.md), never an arbitrary fixed
+target. The scheduled 36-hour
 fallback below is a separate deterministic rule authorized by the user.
 
 The command turns the target into a percentage of the opening price, disables
@@ -175,7 +176,7 @@ Updates reuse edit/activate, which keeps an armed trail; streaming continues
 to manage exchange protection. The model's policy lives only in `prompt.md`. Every scheduled assessment reviews
 settling/fading; profit is not a review trigger. For TAKE_PROFIT, preserve current
 parameters and use the supplied fee-adjusted target exactly. The worker checks
-first-30-minute deal age, snapshot freshness, settings/position identity and fees
+first-30-minute deal age (fading targets only), snapshot freshness, settings/position identity and fees
 again under the shared configuration lock. No notifier means no model write.
 Report saved/activated versus failed/uncertain accurately; preserve safe backend
 error details in Telegram and inspect uncertain operations before release.

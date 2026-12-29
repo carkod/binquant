@@ -644,10 +644,18 @@ class ProductionApi:
         rounding = floor_price_to_tick if direction < 0 else ceil_price_to_tick
         return rounding(price, float(tick))
 
-    def configure_fading_take_profit(
-        self, bot: BotModel, target_price: float, captured_at: float
+    def configure_assessed_take_profit(
+        self,
+        bot: BotModel,
+        target_price: float,
+        captured_at: float,
+        *,
+        young_only: bool,
     ) -> BotModel:
-        """Recheck a model-selected young-position target immediately before saving.
+        """Recheck a model-selected target immediately before saving.
+
+        A fading target is limited to the first 30 minutes of a position. A
+        choppy-market target has no age limit.
 
         The caller owns the existing take_profit_config operation lock. Fees,
         age, identity and target are checked again here so callers cannot bypass
@@ -659,7 +667,9 @@ class ProductionApi:
         if not -10 <= now - captured_at <= 180:
             raise ValueError("The market snapshot is too old for take profit")
         opened = current.deal.opening_timestamp
-        if not opened > 0 or not 0 <= now * 1000 - opened <= 30 * 60 * 1000:
+        if young_only and (
+            not opened > 0 or not 0 <= now * 1000 - opened <= 30 * 60 * 1000
+        ):
             raise ValueError(
                 "Fading take profit requires a position in its first 30 minutes"
             )
@@ -677,7 +687,7 @@ class ProductionApi:
             current.position, current.deal.opening_price, current.deal.stop_loss_price
         ):
             raise ValueError(
-                "An armed trail must not be replaced by fading take profit"
+                "An armed trail must not be replaced by an assessed take profit"
             )
         if not current.trailing and current.take_profit > 0:
             raise ValueError("A fixed take profit is already configured")
@@ -692,26 +702,23 @@ class ProductionApi:
         direction = position_direction(current.position)
         if (target_price - price) * direction <= 0:
             raise ValueError(
-                "The recovery target has already been reached; reassess trailing protection"
+                "The take-profit target has already been reached; reassess trailing protection"
             )
         # Network reads above may cross either eligibility boundary.
         now = time()
-        if (
-            not -10 <= now - captured_at <= 180
-            or not 0 <= now * 1000 - opened <= 30 * 60 * 1000
-        ):
-            raise ValueError(
-                "Fading take-profit evidence or position age expired; reassess"
+
+        def expired(now: float) -> bool:
+            return not -10 <= now - captured_at <= 180 or (
+                young_only and not 0 <= now * 1000 - opened <= 30 * 60 * 1000
             )
 
+        if expired(now):
+            raise ValueError("Take-profit evidence or position age expired; reassess")
+
         def check_deadline() -> None:
-            now = time()
-            if (
-                not -10 <= now - captured_at <= 180
-                or not 0 <= now * 1000 - opened <= 30 * 60 * 1000
-            ):
+            if expired(time()):
                 raise ValueError(
-                    "Fading take-profit evidence or position age expired; reassess"
+                    "Take-profit evidence or position age expired; reassess"
                 )
 
         return self.configure_fixed_take_profit(
@@ -775,7 +782,7 @@ class ProductionApi:
                 candidate.deal.stop_loss_price,
             ):
                 raise ValueError(
-                    "Position or armed protection changed before fading take profit"
+                    "Position or armed protection changed before the assessed take profit"
                 )
             eligibility_check()
 
