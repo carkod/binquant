@@ -7,7 +7,7 @@ import pytest
 from pybinbot import BotResponse, Status
 from requests import Timeout
 
-from agent.entry.worker import auto_approve_entry, reconcile_uncertain_entries
+from agent.entry.worker import open_bot, reconcile_uncertain_entries
 from agent.exit.worker import reconcile_uncertain_exits
 from agent.api.constants import UNCONFIRMED_WRITE_GRACE_SECONDS
 from agent.api.exceptions import (
@@ -22,7 +22,7 @@ from agent.tests.test_agent import (
     proposal as proposal,
     store as store,
 )
-from agent.tests.test_entry_approvals import (
+from agent.tests.test_entry_opening import (
     entry_api as entry_api,
     entry_proposal as entry_proposal,
 )
@@ -32,9 +32,7 @@ DECIDED_AT = 1_000_000.0
 
 def claim(store, proposal_id, payload):
     store.create(payload, 123)
-    assert store.begin_auto_approval(
-        proposal_id, chat_id=123, user_id=123, now=DECIDED_AT
-    )
+    assert store.claim_proposal(proposal_id, chat_id=123, now=DECIDED_AT)
 
 
 def claim_exit(store, proposal):
@@ -94,9 +92,7 @@ def test_unconfirmed_update_blocks_further_updates_and_panic_close(store, propos
     assert store.awaiting_response(proposal.bot_id, time())
     other = proposal.model_copy(update={"id": "other-proposal"})
     store.create(other.model_dump(mode="json"), 123)
-    assert not store.begin_auto_approval(
-        other.id, chat_id=123, user_id=123, now=DECIDED_AT
-    )
+    assert not store.claim_proposal(other.id, chat_id=123, now=DECIDED_AT)
     assert store.claim_panic_command(123, 1, 123, proposal.symbol)
     assert not store.begin_panic_close(123, 1, proposal.bot_id)
 
@@ -223,11 +219,9 @@ async def test_lost_activation_response_keeps_the_symbol_locked(
     entry_api.log = Mock()
     telegram = Mock(send_message=AsyncMock())
 
-    status = await auto_approve_entry(
-        config, entry_api, store, telegram, entry_proposal, {}
-    )
+    status = await open_bot(config, entry_api, store, telegram, entry_proposal, {})
 
-    assert status == "auto-approval-failed"
+    assert status == "open-failed"
     assert store.recent_status()[0]["status"] == "uncertain"
     assert store.awaiting_response(entry_proposal.symbol, time())
     assert "stays locked" in telegram.send_message.call_args.kwargs["text"]

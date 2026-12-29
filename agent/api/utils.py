@@ -65,7 +65,7 @@ def safe_error_detail(error: Exception) -> str:
 
 
 def validate_manual_bot(bot: BotModel) -> None:
-    """Only manually managed bots with an open position can take an approved update.
+    """Only manually managed bots with an open position can take an update.
 
     Activating a bot without a filled entry would open a new deal instead of
     updating protection, so the position checks stay alongside the name gate.

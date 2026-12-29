@@ -234,7 +234,7 @@ def entry_message_text(
         ),
         *(
             [
-                f"⚠️ Required margin {p.fiat_order_size:g} {p.fiat} exceeds available funds; auto-approval skipped."
+                f"⚠️ Required margin {p.fiat_order_size:g} {p.fiat} exceeds available funds; bot not opened."
             ]
             if proposal.available_funds is not None
             and p.fiat_order_size > proposal.available_funds

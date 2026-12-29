@@ -1,4 +1,4 @@
-"""Production API reads, bot logs and approved Update deal writes for local skills."""
+"""Production API reads, bot logs and Update deal writes for local skills."""
 
 import logging
 from collections.abc import Callable
@@ -836,7 +836,7 @@ class ProductionApi:
     ) -> None:
         """Save validated exit parameters and run the terminal's Update deal flow.
 
-        The caller owns the auto-approval claim. Expected values and expiry guard
+        The caller owns the proposal claim. Expected values and expiry guard
         this non-atomic save/activate operation against superseded proposals.
         """
         fields = {"stop_loss", "trailing_profit", "trailing_deviation"}
@@ -880,7 +880,7 @@ class ProductionApi:
 
         # The edit is saved: any failure from here leaves a partial update.
         with unconfirmed_write("Update deal"):
-            self.log(bot.id, f"Saved approved parameters {changes}")
+            self.log(bot.id, f"Saved parameters {changes}")
             # Terminal save and activation are separate HTTP operations.
             saved_bot = self.get_bot(bot.id)
             validate_manual_bot(saved_bot)

@@ -199,7 +199,7 @@ within 25 bps or one tick of the executable quote, whichever is larger. The
 worker maps final eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
 61–80 → 3x, and 81 or higher → 5x, overriding symbol leverage. Eligible notified
 entries are created and activated automatically without an expiry window.
-Telegram receives a result message marked `AUTO-APPROVED`; failed or uncertain
+Telegram receives a result message marked `BOT OPENED`; failed or uncertain
 creation is reported for inspection and never retried automatically. The funds
 check, score floor, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker

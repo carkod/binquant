@@ -18,7 +18,7 @@ from pybinbot import (
     QuoteAssets,
 )
 
-from agent.exit.notifications import send_auto_approval_notice
+from agent.exit.notifications import send_update_notice
 from agent.exit.proposals import (
     ExitDecision,
     ExitParameters,
@@ -138,7 +138,6 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
     assert loaded.api_base_url == "https://api.production.example"
     assert loaded.service_password == "shell-pass"
     assert loaded.terminal_url == "https://dashboard.production.example"
-    assert loaded.approver_id == 123
     assert loaded.has_environment_overrides
     assert loaded.telegram_token == "test-agent-token"
     assert "shell-pass" not in repr(loaded)
@@ -155,7 +154,6 @@ def test_configuration_loads_production_service_login_with_shell_precedence(
         ({"BINBOT_API_BASE": "https://api.production.example"}, False),
         ({"BINBOT_TERMINAL_URL": "https://production.example/"}, False),
         ({"TELEGRAM_USER_ID": "00123"}, False),
-        ({"AI_WORKFLOW_AUTO_APPROVE_UNTIL": "expired-and-ignored"}, False),
         ({"BINBOT_API_BASE": "https://api.other.example"}, True),
         ({"SERVICE_PASSWORD": "different-password"}, True),
     ],
@@ -169,7 +167,6 @@ def test_environment_override_guard_compares_effective_settings(
     file_values = {
         **config_module.environ,
         "BINBOT_API_BASE": "https://api.production.example/",
-        "AI_WORKFLOW_AUTO_APPROVE_UNTIL": "2026-12-05T00:00:00Z",
     }
     monkeypatch.setattr(config_module, "dotenv_values", lambda _path: file_values)
     monkeypatch.setattr(config_module, "environ", overrides)
@@ -223,7 +220,7 @@ def production(config, bot_reads):
     return api
 
 
-def test_approval_uses_terminal_save_then_update_deal_without_changing_sizing(
+def test_update_uses_terminal_save_then_update_deal_without_changing_sizing(
     config, bot, proposal
 ):
     original = deepcopy(bot)
@@ -473,7 +470,7 @@ def test_parameter_updates_require_an_open_managed_futures_bot(bot, changes):
         validate_manual_bot(bot.model_copy(update=changes))
 
 
-def test_agent_created_bot_is_eligible_for_approved_exit_updates(bot):
+def test_agent_created_bot_is_eligible_for_exit_updates(bot):
     validate_manual_bot(bot.model_copy(update={"name": "agent"}))
 
 
@@ -493,7 +490,7 @@ def test_proposals_require_finite_parameters_and_a_valid_trailing_gap(proposal, 
 
 
 @pytest.mark.asyncio
-async def test_auto_approval_without_window_updates_and_reports_without_buttons(
+async def test_exit_update_is_applied_and_reported_without_buttons(
     tmp_path, config, bot, store, monkeypatch
 ):
     now = time()
@@ -527,12 +524,12 @@ async def test_auto_approval_without_window_updates_and_reports_without_buttons(
         config, api, store, telegram, bot.id, decision
     )
 
-    assert result["status"] == "auto-approved"
+    assert result["status"] == "updated"
     api.update_deal.assert_called_once()
     assert api.update_deal.call_args.kwargs["expires_at"] <= now + 900
     message = telegram.send_message.await_args.kwargs
     text = message["text"]
-    assert text.startswith("<b>✅ AUTO-APPROVED · parameters updated</b>\n")
+    assert text.startswith("<b>✅ PARAMETERS UPDATED</b>\n")
     assert f'/bots/futures/edit/{bot.id}">{bot.pair}</a> · LONG</b>' in text
     assert "• <b>trailing_deviation</b>: 2% → <b>1.5%</b>" in text
     assert text.endswith(
@@ -549,7 +546,7 @@ async def test_failed_exit_notice_keeps_error_visible_and_assessment_expandable(
     telegram = Mock(send_message=AsyncMock())
     proposal = proposal.model_copy(update={"reason": "Price stayed < the trigger."})
 
-    await send_auto_approval_notice(
+    await send_update_notice(
         telegram,
         config,
         proposal,
@@ -560,7 +557,7 @@ async def test_failed_exit_notice_keeps_error_visible_and_assessment_expandable(
 
     text = telegram.send_message.await_args.kwargs["text"]
     main, details = text.split("<blockquote expandable>")
-    assert "AUTO-APPROVAL FAILED" in main
+    assert "UPDATE FAILED" in main
     assert " · SHORT</b>" in main
     assert "• <b>Error</b>: Backend rejected &lt;update&gt;." in main
     assert "Price stayed &lt; the trigger." in details

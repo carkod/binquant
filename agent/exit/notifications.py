@@ -22,7 +22,7 @@ from agent.shared.telegram_notifications import Notifier, send_html_message
 logger = logging.getLogger(__name__)
 
 
-async def send_auto_approval_notice(
+async def send_update_notice(
     bot: Notifier,
     config: Config,
     proposal: ExitProposal,
@@ -34,9 +34,9 @@ async def send_auto_approval_notice(
     """Report the result of an automatic update."""
     link = config.bot_dashboard_url(proposal.bot_id)
     status = (
-        "<b>✅ AUTO-APPROVED · parameters updated</b>"
+        "<b>✅ PARAMETERS UPDATED</b>"
         if success
-        else "<b>⚠️ AUTO-APPROVAL FAILED · inspect before retrying</b>"
+        else "<b>⚠️ UPDATE FAILED · inspect before retrying</b>"
     )
     lines = [
         status,
@@ -116,7 +116,7 @@ async def send_assessed_take_profit_notice(
     status = result["status"]
     lines = [
         f'<b><a href="{escape(link, quote=True)}">{escape(result["symbol"])}</a></b>',
-        "✅ <b>AUTO-APPROVED · fixed take profit saved and activated</b>"
+        "✅ <b>Fixed take profit saved and activated</b>"
         if status == "take-profit-set"
         else f"⚠️ <b>Fixed take profit: {escape(status)}</b>",
         "Action: disable trailing; preserve emergency stop and sizing",

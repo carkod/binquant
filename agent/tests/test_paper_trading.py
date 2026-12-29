@@ -139,7 +139,7 @@ async def test_paper_takes_the_entry_that_live_cannot(
         config, api, store, None, SYMBOL, choice, paper=paper
     )
 
-    assert result["paper"] == {"status": "auto-approved"}
+    assert result["paper"] == {"status": "opened"}
     api.open_entry.assert_not_called()
     api.entry_parameters.assert_not_called()
     # The budget stays with the paper bot, out of every live risk lookup.

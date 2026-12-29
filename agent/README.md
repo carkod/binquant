@@ -19,8 +19,8 @@ flowchart TD
     Codex["Codex /panic and /take-profit"] --> Commands["exit/commands.py"]
     Commands -->|deactivate or edit/activate bot| Shared
     Exit -->|guarded model take profit| Commands
-    Entry -->|auto-approved entry| Shared
-    Exit -->|auto-approved Update deal| Shared
+    Entry -->|open bot| Shared
+    Exit -->|Update deal| Shared
     API --> Binbot["Binbot native orders, streaming protection and fills"]
 ```
 
@@ -162,7 +162,7 @@ on for new entry bots, with activation and deviation percentages from the skill
 decision. Scores below 20 are held without a Telegram message. Eligible
 leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
 61–80 gives 3x and 81 or higher gives 5x. The worker checks available funds again, creates and activates an `agent` futures
-bot using the displayed size and settings, then reports the result. Auto-approval
+bot using the displayed size and settings, then reports the result. Opening a bot
 has no expiry window; evidence and proposal freshness deadlines still apply. Failed
 or uncertain writes are reported for inspection and never retried automatically.
 Detailed rationale remains in local history. Logs, launchd files and latest results

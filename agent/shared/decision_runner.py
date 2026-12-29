@@ -304,7 +304,7 @@ async def notify_take_profits(
                         else f"Error: {escape(row.get('error', 'Unknown'))}"
                     )
                     outcome = (
-                        "AUTO-APPROVED · 36h fee-adjusted break-even take profit"
+                        "36h fee-adjusted break-even take profit"
                         if row["status"] == "take-profit-set"
                         else row["status"]
                     )

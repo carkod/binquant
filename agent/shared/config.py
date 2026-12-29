@@ -25,7 +25,7 @@ LOG_DIR = RUNTIME_DIR / "logs"
 # Rotate every Monday at 00:00 UTC and keep eight weeks.
 LOG_ROTATION = "W0"
 LOG_BACKUPS = 8
-APPROVAL_TIMEOUT_SECONDS = 15 * 60
+PROPOSAL_TIMEOUT_SECONDS = 15 * 60
 # Staging is selected by ENV; its checkout sits beside the production one.
 STAGING_ENV = "staging"
 STAGING_CHECKOUT_NAME = "binquant-staging"
@@ -42,7 +42,6 @@ class Config:
     terminal_url: str
     telegram_token: str = field(repr=False)
     chat_id: int
-    approver_id: int
     # Main account address; public. Needed only to trade on Hyperliquid.
     hyperliquid_wallet: str
     environment: str
@@ -143,7 +142,6 @@ class Config:
         terminal_url: str | None = None,
         telegram_token: str | None = None,
         chat_id: int | None = None,
-        approver_id: int | None = None,
     ) -> None:
         file_values = self.load_environment_values(include_environment=False)
         values = file_values.copy()
@@ -157,9 +155,6 @@ class Config:
             "BINBOT_TERMINAL_URL": terminal_url,
             "TELEGRAM_AGENT_BOT_KEY": telegram_token,
             "TELEGRAM_USER_ID": str(chat_id) if chat_id is not None else None,
-            "AI_WORKFLOW_TELEGRAM_APPROVER_ID": (
-                str(approver_id) if approver_id is not None else None
-            ),
         }
         values.update(
             {key: value for key, value in explicit_values.items() if value is not None}
@@ -212,13 +207,6 @@ class Config:
             else cls._dashboard_url_from_api(api_url)
         )
         chat_id = int(values["TELEGRAM_USER_ID"])
-        approver_value = values.get("AI_WORKFLOW_TELEGRAM_APPROVER_ID")
-        if not approver_value and chat_id <= 0:
-            raise ValueError("Group chats require AI_WORKFLOW_TELEGRAM_APPROVER_ID")
-        approver_id = int(approver_value) if approver_value else chat_id
-        if approver_id <= 0:
-            raise ValueError("The Telegram approver must be a positive user ID")
-
         return {
             "api_base_url": api_url,
             "service_email": values["SERVICE_EMAIL"],
@@ -226,7 +214,6 @@ class Config:
             "terminal_url": terminal_url.rstrip("/"),
             "telegram_token": values["TELEGRAM_AGENT_BOT_KEY"],
             "chat_id": chat_id,
-            "approver_id": approver_id,
             "hyperliquid_wallet": values.get("HYPERLIQUID_WALLET", "").strip(),
             "environment": environment,
             "paper_telegram_token": values.get("TELEGRAM_BOT_KEY", ""),

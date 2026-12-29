@@ -116,7 +116,7 @@ def test_automatic_write_cleanup_preserves_claimed_write_after_deadline(tmp_path
             {"id": proposal_id, "bot_id": str(bot_id), "expires_at": now + 60},
             123,
         )
-    assert store.begin_auto_approval("claimed", chat_id=123, user_id=123, now=now)
+    assert store.claim_proposal("claimed", chat_id=123, now=now)
     store.finish("settled", applied=True)
 
     store.cleanup(now + 120)

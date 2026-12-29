@@ -467,7 +467,7 @@ async def test_configured_hyperliquid_exit_can_tighten_a_fractional_position(
         config, api, store, telegram, hyperliquid_bot.id, decision
     )
 
-    assert result["status"] == "auto-approved"
+    assert result["status"] == "updated"
     update_deal.assert_called_once()
     assert update_deal.call_args.kwargs["bot_id"] == hyperliquid_bot.id
     assert update_deal.call_args.kwargs["after"]["stop_loss"] == 2.5
@@ -522,7 +522,7 @@ async def test_exit_assessment_falls_back_when_short_candles_are_unavailable(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "intact_swing,trailing_deviation,expected",
-    [(True, 2, "auto-approved"), (True, 1.5, "held"), (False, 2, "held")],
+    [(True, 2, "updated"), (True, 1.5, "held"), (False, 2, "held")],
 )
 async def test_exit_with_only_15m_data_can_update_only_the_emergency_stop(
     config, bot, store, intact_swing, trailing_deviation, expected
@@ -553,7 +553,7 @@ async def test_exit_with_only_15m_data_can_update_only_the_emergency_stop(
     _, submitted = await cycle(config, api, store, telegram, decision)
 
     assert submitted[0]["status"] == expected
-    if expected == "auto-approved":
+    if expected == "updated":
         api.update_deal.assert_called_once()
         assert api.update_deal.call_args.kwargs["require_unarmed_trail"] is True
     else:
@@ -600,10 +600,10 @@ async def test_full_assessment_automatically_applies_and_notifies(config, bot, s
     )
     _, first = await cycle(config, api, store, transport, decision)
     second, submitted = await cycle(config, api, store, transport, decision)
-    assert first[0]["status"] == "auto-approved"
+    assert first[0]["status"] == "updated"
     assert first[0]["proposal"] is not None
     assert second[0]["status"] == "ready"
-    assert submitted[0]["status"] == "auto-approved"
+    assert submitted[0]["status"] == "updated"
     assert submitted[0]["proposal"] is not None
     assert len(submitted) == 1
     assert transport.send_message.await_count == 2
@@ -674,7 +674,7 @@ def test_wider_exit_parameters_can_be_proposed_for_losing_or_armed_bots(
         parameters=ExitParameters(**parameters),
         methods=["ATR", "confirmed swings", "CVD"],
         timeframes=["5m", "15m", "1h"],
-        reason="Expanding completed candle ranges and favorable flow support more room around the confirmed swing; increased giveback requires approval.",
+        reason="Expanding completed candle ranges and favorable flow support more room around the confirmed swing; increased giveback is accepted.",
     )
     proposal = decision_proposal(bot, decision, time(), time())
     assert proposal is not None
@@ -702,9 +702,7 @@ async def test_supported_widening_is_automatically_applied(
         },
         config.chat_id,
     )
-    assert store.begin_auto_approval(
-        "entry", chat_id=config.chat_id, user_id=config.approver_id, now=now
-    )
+    assert store.claim_proposal("entry", chat_id=config.chat_id, now=now)
     store.pin_created_entry("entry", bot.id)
     store.finish("entry", applied=True)
     api = Mock()
@@ -720,14 +718,14 @@ async def test_supported_widening_is_automatically_applied(
         parameters=ExitParameters(stop_loss=4, trailing_profit=6, trailing_deviation=3),
         methods=["ATR", "confirmed swings", "CVD"],
         timeframes=["5m", "15m", "1h"],
-        reason="Fresh completed swings and supporting pressure justify more room, with increased risk and armed-trail giveback subject to approval.",
+        reason="Fresh completed swings and supporting pressure justify more room, with increased risk and armed-trail giveback with the trail kept.",
     )
     transport = Mock(
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=42))
     )
     _, submitted = await cycle(config, api, store, transport, decision)
     assert submitted[0]["proposal"] is not None
-    assert submitted[0]["status"] == "auto-approved"
+    assert submitted[0]["status"] == "updated"
     assert (
         store.previous_decision(bot.id)["parameters"]
         == decision.parameters.model_dump()
@@ -936,7 +934,7 @@ def test_uncovered_cvd_minutes_are_not_treated_as_usable_flow():
 
 
 @pytest.mark.asyncio
-async def test_auto_update_settles_without_pending_manual_approval_state(
+async def test_auto_update_settles_without_pending_state(
     config, bot, store, monkeypatch
 ):
     clock = [time()]
@@ -958,10 +956,10 @@ async def test_auto_update_settles_without_pending_manual_approval_state(
     )
     transport = Mock(send_message=AsyncMock(), edit_message_reply_markup=AsyncMock())
     _, submitted = await cycle(config, api, store, transport, decision)
-    assert submitted[0]["status"] == "auto-approved"
+    assert submitted[0]["status"] == "updated"
     assert store.recent_status()[0]["status"] == "applied"
     assert not store.awaiting_response(bot.id, clock[0])
-    assert "AUTO-APPROVED" in transport.send_message.await_args.kwargs["text"]
+    assert "PARAMETERS UPDATED" in transport.send_message.await_args.kwargs["text"]
     api.update_deal.assert_called_once()
 
 
@@ -1101,7 +1099,7 @@ async def test_failed_notice_delivery_does_not_hide_a_failed_exit_write(
 
     _, submitted = await cycle(config, api, store, transport, decision)
 
-    assert submitted[0]["status"] == "auto-approval-failed"
+    assert submitted[0]["status"] == "update-failed"
 
 
 @pytest.mark.asyncio

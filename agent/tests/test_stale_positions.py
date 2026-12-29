@@ -176,5 +176,5 @@ async def test_schedule_sets_and_notifies_break_even_without_model_or_panic(
     decide.assert_not_awaited()
     api.panic_close.assert_not_called()
     message = telegram.send_message.await_args.kwargs["text"]
-    assert "AUTO-APPROVED" in message and "36h" in message
+    assert "36h" in message
     assert config.bot_dashboard_url(bot.id) in message

@@ -94,7 +94,7 @@ def evidence_path(symbol: str):
     return RUNTIME_DIR / f"evidence-{symbol}.json"
 
 
-async def auto_approve_entry(
+async def open_bot(
     config: Config,
     api: ProductionApi,
     store: WorkflowStore,
@@ -104,26 +104,21 @@ async def auto_approve_entry(
 ) -> str:
     payload = {**proposal.model_dump(mode="json"), "bot_id": proposal.symbol}
     store.create(payload, config.chat_id)
-    if not store.begin_auto_approval(
-        proposal.id,
-        chat_id=config.chat_id,
-        user_id=config.approver_id,
-        now=time(),
-    ):
-        store.finish(proposal.id, applied=False, error="auto-approval-claim-failed")
+    if not store.claim_proposal(proposal.id, chat_id=config.chat_id, now=time()):
+        store.finish(proposal.id, applied=False, error="proposal-claim-failed")
         try:
             await send_auto_entry_notice(
                 telegram_bot,
                 config,
                 proposal,
-                status_line="⚠️ AUTO-APPROVAL SKIPPED · proposal could not be claimed safely",
+                status_line="⚠️ BOT NOT OPENED · proposal could not be claimed safely",
             )
         except Exception as delivery_error:
             logger.warning(
-                "Auto-approval skipped notice delivery failed (%s)",
+                "Bot-not-opened notice delivery failed (%s)",
                 type(delivery_error).__name__,
             )
-        return "auto-approval-skipped"
+        return "open-skipped"
     created_ids = []
 
     def remember_created(bot_id):
@@ -160,7 +155,7 @@ async def auto_approve_entry(
             proposal.symbol,
             evidence,
             {
-                "action": "AUTO_APPROVAL_FAILED",
+                "action": "BOT_OPEN_FAILED",
                 "proposal_id": proposal.id,
                 "created_bot_id": created_ids[0] if created_ids else None,
                 "error": type(error).__name__,
@@ -177,23 +172,21 @@ async def auto_approve_entry(
                 telegram_bot,
                 config,
                 proposal,
-                status_line=(
-                    f"⚠️ AUTO-APPROVAL FAILED · {outcome} ({type(error).__name__})"
-                ),
+                status_line=(f"⚠️ BOT OPEN FAILED · {outcome} ({type(error).__name__})"),
                 bot_id=created_ids[0] if created_ids else None,
             )
         except Exception as delivery_error:
             logger.warning(
-                "Auto-approval failure notice delivery failed (%s)",
+                "Bot-open failure notice delivery failed (%s)",
                 type(delivery_error).__name__,
             )
-        return "auto-approval-failed"
+        return "open-failed"
     store.finish(proposal.id, applied=True)
     store.record_assessment(
         proposal.symbol,
         evidence,
         {
-            "action": "AUTO_APPROVED",
+            "action": "BOT_OPENED",
             "proposal_id": proposal.id,
             "created_bot_id": str(opened.id),
         },
@@ -206,22 +199,20 @@ async def auto_approve_entry(
     await asyncio.to_thread(
         api.log,
         opened.id,
-        f"Entry proposal {proposal.id} auto-approved; {outcome}",
+        f"Bot opened from entry proposal {proposal.id}; {outcome}",
     )
     try:
         await send_auto_entry_notice(
             telegram_bot,
             config,
             proposal,
-            status_line=f"✅ AUTO-APPROVED · {outcome}",
+            status_line=f"✅ BOT OPENED · {outcome}",
             bot_id=str(opened.id),
             entry_expires_at=opened.entry_expires_at,
         )
     except Exception as error:
-        logger.warning(
-            "Auto-approved entry message delivery failed (%s)", type(error).__name__
-        )
-    return "auto-approved"
+        logger.warning("Bot-opened message delivery failed (%s)", type(error).__name__)
+    return "opened"
 
 
 async def reconcile_uncertain_entries(
@@ -1027,7 +1018,7 @@ async def open_paper_entry(
             )
         else:
             proposal = await asyncio.to_thread(paper_copy, paper.api, live)
-        status = await auto_approve_entry(
+        status = await open_bot(
             paper.config,
             paper.api,
             paper.entry_store,
@@ -1236,20 +1227,18 @@ async def submit_entry(
     notified = False
     if telegram_bot is not None and proposal is not None:
         if proposal.has_sufficient_funds:
-            status = await auto_approve_entry(
+            status = await open_bot(
                 config, api, store, telegram_bot, proposal, evidence
             )
-            if status != "auto-approved":
-                logger.warning(
-                    "Entry proposal auto-approval did not complete (%s)", status
-                )
+            if status != "opened":
+                logger.warning("Bot was not opened (%s)", status)
         else:
             try:
                 await send_entry_notice(
                     telegram_bot,
                     config,
                     proposal,
-                    status_line="AUTO-APPROVAL SKIPPED · insufficient or unavailable funds",
+                    status_line="BOT NOT OPENED · insufficient or unavailable funds",
                 )
             except RuntimeError:
                 # A lost live notice must not lose the paper entry.
