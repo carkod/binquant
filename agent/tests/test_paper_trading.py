@@ -212,32 +212,72 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
     assert store.entry_risk_budget(paper_id) is None
 
 
-def test_paper_only_ordering_uses_the_paper_score(tmp_path):
-    path = tmp_path / "evidence.json"
-    path.write_text(
-        json.dumps(
-            {
-                "evidence": {
-                    "symbol": SYMBOL,
-                    "score": 60,
-                    "score_breakdown": {
-                        "Flow agreement": {"earned": 16, "possible": 16},
-                        "15m crossings": {"earned": 13, "possible": 13},
-                        "Entry quote proximity": {"earned": 0, "possible": 1},
-                        "Other factors": {"earned": 31, "possible": 70},
-                    },
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live_delivery", [True, False])
+async def test_scheduler_ranks_candidates_by_the_score_for_their_destination(
+    tmp_path, monkeypatch, config, paper, live, live_delivery
+):
+    api, store = live
+    api.telegram_delivery_enabled.return_value = live_delivery
+    paper.api.entry_enabled.return_value = True
+    rows = []
+    for symbol, score, flow, paper_eligible in (
+        ("FIRSTUSDCM", 60, 16, True),
+        ("SECONDUSDCM", 58, 4, True),
+        ("LIVEONLYUSDCM", 90, 16, False),
+    ):
+        path = tmp_path / f"{symbol}.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "evidence": {
+                        "symbol": symbol,
+                        "score": score,
+                        "score_breakdown": {
+                            "Flow agreement": {"earned": flow, "possible": 16},
+                            "15m crossings": {"earned": 13, "possible": 13},
+                            "Entry quote proximity": {"earned": 0, "possible": 1},
+                            "Other factors": {
+                                "earned": score - flow - 13,
+                                "possible": 70,
+                            },
+                        },
+                    }
                 }
+            )
+        )
+        rows.append(
+            {
+                "symbol": symbol,
+                "status": "ready",
+                "evidence_file": str(path),
+                "paper": paper_eligible,
             }
         )
+
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
+    monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
+    monkeypatch.setattr(decision_runner, "paper_book", lambda *_: paper)
+    monkeypatch.setattr(
+        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
     )
-    row = {"symbol": SYMBOL, "evidence_file": str(path), "paper": True}
-    assert decision_runner._prepared_entry_score(row) == 60
-    assert (
-        decision_runner._prepared_entry_score(
-            {**row, "live_hold": "Insufficient margin"}
-        )
-        == 55
+    assess = AsyncMock(return_value=[])
+    monkeypatch.setattr(decision_runner, "assess_rows", assess)
+
+    await decision_runner.assess_once("entry")
+
+    assert assess.await_args is not None
+    ordered, live_notifier = assess.await_args.args[4:6]
+    assert [row["symbol"] for row in ordered] == (
+        ["LIVEONLYUSDCM", "FIRSTUSDCM", "SECONDUSDCM"]
+        if live_delivery
+        else ["SECONDUSDCM", "FIRSTUSDCM", "LIVEONLYUSDCM"]
     )
+    assert (live_notifier is not None) == live_delivery
+    for row, baseline in zip(rows, (60, 58, 90), strict=True):
+        with open(str(row["evidence_file"])) as evidence_file:
+            assert json.load(evidence_file)["evidence"]["score"] == baseline
 
 
 @pytest.mark.asyncio
