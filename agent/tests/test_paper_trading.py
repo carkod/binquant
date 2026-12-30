@@ -1,6 +1,8 @@
 """Paper bots measure every agent entry without touching the live bot set."""
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -174,9 +176,68 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
     live_terms = api.open_entry.call_args.args[0]
     paper_terms = paper.api.open_entry.call_args.args[0]
     assert paper_terms == live_terms.model_copy(update={"fiat_order_size": 40})
+    with closing(sqlite3.connect(store.path)) as db:
+        live_proposal = json.loads(
+            db.execute("SELECT payload FROM proposals").fetchone()[0]
+        )
+    with closing(sqlite3.connect(paper.entry_store.path)) as db:
+        paper_proposal = json.loads(
+            db.execute("SELECT payload FROM proposals").fetchone()[0]
+        )
+
+    assert live_proposal["scoring_revision"] == "entry-v6"
+    assert paper_proposal["scoring_revision"] == "entry-v6-paper-v1"
+    assert paper_proposal["baseline_score"] == live_proposal["score"]
+    baseline = live_proposal["score_breakdown"]
+    paper_scores = paper_proposal["score_breakdown"]
+    assert sum(factor["possible"] for factor in baseline.values()) == 100
+    assert sum(factor["possible"] for factor in paper_scores.values()) == 100
+    assert paper_scores["Flow agreement"] == {
+        "earned": min(baseline["Flow agreement"]["earned"], 8),
+        "possible": 8,
+    }
+    assert paper_scores["15m crossings"] == {
+        "earned": 16 if baseline["15m crossings"]["earned"] else 0,
+        "possible": 16,
+    }
+    assert paper_scores["Entry quote proximity"] == {
+        "earned": 6 if baseline["Entry quote proximity"]["earned"] else 0,
+        "possible": 6,
+    }
+    assert paper_proposal["score"] == sum(
+        factor["earned"] for factor in paper_scores.values()
+    )
     paper.api.entry_parameters.assert_not_called()
     assert store.entry_risk_budget(live_id) == 1.5
     assert store.entry_risk_budget(paper_id) is None
+
+
+def test_paper_only_ordering_uses_the_paper_score(tmp_path):
+    path = tmp_path / "evidence.json"
+    path.write_text(
+        json.dumps(
+            {
+                "evidence": {
+                    "symbol": SYMBOL,
+                    "score": 60,
+                    "score_breakdown": {
+                        "Flow agreement": {"earned": 16, "possible": 16},
+                        "15m crossings": {"earned": 13, "possible": 13},
+                        "Entry quote proximity": {"earned": 0, "possible": 1},
+                        "Other factors": {"earned": 31, "possible": 70},
+                    },
+                }
+            }
+        )
+    )
+    row = {"symbol": SYMBOL, "evidence_file": str(path), "paper": True}
+    assert decision_runner._prepared_entry_score(row) == 60
+    assert (
+        decision_runner._prepared_entry_score(
+            {**row, "live_hold": "Insufficient margin"}
+        )
+        == 55
+    )
 
 
 @pytest.mark.asyncio

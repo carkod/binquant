@@ -17,6 +17,7 @@ from uuid import UUID
 from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
+from agent.entry.rules import paper_entry_score_breakdown
 from agent.entry.worker import entry_funds_hold, prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
 from agent.exit.commands import process_stale_positions
@@ -61,6 +62,13 @@ def _prepared_entry_score(row: dict) -> int:
         score = evidence["score"]
         if evidence["symbol"] != row["symbol"] or type(score) is not int:
             return -1
+        if row.get("live_hold") and row.get("paper"):
+            return sum(
+                item["earned"]
+                for item in paper_entry_score_breakdown(
+                    evidence["score_breakdown"]
+                ).values()
+            )
         return score
     except OSError, KeyError, TypeError, json.JSONDecodeError:
         return -1

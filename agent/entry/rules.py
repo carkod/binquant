@@ -41,6 +41,7 @@ ENTRY_QUOTE_TOLERANCE_BPS = 25
 ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
 ENTRY_SCORING_REVISION = "entry-v6"
+PAPER_ENTRY_SCORING_REVISION = f"{ENTRY_SCORING_REVISION}-paper-v1"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
@@ -981,4 +982,23 @@ def entry_score_breakdown(evidence: dict) -> dict[str, dict[str, int]]:
     return {
         name: {"earned": earned, "possible": possible}
         for name, (earned, possible) in awards.items()
+    }
+
+
+def paper_entry_score_breakdown(
+    baseline: dict[str, dict[str, int]],
+) -> dict[str, dict[str, int]]:
+    """Reweight the same gate results for paper entries."""
+    flow = baseline["Flow agreement"]["earned"]
+    return {
+        **baseline,
+        "Flow agreement": {"earned": min(flow, 8), "possible": 8},
+        "15m crossings": {
+            "earned": 16 if baseline["15m crossings"]["earned"] else 0,
+            "possible": 16,
+        },
+        ENTRY_QUOTE_SCORE_FACTOR: {
+            "earned": 6 if baseline[ENTRY_QUOTE_SCORE_FACTOR]["earned"] else 0,
+            "possible": 6,
+        },
     }

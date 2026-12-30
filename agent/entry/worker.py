@@ -31,6 +31,7 @@ from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
     ENTRY_SCORING_REVISION,
     MIN_ENTRY_SCORE,
+    PAPER_ENTRY_SCORING_REVISION,
     PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
     entry_btc_trend,
@@ -43,6 +44,7 @@ from agent.entry.rules import (
     entry_structure,
     entry_score_breakdown,
     open_interest_evidence,
+    paper_entry_score_breakdown,
     price_action_quality,
     price_crossing_quality,
     ranked_candidates,
@@ -1018,6 +1020,24 @@ async def open_paper_entry(
             )
         else:
             proposal = await asyncio.to_thread(paper_copy, paper.api, live)
+        breakdown = paper_entry_score_breakdown(proposal.score_breakdown)
+        score = sum(item["earned"] for item in breakdown.values())
+        proposal = proposal.model_copy(
+            update={
+                "baseline_score": proposal.score,
+                "score": score,
+                "score_breakdown": breakdown,
+                "scoring_revision": PAPER_ENTRY_SCORING_REVISION,
+            }
+        )
+        evidence = {
+            **evidence,
+            "baseline_score": proposal.baseline_score,
+            "score": score - breakdown[ENTRY_QUOTE_SCORE_FACTOR]["earned"],
+            "proposal_score": score,
+            "score_breakdown": breakdown,
+            "scoring_revision": PAPER_ENTRY_SCORING_REVISION,
+        }
         status = await open_bot(
             paper.config,
             paper.api,

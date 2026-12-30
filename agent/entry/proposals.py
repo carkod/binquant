@@ -42,6 +42,7 @@ class EntryProposal(BaseModel):
     expires_at: float
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
     scoring_revision: str | None = None
+    baseline_score: int | None = Field(default=None, ge=0, le=100)
     decision_provenance: DecisionProvenance | None = None
     gate_analysis: list[str] = Field(default_factory=list)
     paper: bool = False
