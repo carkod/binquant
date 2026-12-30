@@ -17,6 +17,7 @@ from uuid import UUID
 from telegram import Bot
 
 from agent.entry.decisions import EntryDecision
+from agent.entry.rules import paper_entry_score_breakdown
 from agent.entry.worker import entry_funds_hold, prepare_entries, submit_entry
 from agent.exit.proposals import ExitDecision
 from agent.exit.commands import process_stale_positions
@@ -54,16 +55,29 @@ def decision_provenance() -> DecisionProvenance:
     )
 
 
-def _prepared_entry_score(row: dict) -> int:
-    """Return the persisted assessment score; model output is not authoritative."""
+def _entry_priority(
+    row: dict, *, live_execution_available: bool
+) -> tuple[bool, bool, int]:
+    """Group executable entries first and use the score for their destination."""
+    if row["status"] != "ready":
+        return False, False, -1
+    can_open_live = live_execution_available and not row.get("live_hold")
+    paper_only = not can_open_live and bool(row.get("paper"))
     try:
         evidence = json.loads(Path(row["evidence_file"]).read_text())["evidence"]
         score = evidence["score"]
         if evidence["symbol"] != row["symbol"] or type(score) is not int:
-            return -1
-        return score
+            return can_open_live, paper_only, -1
+        if paper_only:
+            score = sum(
+                item["earned"]
+                for item in paper_entry_score_breakdown(
+                    evidence["score_breakdown"]
+                ).values()
+            )
+        return can_open_live, paper_only, score
     except OSError, KeyError, TypeError, json.JSONDecodeError:
-        return -1
+        return can_open_live, paper_only, -1
 
 
 async def decide_from_evidence(
@@ -246,13 +260,10 @@ async def assess_once(
         # authoritative (a decision with another score is rejected), so the
         # order is known before any model call. Each entry is then decided and
         # submitted at once, instead of waiting for every other decision while
-        # its evidence ages. Paper-only candidates go last.
+        # its evidence ages.
         prepared = sorted(
             prepared,
-            key=lambda row: (
-                not row.get("live_hold"),
-                _prepared_entry_score(row) if row["status"] == "ready" else -1,
-            ),
+            key=partial(_entry_priority, live_execution_available=notify),
             reverse=True,
         )
         return await assess_rows(
