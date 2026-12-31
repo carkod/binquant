@@ -482,9 +482,9 @@ class ProductionApi:
             raise ValueError("This symbol already has an active or pending bot")
         if position.current_qty is None or position.current_qty != 0:
             raise ValueError("A confirmed flat exchange position is required")
+        self._entry_settings()
         if validate_risk is not None:
             validate_risk()
-        self._entry_settings()
         if expires_at <= time():
             raise ValueError("The entry proposal has expired")
         # A lost response may hide a created bot; an explicit rejection created none.
@@ -530,9 +530,9 @@ class ProductionApi:
                 raise ValueError(
                     "Entry expired after creation; inactive bot retained for inspection"
                 )
+            self._entry_settings()
             if validate_risk is not None:
                 validate_risk()
-            self._entry_settings()
             if expires_at <= time():
                 raise EntryRiskHold("The entry proposal expired before activation")
             with production_errors("entry activation"):

@@ -167,8 +167,9 @@ def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
         estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=100.5)
 
 
+@pytest.mark.parametrize("moves_during_settings_read", [False, True])
 def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
-    risk_api, entry_proposal
+    risk_api, entry_proposal, moves_during_settings_read
 ):
     entry_proposal = entry_proposal.model_copy(
         update={
@@ -177,7 +178,18 @@ def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
             )
         }
     )
-    risk_api.entry_executable_quote.side_effect = [100, 101]
+    if moves_during_settings_read:
+        settings = risk_api.client.get_autotrade_settings.return_value
+        risk_api.entry_executable_quote.return_value = 100.49
+
+        def refresh_settings():
+            if risk_api.client.create_bot.called:
+                risk_api.entry_executable_quote.return_value = 100.51
+            return settings
+
+        risk_api.client.get_autotrade_settings.side_effect = refresh_settings
+    else:
+        risk_api.entry_executable_quote.side_effect = [100, 101]
     proposal = entry_proposal.model_copy(
         update={"risk_stop": 95, "stretch_limit": 100.5}
     )
