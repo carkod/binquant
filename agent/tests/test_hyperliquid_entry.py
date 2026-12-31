@@ -354,7 +354,7 @@ def api(tmp_path) -> Any:
     binbot.get_symbols = Mock(return_value=[BTC])
     binbot.get_autotrade_settings = Mock(
         return_value=AutotradeSettingsSchema(
-            exchange_id="hyperliquid", fiat="USDC", base_order_size=10
+            exchange_id="hyperliquid", fiat="USDC", base_order_size=10, autotrade=True
         )
     )
     spec = ContractSpec(

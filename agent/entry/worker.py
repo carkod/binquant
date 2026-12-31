@@ -276,12 +276,14 @@ async def reconcile_uncertain_entries(
 
 
 async def entry_funds_hold(api: ProductionApi) -> dict | None:
-    """Avoid candidate analysis or modeling when account margin is unavailable."""
+    """Report whether the live switch or available margin holds entries."""
     try:
         required, available = await asyncio.gather(
             asyncio.to_thread(api.entry_required_margin),
             asyncio.to_thread(api.available_funds),
         )
+    except EntryRiskHold as error:
+        return {"status": "held", "reason": str(error)}
     except (ProductionApiError, ValueError) as error:
         return {
             "status": "held",
