@@ -276,7 +276,7 @@ async def reconcile_uncertain_entries(
 
 
 async def entry_funds_hold(api: ProductionApi) -> dict | None:
-    """Report whether the live switch or available margin holds entries."""
+    """Report a live account hold on autotrade, capacity or margin."""
     try:
         required, available = await asyncio.gather(
             asyncio.to_thread(api.entry_required_margin),

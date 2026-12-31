@@ -69,7 +69,7 @@ steps; the background worker uses the same preparation and decision functions.
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
    within three minutes of preparation and before its `eligible_until`.
-   Prepare fresh evidence if it expires. The shared runner uses GPT-6 Luna
+   Prepare fresh evidence if it expires. The shared runner uses GPT-6.2 Sol
    with medium reasoning and validates the decision before submission.
 4. Summarize the side, prices, rationale, unavailable context and any returned
    dashboard link. Telegram delivery follows the account setting. Eligible
@@ -160,10 +160,12 @@ and possible for each scoring factor, with brief supporting observations. Full
 reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking to preserve
 continuity, even while live entries are held. Before candidate preparation and
-each background model call, check the live autotrade switch and whether available
-funds cover the configured margin. A live hold still allows paper-eligible
-candidates to be assessed. The worker refreshes the destination account's
-autotrade settings before creating a bot and again before activating it.
+each background model call, check the live autotrade switch, bot capacity, and
+available margin. Active and pending bots reported by Binbot count toward
+`max_active_autotrade_bots`. At the limit, a live hold still allows
+paper-eligible candidates to be assessed. The worker refreshes the destination
+account's autotrade settings and capacity before creating a bot and again
+before activating it.
 Before delivery, use the account base order size as margin and check that it
 covers at least one contract lot at the selected leverage. Telegram shows
 the margin and estimated price-move loss at the initial stop. The worker

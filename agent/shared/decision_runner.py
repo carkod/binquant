@@ -45,7 +45,7 @@ from agent.shared.store import WorkflowStore
 logger = logging.getLogger(__name__)
 
 Workflow = Literal["entry", "exit"]
-DECISION_MODEL = "gpt-6-luna"
+DECISION_MODEL = "gpt-6.2-sol"
 DECISION_REASONING_EFFORT = "medium"
 
 

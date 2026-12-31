@@ -352,6 +352,7 @@ def api(tmp_path) -> Any:
     binbot.rankings.path = tmp_path / "samples.sqlite"
     binbot.get_single_symbol = Mock(return_value=BTC)
     binbot.get_symbols = Mock(return_value=[BTC])
+    binbot.get_active_pairs = Mock(return_value=[])
     binbot.get_autotrade_settings = Mock(
         return_value=AutotradeSettingsSchema(
             exchange_id="hyperliquid", fiat="USDC", base_order_size=10, autotrade=True

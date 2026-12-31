@@ -120,7 +120,9 @@ def opening(api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("live_limit", ["funds", "open bot", "autotrade off"])
+@pytest.mark.parametrize(
+    "live_limit", ["funds", "open bot", "autotrade off", "at capacity"]
+)
 async def test_paper_takes_the_entry_that_live_cannot(
     live, paper, config, monkeypatch, live_limit
 ):
@@ -129,6 +131,10 @@ async def test_paper_takes_the_entry_that_live_cannot(
         api.available_funds.return_value = 0
     elif live_limit == "autotrade off":
         api.entry_required_margin.side_effect = EntryRiskHold("Autotrade is disabled")
+    elif live_limit == "at capacity":
+        api.entry_required_margin.side_effect = EntryRiskHold(
+            "Active bot limit reached (1/1)"
+        )
     else:
         api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]
         set_exchange_position(api, SYMBOL, 2)
@@ -138,6 +144,8 @@ async def test_paper_takes_the_entry_that_live_cannot(
     assert row["status"] == "ready" and row["paper"] and row["live_hold"]
     if live_limit == "autotrade off":
         assert row["live_hold"] == "Autotrade is disabled"
+    if live_limit == "at capacity":
+        assert row["live_hold"] == "Active bot limit reached (1/1)"
     evidence = json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
     assert evidence["exchange_position"]["current_qty"] == 0
 
@@ -354,6 +362,12 @@ def test_paper_bot_changes_use_only_the_paper_routes(bot):
     ]
     assert len(urls) == 4
     assert all(url.startswith("https://api.example/paper-trading") for url in urls)
+
+    api.request.return_value = {"data": [bot.pair]}
+    assert api.get_active_pairs() == [bot.pair]
+    api.request.assert_called_with(
+        url="https://api.example/paper-trading/active-pairs", authenticate=True
+    )
 
 
 @pytest.mark.parametrize("position", [Position.long, Position.short])
