@@ -115,9 +115,10 @@ the KuCoin details below. Exit assessments use the same configured exchange and 
 
 When the paper autotrade settings have `autotrade` on, each ENTER decision also
 opens a paper bot. The model is called one time for each candidate, and the live
-and paper bots use the same decision. Live funds, an open live bot, the loss cap
-and Telegram delivery do not stop the paper bot. The paper order size is the
-paper `base_order_size`. An open paper bot for the symbol, or the paper
+and paper bots use the same decision. The live autotrade switch, live funds,
+an open live bot, the live loss cap and live Telegram delivery do not stop
+the paper bot. Paper entries use the paper `base_order_size`. An open paper bot
+for the symbol, or the paper
 `max_active_autotrade_bots` limit, stops a new paper bot only.
 
 For paper-eligible candidates, the model assigns an independent score from 0 to
@@ -157,15 +158,12 @@ entry, invalidation, margin, leverage and stop/trailing parameters, with
 an explicit Open dashboard link below. An expandable section shows points earned
 and possible for each scoring factor, with brief supporting observations. Full
 reasoning remains in SQLite.
-Each cycle validates and saves the latest fastest-mover ranking, even with
-insufficient or unavailable funds, to preserve ranking continuity. Before candidate
-market preparation and each background model call, check that available
-funds in the account's fiat cover the configured base order size through the existing Binbot
-client. Insufficient or unavailable funds hold the assessment locally without
-candidate analysis, model calls or Telegram delivery; ranking snapshots continue
-and the next scheduled cycle checks funds again.
-Stale or unavailable rankings do not hide a funds hold. A funded account still
-requires valid rankings before candidate preparation; invalid snapshots are never saved.
+Each cycle validates and saves the latest fastest-mover ranking to preserve
+continuity, even while live entries are held. Before candidate preparation and
+each background model call, check the live autotrade switch and whether available
+funds cover the configured margin. A live hold still allows paper-eligible
+candidates to be assessed. The worker refreshes the destination account's
+autotrade settings before creating a bot and again before activating it.
 Before delivery, use the account base order size as margin and check that it
 covers at least one contract lot at the selected leverage. Telegram shows
 the margin and estimated price-move loss at the initial stop. The worker

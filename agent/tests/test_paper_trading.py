@@ -19,6 +19,7 @@ from pybinbot import (
     Position,
 )
 
+from agent.api.exceptions import EntryRiskHold
 from agent.api.paper import PaperBinbotApi, PaperBook, PaperProductionApi
 from agent.entry import worker
 from agent.entry.decisions import PaperEntryAssessment
@@ -119,13 +120,15 @@ def opening(api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("live_limit", ["funds", "open bot"])
+@pytest.mark.parametrize("live_limit", ["funds", "open bot", "autotrade off"])
 async def test_paper_takes_the_entry_that_live_cannot(
     live, paper, config, monkeypatch, live_limit
 ):
     api, store = live
     if live_limit == "funds":
         api.available_funds.return_value = 0
+    elif live_limit == "autotrade off":
+        api.entry_required_margin.side_effect = EntryRiskHold("Autotrade is disabled")
     else:
         api.active_futures_bots.return_value = [SimpleNamespace(pair=SYMBOL)]
         set_exchange_position(api, SYMBOL, 2)
@@ -133,6 +136,8 @@ async def test_paper_takes_the_entry_that_live_cannot(
     [row] = await worker.prepare_entries(api, store, paper=paper)
 
     assert row["status"] == "ready" and row["paper"] and row["live_hold"]
+    if live_limit == "autotrade off":
+        assert row["live_hold"] == "Autotrade is disabled"
     evidence = json.loads(worker.evidence_path(SYMBOL).read_text())["evidence"]
     assert evidence["exchange_position"]["current_qty"] == 0
 

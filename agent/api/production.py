@@ -21,6 +21,7 @@ from kucoin_universal_sdk.generate.futures.market.model_get_part_order_book_req 
     GetPartOrderBookReqBuilder,
 )
 from pybinbot import (
+    AutotradeSettingsSchema,
     BotBase,
     BotModel,
     ContractSpec,
@@ -365,7 +366,9 @@ class ProductionApi:
             metadata = self.client.get_single_symbol(symbol)
         return cap_leverage(leverage, metadata)
 
-    def _require_entry_settings(self, settings) -> None:
+    def _require_entry_settings(self, settings: AutotradeSettingsSchema) -> None:
+        if not settings.autotrade:
+            raise EntryRiskHold("Autotrade is disabled")
         if settings.fiat != self.fiat or settings.exchange_id != self.exchange_id:
             raise ValueError(
                 f"Entry creation requires {self.exchange_id.display_name} "
@@ -398,12 +401,15 @@ class ProductionApi:
         """Result already booked on the live position. Negative is a cost."""
         return float(position.realised_pnl)
 
-    def entry_required_margin(self) -> float:
-        """Read the same unleveraged margin used by entry_parameters."""
+    def _entry_settings(self) -> AutotradeSettingsSchema:
         with production_errors("entry settings read"):
             settings = self.client.get_autotrade_settings()
         self._require_entry_settings(settings)
-        margin = settings.base_order_size
+        return settings
+
+    def entry_required_margin(self) -> float:
+        """Read the same unleveraged margin used by entry_parameters."""
+        margin = self._entry_settings().base_order_size
         if not isfinite(margin) or margin <= 0:
             raise ValueError("Entry margin must be positive and finite")
         return float(margin)
@@ -476,6 +482,7 @@ class ProductionApi:
             raise ValueError("This symbol already has an active or pending bot")
         if position.current_qty is None or position.current_qty != 0:
             raise ValueError("A confirmed flat exchange position is required")
+        self._entry_settings()
         if validate_risk is not None:
             validate_risk()
         if expires_at <= time():
@@ -523,12 +530,11 @@ class ProductionApi:
                 raise ValueError(
                     "Entry expired after creation; inactive bot retained for inspection"
                 )
+            self._entry_settings()
             if validate_risk is not None:
                 validate_risk()
-                if expires_at <= time():
-                    raise EntryRiskHold(
-                        "The entry proposal expired during the final risk check"
-                    )
+            if expires_at <= time():
+                raise EntryRiskHold("The entry proposal expired before activation")
             with production_errors("entry activation"):
                 response = self.client.activate_bot(str(bot_id))
             checked_write(response, "entry activation")

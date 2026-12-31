@@ -167,8 +167,9 @@ def test_unconfirmed_proposed_entry_stays_inside_the_stretch_limit(
         estimate_entry_risk(risk_api, parameters, 100, 95, stretch_limit=100.5)
 
 
+@pytest.mark.parametrize("moves_during_settings_read", [False, True])
 def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
-    risk_api, entry_proposal
+    risk_api, entry_proposal, moves_during_settings_read
 ):
     entry_proposal = entry_proposal.model_copy(
         update={
@@ -177,7 +178,18 @@ def test_quote_past_the_stretch_limit_after_creation_prevents_activation(
             )
         }
     )
-    risk_api.entry_executable_quote.side_effect = [100, 101]
+    if moves_during_settings_read:
+        settings = risk_api.client.get_autotrade_settings.return_value
+        risk_api.entry_executable_quote.return_value = 100.49
+
+        def refresh_settings():
+            if risk_api.client.create_bot.called:
+                risk_api.entry_executable_quote.return_value = 100.51
+            return settings
+
+        risk_api.client.get_autotrade_settings.side_effect = refresh_settings
+    else:
+        risk_api.entry_executable_quote.side_effect = [100, 101]
     proposal = entry_proposal.model_copy(
         update={"risk_stop": 95, "stretch_limit": 100.5}
     )
@@ -241,6 +253,7 @@ def entry_api(bot):
     api.client = Mock()
     api.client.get_autotrade_settings.return_value = AutotradeSettingsSchema(
         exchange_id="kucoin",
+        autotrade=True,
         fiat="USDT",
         base_order_size=10,
         trailing=False,
@@ -575,6 +588,47 @@ def test_created_identity_is_persisted_before_activation(
 
     entry_api.open_entry(entry_proposal.parameters, entry_proposal.expires_at, pin)
     assert events == [bot.id]
+
+
+def test_entry_creation_honors_disabled_autotrade_with_telegram_on(
+    entry_api, entry_proposal
+):
+    entry_api.client.get_autotrade_settings.return_value.autotrade = False
+    entry_api.client.get_autotrade_settings.return_value.telegram_signals = True
+
+    with pytest.raises(EntryRiskHold, match="Autotrade is disabled"):
+        entry_api.open_entry(
+            entry_proposal.parameters, entry_proposal.expires_at, Mock()
+        )
+
+    entry_api.client.create_bot.assert_not_called()
+    entry_api.client.activate_bot.assert_not_called()
+
+
+def test_entry_creation_is_blocked_when_the_autotrade_setting_cannot_be_read(
+    entry_api, entry_proposal
+):
+    entry_api.client.get_autotrade_settings.side_effect = Timeout()
+
+    with pytest.raises(ProductionApiError, match="entry settings read"):
+        entry_api.open_entry(
+            entry_proposal.parameters, entry_proposal.expires_at, Mock()
+        )
+
+    entry_api.client.create_bot.assert_not_called()
+
+
+def test_entry_activation_rechecks_autotrade_after_creation(entry_api, entry_proposal):
+    def disable_after_create(_bot_id):
+        entry_api.client.get_autotrade_settings.return_value.autotrade = False
+
+    with pytest.raises(UnconfirmedWriteError):
+        entry_api.open_entry(
+            entry_proposal.parameters, entry_proposal.expires_at, disable_after_create
+        )
+
+    entry_api.client.create_bot.assert_called_once()
+    entry_api.client.activate_bot.assert_not_called()
 
 
 def test_entry_creation_rechecks_available_funds(entry_api, entry_proposal):
