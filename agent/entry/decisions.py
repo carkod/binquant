@@ -16,11 +16,19 @@ class StopAnchor(BaseModel):
     open_time_ms: int = Field(gt=0)
 
 
+class PaperEntryAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    score: int = Field(ge=0, le=100, strict=True)
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class EntryDecision(DecisionRationale):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     action: Literal["HOLD", "ENTER"]
     score: int = Field(ge=0, le=100)
+    paper_assessment: PaperEntryAssessment | None = None
     entry_mode: Literal["immediate", "conditional_limit"] | None
     entry_price: float | None = Field(gt=0)
     entry_expires_at: int | None = Field(

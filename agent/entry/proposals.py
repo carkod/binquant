@@ -43,6 +43,8 @@ class EntryProposal(BaseModel):
     score_breakdown: dict[str, dict[str, int]] = Field(default_factory=dict)
     scoring_revision: str | None = None
     baseline_score: int | None = Field(default=None, ge=0, le=100)
+    baseline_paper_score: int | None = Field(default=None, ge=0, le=100)
+    model_score_reason: str | None = Field(default=None, max_length=500)
     decision_provenance: DecisionProvenance | None = None
     gate_analysis: list[str] = Field(default_factory=list)
     paper: bool = False
@@ -278,15 +280,22 @@ def entry_message_text(
         f'<a href="{escape(link, quote=True)}">{dashboard_label}</a>',
         *(
             ["", *[f"• {escape(line)}" for line in proposal.gate_analysis]]
-            if proposal.gate_analysis and not proposal.score_breakdown
+            if proposal.gate_analysis
+            and not (proposal.score_breakdown or proposal.model_score_reason)
             else []
         ),
     ]
-    if proposal.score_breakdown:
+    if proposal.score_breakdown or proposal.model_score_reason:
         points = [
             f"• {escape(name)} · {item['earned']}/{item['possible']}"
             for name, item in proposal.score_breakdown.items()
         ]
+        if proposal.model_score_reason:
+            points.append(f"• Model assessment · {escape(proposal.model_score_reason)}")
+            if proposal.baseline_paper_score is not None:
+                points.append(
+                    f"• Rule-based paper score · {proposal.baseline_paper_score}/100"
+                )
         details = [f"• {escape(line)}" for line in proposal.gate_analysis]
         lines.extend(
             [
