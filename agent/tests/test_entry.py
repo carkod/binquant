@@ -1976,9 +1976,7 @@ def test_published_entry_schema_matches_validation_contract():
 
     schema = EntryDecision.model_json_schema()
     # Codex's structured output requires every key, including nullable fields.
-    schema["required"].insert(
-        schema["required"].index("entry_price") + 1, "entry_expires_at"
-    )
+    schema["required"] = list(schema["properties"])
     assert json.loads((AGENT_DIR / "entry/response.schema.json").read_text()) == schema
 
 

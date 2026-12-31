@@ -32,6 +32,7 @@ from agent.entry.rules import (
     ENTRY_SCORING_REVISION,
     MIN_ENTRY_SCORE,
     PAPER_ENTRY_SCORING_REVISION,
+    PAPER_MODEL_SCORING_REVISION,
     PULLBACK_CONFIRMATION_SECONDS,
     entry_breadth,
     entry_btc_trend,
@@ -1021,23 +1022,42 @@ async def open_paper_entry(
         else:
             proposal = await asyncio.to_thread(paper_copy, paper.api, live)
         breakdown = paper_entry_score_breakdown(proposal.score_breakdown)
-        score = sum(item["earned"] for item in breakdown.values())
+        paper_rule_score = sum(item["earned"] for item in breakdown.values())
+        assessment = decision.paper_assessment
+        score = assessment.score if assessment is not None else paper_rule_score
+        revision = (
+            PAPER_MODEL_SCORING_REVISION
+            if assessment is not None
+            else PAPER_ENTRY_SCORING_REVISION
+        )
         proposal = proposal.model_copy(
             update={
                 "baseline_score": proposal.score,
+                "baseline_paper_score": paper_rule_score
+                if assessment is not None
+                else None,
                 "score": score,
-                "score_breakdown": breakdown,
-                "scoring_revision": PAPER_ENTRY_SCORING_REVISION,
+                "score_breakdown": {} if assessment is not None else breakdown,
+                "scoring_revision": revision,
+                "model_score_reason": assessment.reason
+                if assessment is not None
+                else None,
             }
         )
         evidence = {
             **evidence,
             "baseline_score": proposal.baseline_score,
-            "score": score - breakdown[ENTRY_QUOTE_SCORE_FACTOR]["earned"],
+            "score": score
+            if assessment is not None
+            else score - breakdown[ENTRY_QUOTE_SCORE_FACTOR]["earned"],
             "proposal_score": score,
-            "score_breakdown": breakdown,
-            "scoring_revision": PAPER_ENTRY_SCORING_REVISION,
+            "score_breakdown": proposal.score_breakdown,
+            "scoring_revision": revision,
         }
+        if assessment is not None:
+            evidence["baseline_paper_score"] = paper_rule_score
+            evidence["baseline_paper_score_breakdown"] = breakdown
+            evidence["paper_assessment"] = assessment.model_dump()
         status = await open_bot(
             paper.config,
             paper.api,
@@ -1169,6 +1189,14 @@ async def submit_entry(
         # After the live work, so that paper never delays it.
         if paper is None or not paper_open or decision.action != "ENTER":
             return result
+        if provenance is not None and decision.paper_assessment is None:
+            return {
+                **result,
+                "paper": {
+                    "status": "not-opened",
+                    "reason": "Model paper score unavailable",
+                },
+            }
         telegram = await paper.notifier()
         outcome = await open_paper_entry(
             paper,

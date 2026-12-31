@@ -51,6 +51,11 @@ have both.
   "limit": 200, "offset": 0})` and page with `offset`.
 - To compare live and paper, use pairs with the same symbol and decision time.
   Show the difference in order size.
+- For `paper-model-v1`, compare the saved model `score` with
+  `baseline_paper_score` for the same paper trades. Group by model and
+  reasoning effort. The model score has no gate-point breakdown. Use
+  `baseline_paper_score_breakdown` from the matching paper assessment for
+  a separate analysis of the rule-based factors.
 
 ## Compare entry decision models
 

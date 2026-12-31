@@ -1,5 +1,28 @@
 {
   "$defs": {
+    "PaperEntryAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "score": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Score",
+          "type": "integer"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "score",
+        "reason"
+      ],
+      "title": "PaperEntryAssessment",
+      "type": "object"
+    },
     "StopAnchor": {
       "additionalProperties": false,
       "properties": {
@@ -61,6 +84,17 @@
       "minimum": 0,
       "title": "Score",
       "type": "integer"
+    },
+    "paper_assessment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PaperEntryAssessment"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "entry_mode": {
       "anyOf": [
@@ -157,6 +191,7 @@
     "reason",
     "action",
     "score",
+    "paper_assessment",
     "entry_mode",
     "entry_price",
     "entry_expires_at",

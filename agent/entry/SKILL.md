@@ -120,12 +120,11 @@ and Telegram delivery do not stop the paper bot. The paper order size is the
 paper `base_order_size`. An open paper bot for the symbol, or the paper
 `max_active_autotrade_bots` limit, stops a new paper bot only.
 
-Paper proposals save the live baseline score alongside a separate 100-point
-scorecard. It awards 4 points for two flow confirmations and 4 more for three
-or more, 6 for quote proximity, and 16 for low 15m crossings. Use these weights
-for paper-only candidate ordering and reporting. The model still makes one
-decision per candidate using the shared assessment. The baseline controls
-eligibility and leverage so the score comparison uses the same sizing rules.
+For paper-eligible candidates, the model assigns an independent score from 0 to
+100 with a reason. The paper proposal and notice use that score and save the
+existing paper scorecard total for comparison. The live baseline still controls
+the shared entry decision's score, eligibility, and sizing. Candidate order
+before the model call still uses the prepared rule scores.
 
 Paper state is in `agent/paper_entry.sqlite3`. Release an unconfirmed paper entry
 with `release --symbol SYMBOL --paper`. Paper notices use `TELEGRAM_BOT_KEY` and

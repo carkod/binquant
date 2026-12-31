@@ -21,6 +21,9 @@ from pybinbot import (
 
 from agent.api.paper import PaperBinbotApi, PaperBook, PaperProductionApi
 from agent.entry import worker
+from agent.entry.decisions import PaperEntryAssessment
+from agent.entry.proposals import EntryProposal, entry_message_text
+from agent.entry.rules import paper_entry_score_breakdown
 from agent.shared import decision_runner
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import bot as bot
@@ -150,8 +153,9 @@ async def test_paper_takes_the_entry_that_live_cannot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model_score", [True, False])
 async def test_paper_copies_the_live_decision_at_the_paper_order_size(
-    live, paper, config, monkeypatch
+    live, paper, config, monkeypatch, model_score
 ):
     api, store = live
     [row] = await worker.prepare_entries(api, store, paper=paper)
@@ -163,14 +167,22 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
     telegram = AsyncMock()
     monkeypatch.setattr(worker.PaperNotifier, "send_message", AsyncMock())
 
+    paper_assessment = (
+        PaperEntryAssessment(score=31, reason="Thin tape weakens the setup.")
+        if model_score
+        else None
+    )
     await worker.submit_entry(
         config,
         api,
         store,
         telegram,
         SYMBOL,
-        decision().model_copy(update={"score": score}),
+        decision().model_copy(
+            update={"score": score, "paper_assessment": paper_assessment}
+        ),
         paper=paper,
+        provenance=decision_runner.decision_provenance() if model_score else None,
     )
 
     live_terms = api.open_entry.call_args.args[0]
@@ -186,27 +198,39 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
         )
 
     assert live_proposal["scoring_revision"] == "entry-v6"
-    assert paper_proposal["scoring_revision"] == "entry-v6-paper-v1"
     assert paper_proposal["baseline_score"] == live_proposal["score"]
     baseline = live_proposal["score_breakdown"]
-    paper_scores = paper_proposal["score_breakdown"]
     assert sum(factor["possible"] for factor in baseline.values()) == 100
-    assert sum(factor["possible"] for factor in paper_scores.values()) == 100
-    assert paper_scores["Flow agreement"] == {
-        "earned": min(baseline["Flow agreement"]["earned"], 8),
-        "possible": 8,
-    }
-    assert paper_scores["15m crossings"] == {
-        "earned": 16 if baseline["15m crossings"]["earned"] else 0,
-        "possible": 16,
-    }
-    assert paper_scores["Entry quote proximity"] == {
-        "earned": 6 if baseline["Entry quote proximity"]["earned"] else 0,
-        "possible": 6,
-    }
-    assert paper_proposal["score"] == sum(
-        factor["earned"] for factor in paper_scores.values()
+    rule_score = sum(
+        factor["earned"] for factor in paper_entry_score_breakdown(baseline).values()
     )
+    if model_score:
+        assert paper_proposal["scoring_revision"] == "paper-model-v1"
+        assert paper_proposal["score"] == 31
+        assert paper_proposal["baseline_paper_score"] == rule_score
+        assert paper_proposal["score_breakdown"] == {}
+        assert paper_proposal["model_score_reason"] == "Thin tape weakens the setup."
+        notice = entry_message_text(
+            paper.config, EntryProposal.model_validate(paper_proposal)
+        )
+        assert "<b>Score</b>: 31/100" in notice.splitlines()[1]
+        details = notice.split("<blockquote expandable>", 1)[1]
+        assert "Thin tape weakens the setup." in details
+        assert f"Rule-based paper score · {rule_score}/100" in details
+        assert (
+            paper_proposal["decision_provenance"]
+            == decision_runner.decision_provenance().model_dump()
+        )
+    else:
+        assert paper_proposal["scoring_revision"] == "entry-v6-paper-v1"
+        assert paper_proposal["score"] == rule_score
+        assert (
+            sum(
+                factor["possible"]
+                for factor in paper_proposal["score_breakdown"].values()
+            )
+            == 100
+        )
     paper.api.entry_parameters.assert_not_called()
     assert store.entry_risk_budget(live_id) == 1.5
     assert store.entry_risk_budget(paper_id) is None
