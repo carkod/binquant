@@ -117,8 +117,8 @@ When the paper autotrade settings have `autotrade` on, each ENTER decision also
 opens a paper bot. The model is called one time for each candidate, and the live
 and paper bots use the same decision. The live autotrade switch, live funds,
 an open live bot, the live loss cap and live Telegram delivery do not stop
-the paper bot. The paper order size is the
-paper `base_order_size`. An open paper bot for the symbol, or the paper
+the paper bot. Paper entries use the paper `base_order_size`. An open paper bot
+for the symbol, or the paper
 `max_active_autotrade_bots` limit, stops a new paper bot only.
 
 For paper-eligible candidates, the model assigns an independent score from 0 to
@@ -164,6 +164,30 @@ each background model call, check the live autotrade switch and whether availabl
 funds cover the configured margin. A live hold still allows paper-eligible
 candidates to be assessed. The worker refreshes the destination account's
 autotrade settings before creating a bot and again before activating it.
+Before delivery, use the account base order size as margin and check that it
+covers at least one contract lot at the selected leverage. Telegram shows
+the margin and estimated price-move loss at the initial stop. The worker
+rechecks the live quote against the entry plan before creation and activation.
+Binbot can buy fewer contracts when its limit is worse than the planned
+entry. The exit worker uses the 1.50 USDT or USDC budget in `agent/api/constants.py`
+when checking later stop widening.
+Each cycle also reads the latest weekly research report from Binbot's public
+`/charts/weekly-report` endpoint through `ProductionApi.weekly_report`. A
+listed symbol earns 2 points for a stronger long candidate or 1 for another
+long candidate. A missing, unreadable or stale report (more than 7 days old)
+earns no points. Scores start at zero. The six-hour 15m crossing count can earn
+13 points, the Market breadth factor 14, and aligned live price five.
+Book pressure can earn nine points. Supporting tape earns eight points with at
+least 20 trades over at least 60 seconds, or two points for a thinner sample.
+Symbol CVD can earn three.
+Open interest comes from 5m points in each candidate's
+market snapshot (KuCoin's history, or the local samples on Hyperliquid), with the live level from the contract. It is the fourth flow
+vote and earns three points when the latest 5m change is positive and faster
+than the one before, the same 5m candle moved in the entry direction, and the
+live level has not fallen below the latest point. The mandatory flow agreement
+needs two of four votes: book pressure, tape, CVD and open interest.
+Flow agreement earns four points at two supporting votes and 16 points at
+three or four supporting votes.
 Each cycle shares the latest two completed hourly BTC futures candles of the
 exchange.
 The Market breadth factor earns 14 points when the BTC close-to-close move
