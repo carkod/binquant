@@ -40,6 +40,11 @@ class PaperBinbotApi(HyperliquidBinbotApi):
     deactivate_bot = BinbotApi.deactivate_paper_bot
     get_autotrade_settings = BinbotApi.get_paper_autotrade_settings
 
+    def get_active_pairs(self, collection_name="bots") -> list[str]:
+        if collection_name != "bots":
+            raise ValueError("Only the bots collection is supported")
+        return self.get_paper_active_pairs()
+
     def get_bot(self, bot_id: str) -> BotModel:
         # pybinbot has no typed read of one paper bot.
         response = self.request(url=f"{self.bb_paper_trading_url}/{bot_id}")

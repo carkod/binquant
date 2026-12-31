@@ -401,15 +401,20 @@ class ProductionApi:
         """Result already booked on the live position. Negative is a cost."""
         return float(position.realised_pnl)
 
-    def _entry_settings(self) -> AutotradeSettingsSchema:
+    def _entry_settings_with_capacity(self) -> AutotradeSettingsSchema:
         with production_errors("entry settings read"):
             settings = self.client.get_autotrade_settings()
         self._require_entry_settings(settings)
+        with production_errors("entry capacity read"):
+            occupied = len(self.client.get_active_pairs())
+        limit = settings.max_active_autotrade_bots
+        if occupied >= limit:
+            raise EntryRiskHold(f"Active bot limit reached ({occupied}/{limit})")
         return settings
 
     def entry_required_margin(self) -> float:
         """Read the same unleveraged margin used by entry_parameters."""
-        margin = self._entry_settings().base_order_size
+        margin = self._entry_settings_with_capacity().base_order_size
         if not isfinite(margin) or margin <= 0:
             raise ValueError("Entry margin must be positive and finite")
         return float(margin)
@@ -482,7 +487,7 @@ class ProductionApi:
             raise ValueError("This symbol already has an active or pending bot")
         if position.current_qty is None or position.current_qty != 0:
             raise ValueError("A confirmed flat exchange position is required")
-        self._entry_settings()
+        self._entry_settings_with_capacity()
         if validate_risk is not None:
             validate_risk()
         if expires_at <= time():
@@ -530,7 +535,7 @@ class ProductionApi:
                 raise ValueError(
                     "Entry expired after creation; inactive bot retained for inspection"
                 )
-            self._entry_settings()
+            self._entry_settings_with_capacity()
             if validate_risk is not None:
                 validate_risk()
             if expires_at <= time():

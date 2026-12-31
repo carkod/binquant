@@ -268,6 +268,7 @@ def entry_api(bot):
         price_significant_figures=None,
     )
     api.client.get_bots.return_value = []
+    api.client.get_active_pairs.return_value = []
     api.client.get_futures_position.return_value = SimpleNamespace(current_qty=0)
     api.client.get_available_fiat.return_value = 100
     p = api.entry_parameters(
@@ -625,6 +626,43 @@ def test_entry_activation_rechecks_autotrade_after_creation(entry_api, entry_pro
     with pytest.raises(UnconfirmedWriteError):
         entry_api.open_entry(
             entry_proposal.parameters, entry_proposal.expires_at, disable_after_create
+        )
+
+    entry_api.client.create_bot.assert_called_once()
+    entry_api.client.activate_bot.assert_not_called()
+
+
+@pytest.mark.parametrize("occupied,limit", [(0, 0), (1, 1), (2, 1)])
+def test_entry_is_held_at_or_above_bot_capacity(
+    entry_api, entry_proposal, occupied, limit
+):
+    entry_api.client.get_autotrade_settings.return_value.max_active_autotrade_bots = (
+        limit
+    )
+    entry_api.client.get_active_pairs.return_value = [
+        f"OTHER{index}USDTM" for index in range(occupied)
+    ]
+
+    message = f"Active bot limit reached ({occupied}/{limit})"
+    with pytest.raises(EntryRiskHold) as preparation:
+        entry_api.entry_required_margin()
+    assert str(preparation.value) == message
+    with pytest.raises(EntryRiskHold) as creation:
+        entry_api.open_entry(
+            entry_proposal.parameters, entry_proposal.expires_at, Mock()
+        )
+    assert str(creation.value) == message
+    entry_api.client.create_bot.assert_not_called()
+    entry_api.client.activate_bot.assert_not_called()
+
+
+def test_entry_activation_rechecks_capacity_after_creation(entry_api, entry_proposal):
+    def fill_last_slot(_bot_id):
+        entry_api.client.get_active_pairs.return_value = ["OTHERUSDTM"]
+
+    with pytest.raises(UnconfirmedWriteError):
+        entry_api.open_entry(
+            entry_proposal.parameters, entry_proposal.expires_at, fill_last_slot
         )
 
     entry_api.client.create_bot.assert_called_once()

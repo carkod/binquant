@@ -160,10 +160,12 @@ and possible for each scoring factor, with brief supporting observations. Full
 reasoning remains in SQLite.
 Each cycle validates and saves the latest fastest-mover ranking to preserve
 continuity, even while live entries are held. Before candidate preparation and
-each background model call, check the live autotrade switch and whether available
-funds cover the configured margin. A live hold still allows paper-eligible
-candidates to be assessed. The worker refreshes the destination account's
-autotrade settings before creating a bot and again before activating it.
+each background model call, check the live autotrade switch, bot capacity, and
+available margin. Active and pending bots reported by Binbot count toward
+`max_active_autotrade_bots`. At the limit, a live hold still allows
+paper-eligible candidates to be assessed. The worker refreshes the destination
+account's autotrade settings and capacity before creating a bot and again
+before activating it.
 Before delivery, use the account base order size as margin and check that it
 covers at least one contract lot at the selected leverage. Telegram shows
 the margin and estimated price-move loss at the initial stop. The worker
