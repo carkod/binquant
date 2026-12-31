@@ -69,7 +69,7 @@ steps; the background worker uses the same preparation and decision functions.
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
    within three minutes of preparation and before its `eligible_until`.
-   Prepare fresh evidence if it expires. The shared runner uses GPT-6 Luna
+   Prepare fresh evidence if it expires. The shared runner uses GPT-6.2 Sol
    with medium reasoning and validates the decision before submission.
 4. Summarize the side, prices, rationale, unavailable context and any returned
    dashboard link. Telegram delivery follows the account setting. Eligible

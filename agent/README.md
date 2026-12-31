@@ -259,7 +259,7 @@ held, and each open paper bot gets one exit assessment in each 15-minute cycle.
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6-luna` with medium reasoning for scheduled and
+The shared runner uses `gpt-6.2-sol` with medium reasoning for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence

@@ -493,7 +493,7 @@ async def test_codex_returns_validated_json_without_service_secrets_or_shell_acc
     assert args[args.index("--sandbox") + 1] == "read-only"
     assert args[args.index("--disable") + 1] == "shell_tool"
     assert "--output-schema" in args
-    assert args[args.index("--model") + 1] == "gpt-6-luna"
+    assert args[args.index("--model") + 1] == "gpt-6.2-sol"
     assert 'model_reasoning_effort="medium"' in args
 
 
