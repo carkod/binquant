@@ -41,7 +41,7 @@ For "stop entry-strategies" or "stop running this skill", run
 `uv run python -m agent.entry.main stop`. This leaves exit assessments and target checks running. A request to stop both skills stops both schedules.
 
 The local scheduler uses a macOS launchd job or a Linux systemd user timer. Each
-run uses the installed, logged-in Codex CLI to decide from fresh prepared
+run uses the installed Claude Code CLI to decide from fresh prepared
 evidence. Preparation first reads Binbot's active symbols; a ranked candidate
 that is not one (inactive, delisted, scheduled for delisting, pre-market or in
 cooldown) is held before any market data is read for it. Candidates are taken
@@ -69,8 +69,8 @@ steps; the background worker uses the same preparation and decision functions.
    prepared score, keeping the original order for ties.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
    within three minutes of preparation and before its `eligible_until`.
-   Prepare fresh evidence if it expires. The shared runner uses GPT-6.2 Sol
-   with medium reasoning and validates the decision before submission.
+   Prepare fresh evidence if it expires. The shared runner uses Claude Opus 5.6
+   with medium effort and validates the decision before submission.
 4. Summarize the side, prices, rationale, unavailable context and any returned
    dashboard link. Telegram delivery follows the account setting. Eligible
    entries are created and activated after production checks.

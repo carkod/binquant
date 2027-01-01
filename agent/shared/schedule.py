@@ -277,8 +277,8 @@ def start_schedule(
     symbol: str | None = None,
     bot_id: UUID | None = None,
 ) -> dict:
-    if which("codex") is None:
-        raise RuntimeError("Install and log in to the Codex CLI first")
+    if which("claude") is None:
+        raise RuntimeError("Install the Claude Code CLI first")
     if Config().has_environment_overrides:
         raise RuntimeError(
             "Background schedules read binquant env files; save shell overrides in .env or .env.local first"

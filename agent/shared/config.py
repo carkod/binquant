@@ -47,6 +47,8 @@ class Config:
     environment: str
     # The legacy Binquant bot, which carries the paper notices. Optional.
     paper_telegram_token: str = field(repr=False)
+    # Optional: without it, the Claude CLI uses its own saved login.
+    claude_api_key: str = field(repr=False)
     bot_page: str = field(init=False, default="bots/futures/edit")
     has_environment_overrides: bool = field(
         init=False, default=False, repr=False, compare=False
@@ -217,6 +219,7 @@ class Config:
             "hyperliquid_wallet": values.get("HYPERLIQUID_WALLET", "").strip(),
             "environment": environment,
             "paper_telegram_token": values.get("TELEGRAM_BOT_KEY", ""),
+            "claude_api_key": values.get("CLAUDE_API_KEY", ""),
         }
 
     @staticmethod

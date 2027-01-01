@@ -16,7 +16,7 @@ flowchart TD
     Exit --> Store
     Store --> ExitDB["state.sqlite3 — exit proposals and decisions"]
     Exit -->|proposals| Delivery
-    Codex["Codex /panic and /take-profit"] --> Commands["exit/commands.py"]
+    Commandline["Codex or Claude Code /panic and /take-profit"] --> Commands["exit/commands.py"]
     Commands -->|deactivate or edit/activate bot| Shared
     Exit -->|guarded model take profit| Commands
     Entry -->|open bot| Shared
@@ -54,10 +54,12 @@ Use these commands to run the local skills.
 symbol or bot UUID in the request does not narrow it. To restrict it, say so
 explicitly, for example "only FOLKSUSDTM".
 
-Run `/panic SYMBOL` or `/panic UUID` in Codex to close the selected managed bot
+Run `/panic SYMBOL` or `/panic UUID` in Codex or Claude Code to close the selected managed bot
 immediately. Run `/take-profit UUID --break-even`, `--price PRICE` or
-`--percent PERCENT` to disable trailing and save a fixed take profit. Thin Codex
-slash-command routers under `.agents/skills` point to the exit workflow.
+`--percent PERCENT` to disable trailing and save a fixed take profit. Thin
+slash-command routers under `.agents/skills` point to the exit workflow. Claude
+Code finds them through the links in `.claude/skills`, which also holds the routers
+for `/entry-strategies` and `/exit-params`.
 
 The corresponding terminal commands are:
 
@@ -108,8 +110,9 @@ Telegram shows the mode, limit or quote reference, and estimated stop. Both
 modes calculate the final stop from the actual fill and saved stop percentage.
 
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
-installed Codex CLI logged in with `codex login`, and this computer awake and
-online. Linux timers can continue after logout when user lingering is enabled,
+installed Claude Code CLI, and this computer awake and online. The CLI uses
+`CLAUDE_API_KEY` from the checkout's `.env` (Claude Platform billing). Without that
+key it uses the login from `claude auth login`. Linux timers can continue after logout when user lingering is enabled,
 and catch up one missed run after the host resumes. They cannot assess while
 the host is asleep. Both schedulers use the existing prompt, schema, production
 client and decision validation. Overlapping runs are skipped; expired evidence
@@ -120,7 +123,10 @@ are never retried). An assessment stops after 10 minutes and is recorded as
 `AssessmentTimeout`, the process then exits without waiting for worker threads,
 and a watchdog ends it after 11 minutes if even that fails. The systemd unit also
 sets `TimeoutStartSec`; an installed unit keeps its old text until the schedule
-is restarted with `unwatch` then `watch`.
+is restarted with `unwatch` then `watch`. A schedule also keeps the `PATH` of the
+shell that started it. After you install or move the Claude Code CLI, stop each
+schedule and start it again from a shell that finds `claude`; a service restart or
+the "Agent deployment" workflow does not update the `PATH`.
 
 Each workflow also writes `agent/runtime/logs/entry.log` or `exit.log`: run
 start and finish with request counts, and every retried, failed, cancelled or
@@ -259,7 +265,7 @@ held, and each open paper bot gets one exit assessment in each 15-minute cycle.
 
 ## Assessment models and input size
 
-The shared runner uses `gpt-6.2-sol` with medium reasoning for scheduled and
+The shared runner uses `claude-opus-5-6` with medium effort for scheduled and
 single-run entry and exit decisions. Python calculates gates and scores
 and validates all production writes. Model input uses `columns`/`rows` tables
 to remove duplicated position fields and repeated record keys. Full evidence

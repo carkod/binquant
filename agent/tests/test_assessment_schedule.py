@@ -31,7 +31,7 @@ def scheduled(tmp_path, monkeypatch):
     monkeypatch.setattr(
         schedule, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
     )
-    monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
+    monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/claude")
     monkeypatch.setattr(
         schedule,
         "Config",
@@ -261,7 +261,7 @@ def test_linux_watch_installs_persistent_systemd_user_timer(tmp_path, monkeypatc
         "sys",
         SimpleNamespace(platform="linux", executable=sys.executable),
     )
-    monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/codex")
+    monkeypatch.setattr(schedule, "which", lambda _: "/usr/local/bin/claude")
     monkeypatch.setattr(
         schedule,
         "Config",
@@ -468,33 +468,72 @@ def hold(workflow):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("workflow", ["entry", "exit"])
-async def test_codex_returns_validated_json_without_service_secrets_or_shell_access(
+async def test_claude_returns_validated_json_without_service_secrets_or_tools(
     tmp_path, monkeypatch, workflow
 ):
     path = prepared_file(tmp_path)
-    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
     monkeypatch.setenv("SERVICE_PASSWORD", "private-password")
+    monkeypatch.setenv("USER", "trader")
+    monkeypatch.setenv("CLAUDE_API_KEY", "staging-key")
     captured: dict[str, Any] = {}
 
     async def launch(*args, **kwargs):
         captured.update(arguments=args, options=kwargs)
-        Path(args[args.index("--output-last-message") + 1]).write_text(
-            hold(workflow).model_dump_json()
-        )
+        output = json.dumps(
+            {
+                "is_error": False,
+                "structured_output": hold(workflow).model_dump(mode="json"),
+            }
+        ).encode()
         return SimpleNamespace(
-            returncode=0, communicate=AsyncMock(return_value=(None, None))
+            returncode=0, communicate=AsyncMock(return_value=(output, None))
         )
 
     monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
     result = await decision_runner.decide_from_evidence(workflow, path)
     assert result == hold(workflow)
     assert "SERVICE_PASSWORD" not in captured["options"]["env"]
+    # Without the user name, macOS cannot find the saved login.
+    assert captured["options"]["env"]["USER"] == "trader"
+    assert captured["options"]["env"]["ANTHROPIC_API_KEY"] == "staging-key"
     args = captured["arguments"]
-    assert args[args.index("--sandbox") + 1] == "read-only"
-    assert args[args.index("--disable") + 1] == "shell_tool"
-    assert "--output-schema" in args
-    assert args[args.index("--model") + 1] == "gpt-6.2-sol"
-    assert 'model_reasoning_effort="medium"' in args
+    assert "staging-key" not in args
+    assert args[args.index("--tools") + 1] == ""
+    assert "--safe-mode" in args
+    assert "--strict-mcp-config" in args
+    schema = json.loads(args[args.index("--json-schema") + 1])
+    assert schema["additionalProperties"] is False
+    assert args[args.index("--model") + 1] == "claude-opus-5-6"
+    assert args[args.index("--effort") + 1] == "medium"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"is_error": False, "result": "No structured decision"},
+        {
+            "is_error": True,
+            "structured_output": hold("exit").model_dump(mode="json"),
+        },
+    ],
+)
+async def test_failed_claude_response_is_not_used_as_a_decision(
+    tmp_path, monkeypatch, response
+):
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
+    process = SimpleNamespace(
+        returncode=0,
+        communicate=AsyncMock(return_value=(json.dumps(response).encode(), None)),
+    )
+    monkeypatch.setattr(
+        decision_runner.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(return_value=process),
+    )
+    with pytest.raises(RuntimeError, match="Claude decision failed"):
+        await decision_runner.decide_from_evidence("exit", prepared_file(tmp_path))
 
 
 @pytest.mark.asyncio
@@ -595,7 +634,7 @@ async def test_model_timeout_terminates_the_process(tmp_path, monkeypatch):
     process = SimpleNamespace(
         returncode=None, communicate=AsyncMock(), kill=Mock(), wait=AsyncMock()
     )
-    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
     monkeypatch.setattr(
         decision_runner.asyncio,
         "create_subprocess_exec",
@@ -1000,13 +1039,17 @@ async def test_scheduled_entry_records_launch_state_on_failure(
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
-    monkeypatch.setattr(decision_runner, "Config", lambda: config)
+    monkeypatch.setattr(
+        decision_runner,
+        "Config",
+        Mock(return_value=config, load_environment_values=Mock(return_value={})),
+    )
     monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
     )
-    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/codex")
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
     launch = AsyncMock(
         return_value=SimpleNamespace(
             returncode=1, communicate=AsyncMock(return_value=(None, None))

@@ -20,6 +20,7 @@ tests/
 # Local-only exit-parameter agent: never part of the service image.
 agent/
 .agents/
+.claude/
 *.md
 !.dockerignore
 !.gitignore

@@ -1975,7 +1975,7 @@ def test_published_entry_schema_matches_validation_contract():
     from agent.shared.config import AGENT_DIR
 
     schema = EntryDecision.model_json_schema()
-    # Codex's structured output requires every key, including nullable fields.
+    # Structured output requires every key, including nullable fields.
     schema["required"] = list(schema["properties"])
     assert json.loads((AGENT_DIR / "entry/response.schema.json").read_text()) == schema
 
