@@ -1,14 +1,15 @@
 name: Agent deployment
-# Updates the production agent checkout. Run manually: a merge must not deploy.
+# The only production deployment: updates the agent checkout on the home server.
+# Run manually: a merge must not deploy.
 on:
   workflow_dispatch:
 
 concurrency:
-  group: staging-pull
+  group: agent-deploy
   cancel-in-progress: false
 
 jobs:
-  staging-pull:
+  agent-deploy:
     name: Agent deployment
     runs-on: ubuntu-latest
     timeout-minutes: 10
