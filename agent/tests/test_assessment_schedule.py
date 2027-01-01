@@ -43,6 +43,11 @@ def scheduled(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture
+def plan_login(monkeypatch):
+    monkeypatch.setattr(decision_runner, "require_plan_login", Mock())
+
+
 @pytest.mark.parametrize("workflow", ["entry", "exit"])
 def test_watch_runs_immediately_every_15_minutes_and_retains_scope(
     scheduled, monkeypatch, workflow
@@ -466,6 +471,7 @@ def hold(workflow):
     )
 
 
+@pytest.mark.usefixtures("plan_login")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("workflow", ["entry", "exit"])
 async def test_claude_returns_validated_json_without_service_secrets_or_tools(
@@ -475,7 +481,7 @@ async def test_claude_returns_validated_json_without_service_secrets_or_tools(
     monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
     monkeypatch.setenv("SERVICE_PASSWORD", "private-password")
     monkeypatch.setenv("USER", "trader")
-    monkeypatch.setenv("CLAUDE_API_KEY", "staging-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "metered-key")
     captured: dict[str, Any] = {}
 
     async def launch(*args, **kwargs):
@@ -486,9 +492,8 @@ async def test_claude_returns_validated_json_without_service_secrets_or_tools(
                 "structured_output": hold(workflow).model_dump(mode="json"),
             }
         ).encode()
-        return SimpleNamespace(
-            returncode=0, communicate=AsyncMock(return_value=(output, None))
-        )
+        captured["communicate"] = AsyncMock(return_value=(output, None))
+        return SimpleNamespace(returncode=0, communicate=captured["communicate"])
 
     monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
     result = await decision_runner.decide_from_evidence(workflow, path)
@@ -496,10 +501,18 @@ async def test_claude_returns_validated_json_without_service_secrets_or_tools(
     assert "SERVICE_PASSWORD" not in captured["options"]["env"]
     # Without the user name, macOS cannot find the saved login.
     assert captured["options"]["env"]["USER"] == "trader"
-    assert captured["options"]["env"]["ANTHROPIC_API_KEY"] == "staging-key"
+    # An API key would bill each decision instead of using the Claude plan.
+    assert "ANTHROPIC_API_KEY" not in captured["options"]["env"]
     args = captured["arguments"]
-    assert "staging-key" not in args
     assert args[args.index("--tools") + 1] == ""
+    # The fixed policy stays apart from the evidence, so that its cache is reused.
+    policy = args[args.index("--system-prompt") + 1]
+    assert policy.startswith(
+        (decision_runner.AGENT_DIR / workflow / "prompt.md").read_text()
+    )
+    sent = json.loads(captured["communicate"].await_args.args[0])
+    assert sent["parameters"]["stop_loss"] == 3
+    assert "captured_at" not in policy
     assert "--safe-mode" in args
     assert "--strict-mcp-config" in args
     schema = json.loads(args[args.index("--json-schema") + 1])
@@ -508,6 +521,7 @@ async def test_claude_returns_validated_json_without_service_secrets_or_tools(
     assert args[args.index("--effort") + 1] == "medium"
 
 
+@pytest.mark.usefixtures("plan_login")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "response",
@@ -629,6 +643,45 @@ async def test_expired_3m_candles_block_a_model_even_with_a_fresh_capture(
     launch.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "returncode,status",
+    [
+        (0, {"loggedIn": True, "authMethod": "console"}),
+        (0, {"loggedIn": True, "authMethod": "api_key"}),
+        (1, {"loggedIn": False, "authMethod": "none"}),
+    ],
+)
+async def test_decision_without_a_plan_login_sends_no_model_request(
+    tmp_path, monkeypatch, returncode, status
+):
+    check = Mock(
+        return_value=SimpleNamespace(returncode=returncode, stdout=json.dumps(status))
+    )
+    launch = AsyncMock()
+    on_launch = Mock()
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "metered-key")
+    monkeypatch.setattr(decision_runner.subprocess, "run", check)
+    monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
+
+    with pytest.raises(decision_runner.ClaudePlanLoginRequired):
+        await decision_runner.decide_from_evidence(
+            "exit", prepared_file(tmp_path), on_launch=on_launch
+        )
+
+    assert "ANTHROPIC_API_KEY" not in check.call_args.kwargs["env"]
+    launch.assert_not_called()
+    on_launch.assert_not_called()
+
+
+def test_plan_login_is_accepted(monkeypatch):
+    status = SimpleNamespace(returncode=0, stdout='{"authMethod": "claude.ai"}')
+    monkeypatch.setattr(decision_runner.subprocess, "run", Mock(return_value=status))
+    decision_runner.require_plan_login("/bin/claude", {}, "/")
+
+
+@pytest.mark.usefixtures("plan_login")
 @pytest.mark.asyncio
 async def test_model_timeout_terminates_the_process(tmp_path, monkeypatch):
     process = SimpleNamespace(
@@ -1011,6 +1064,7 @@ async def test_entry_order_uses_prepared_score_not_decision_score(
     )
 
 
+@pytest.mark.usefixtures("plan_login")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "seconds_left,launched,reason",
@@ -1039,11 +1093,7 @@ async def test_scheduled_entry_records_launch_state_on_failure(
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
-    monkeypatch.setattr(
-        decision_runner,
-        "Config",
-        Mock(return_value=config, load_environment_values=Mock(return_value={})),
-    )
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(
