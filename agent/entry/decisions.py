@@ -16,11 +16,45 @@ class StopAnchor(BaseModel):
     open_time_ms: int = Field(gt=0)
 
 
-class PaperEntryAssessment(BaseModel):
+class ModelReason(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    score: int = Field(ge=0, le=100, strict=True)
-    reason: str = Field(min_length=1, max_length=500)
+    supports: bool = Field(strict=True)
+    note: str = Field(min_length=1, max_length=80)
+
+
+class ModelReasons(BaseModel):
+    """The same questions for every entry, so that scores can be compared."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    trend: ModelReason = Field(title="Trend")
+    momentum: ModelReason = Field(title="Momentum")
+    order_flow: ModelReason = Field(title="Order flow")
+    open_interest: ModelReason = Field(title="Open interest")
+    market: ModelReason = Field(title="Market")
+    liquidity: ModelReason = Field(title="Liquidity")
+    entry_timing: ModelReason = Field(title="Entry timing")
+    stop: ModelReason = Field(title="Stop")
+    reward: ModelReason = Field(title="Reward")
+    clean_price_action: ModelReason = Field(title="Clean price action")
+
+    def labelled(self) -> list[tuple[str, ModelReason]]:
+        return [
+            (field.title or name, getattr(self, name))
+            for name, field in type(self).model_fields.items()
+        ]
+
+    @property
+    def supporting(self) -> int:
+        return sum(reason.supports for _, reason in self.labelled())
+
+
+class ModelEntryAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reasons: ModelReasons
+    reason: str = Field(min_length=1, max_length=300)
 
 
 class EntryDecision(DecisionRationale):
@@ -28,7 +62,7 @@ class EntryDecision(DecisionRationale):
 
     action: Literal["HOLD", "ENTER"]
     score: int = Field(ge=0, le=100)
-    paper_assessment: PaperEntryAssessment | None = None
+    model_assessment: ModelEntryAssessment | None = None
     entry_mode: Literal["immediate", "conditional_limit"] | None
     entry_price: float | None = Field(gt=0)
     entry_expires_at: int | None = Field(

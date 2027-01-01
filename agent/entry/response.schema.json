@@ -1,26 +1,104 @@
 {
   "$defs": {
-    "PaperEntryAssessment": {
+    "ModelEntryAssessment": {
       "additionalProperties": false,
       "properties": {
-        "score": {
-          "maximum": 100,
-          "minimum": 0,
-          "title": "Score",
-          "type": "integer"
+        "reasons": {
+          "$ref": "#/$defs/ModelReasons"
         },
         "reason": {
-          "maxLength": 500,
+          "maxLength": 300,
           "minLength": 1,
           "title": "Reason",
           "type": "string"
         }
       },
       "required": [
-        "score",
+        "reasons",
         "reason"
       ],
-      "title": "PaperEntryAssessment",
+      "title": "ModelEntryAssessment",
+      "type": "object"
+    },
+    "ModelReason": {
+      "additionalProperties": false,
+      "properties": {
+        "supports": {
+          "title": "Supports",
+          "type": "boolean"
+        },
+        "note": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "supports",
+        "note"
+      ],
+      "title": "ModelReason",
+      "type": "object"
+    },
+    "ModelReasons": {
+      "additionalProperties": false,
+      "description": "The same questions for every entry, so that scores can be compared.",
+      "properties": {
+        "trend": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Trend"
+        },
+        "momentum": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Momentum"
+        },
+        "order_flow": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Order flow"
+        },
+        "open_interest": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Open interest"
+        },
+        "market": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Market"
+        },
+        "liquidity": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Liquidity"
+        },
+        "entry_timing": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Entry timing"
+        },
+        "stop": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Stop"
+        },
+        "reward": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Reward"
+        },
+        "clean_price_action": {
+          "$ref": "#/$defs/ModelReason",
+          "title": "Clean price action"
+        }
+      },
+      "required": [
+        "trend",
+        "momentum",
+        "order_flow",
+        "open_interest",
+        "market",
+        "liquidity",
+        "entry_timing",
+        "stop",
+        "reward",
+        "clean_price_action"
+      ],
+      "title": "ModelReasons",
       "type": "object"
     },
     "StopAnchor": {
@@ -85,16 +163,8 @@
       "title": "Score",
       "type": "integer"
     },
-    "paper_assessment": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/PaperEntryAssessment"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
+    "model_assessment": {
+      "$ref": "#/$defs/ModelEntryAssessment"
     },
     "entry_mode": {
       "anyOf": [
@@ -191,7 +261,7 @@
     "reason",
     "action",
     "score",
-    "paper_assessment",
+    "model_assessment",
     "entry_mode",
     "entry_price",
     "entry_expires_at",

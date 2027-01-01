@@ -794,7 +794,7 @@ def test_wider_proposal_still_requires_fresh_evidence_and_valid_trailing_values(
     )
     now = time()
     with pytest.raises(ValueError, match="too old"):
-        decision_proposal(bot, decision, now - 181, now)
+        decision_proposal(bot, decision, now - 301, now)
     invalid = decision.model_copy(
         update={
             "parameters": ExitParameters(

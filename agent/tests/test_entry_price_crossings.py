@@ -13,6 +13,7 @@ from agent.entry.proposals import gate_description
 from agent.entry.rules import price_crossing_quality, stop_anchor_issue
 from agent.shared import decision_runner
 from agent.shared.context import has_recent_candles
+from agent.shared.models import MarketObservation
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import config as config
 from agent.tests.test_agent_runtime import (
@@ -118,6 +119,8 @@ def preparation(tmp_path, monkeypatch, counts, *, remove=(), public_fallback=Fal
     for minutes, index in remove:
         del market.sources[f"candles_{minutes}"].data[index]
     api.market_snapshot.return_value = market
+    # The early check must give the same result as the full preparation.
+    api.entry_screen.side_effect = lambda _pair: api.market_snapshot.return_value
     mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
     set_exchange_position(api, SYMBOL, 0)
     api.client.get_fastest_movers.return_value = entry_snapshot(rising=(SYMBOL,))
@@ -588,3 +591,54 @@ async def test_runner_sends_no_telegram_notice_for_a_crossing_hold(
     assert results == [row]
     telegram.send_message.assert_not_awaited()
     decide.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["crossings", "trend"])
+async def test_a_weak_candidate_is_rejected_before_the_full_market_read(
+    tmp_path, monkeypatch, failure
+):
+    """The exchange's request limit is the slowest part of a run."""
+    api, store = preparation(
+        tmp_path,
+        monkeypatch,
+        {15: 4} if failure == "crossings" else {},
+        public_fallback=True,
+    )
+    api.market_candle_fallbacks.return_value = {}
+    screened = api.market_snapshot.return_value
+    if failure == "trend":
+        rows = screened.sources["candles_15"].data
+        rows[-1][4] = rows[-4][1] - 0.1
+    api.entry_screen.side_effect = lambda _pair: screened
+
+    [result] = await worker.prepare_entries(api, store)
+
+    assert result["status"] == "held"
+    assert any(
+        ("4 >= 4" if failure == "crossings" else "completed 15m candle sequence")
+        in reason
+        for reason in result["reason"]
+    )
+    api.market_snapshot.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_screened_candles_are_reused_unless_their_read_failed(
+    tmp_path, monkeypatch, failed
+):
+    api, store = preparation(tmp_path, monkeypatch, {}, public_fallback=True)
+    api.market_candle_fallbacks.return_value = {}
+    screened = api.market_snapshot.return_value.model_copy(deep=True)
+    if failed:
+        screened.sources["candles_15"] = MarketObservation(
+            observed_at=STAMP, error="Timeout"
+        )
+    api.entry_screen.side_effect = lambda _pair: screened
+
+    [result] = await worker.prepare_entries(api, store)
+
+    assert result["status"] == "ready"
+    known = api.market_snapshot.call_args.kwargs.get("known", {})
+    assert set(known) == (set() if failed else {"candles_15"})

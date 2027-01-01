@@ -28,7 +28,7 @@ class ExitDecision(DecisionRationale):
     )
 
     timeframes: list[str] = Field(min_length=1, max_length=5)
-    action: Literal["HOLD", "UPDATE", "TAKE_PROFIT"]
+    action: Literal["HOLD", "UPDATE", "TAKE_PROFIT", "CLOSE"]
     parameters: ExitParameters
     target_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 

@@ -141,3 +141,34 @@ async def send_assessed_take_profit_notice(
         lines.append(f"Error: {escape(result['error'])}")
     lines.append(f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>')
     await send_html_message(bot, config.chat_id, "\n".join(lines), None)
+
+
+async def send_assessed_close_notice(
+    bot: Notifier, config: Config, result: dict, position: Position, reason: str
+) -> None:
+    """Report a close that the model decided, or why it is not confirmed."""
+    link = config.bot_dashboard_url(result["bot_id"])
+    closed = result["status"] == "closed"
+    lines = [
+        "<b>✅ BOT CLOSED · model decision</b>"
+        if closed
+        else "<b>⚠️ CLOSE NOT SENT · the bot will be reviewed again</b>"
+        if result["status"] == "rejected"
+        else "<b>⚠️ CLOSE NOT CONFIRMED · inspect before retrying</b>",
+        f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(result["symbol"])}</a> · {position.value.upper()}</b>',
+        "",
+        "• <b>Action</b>: position closed at market"
+        if closed
+        else f"• <b>Action</b>: market close {escape(result['status'])}",
+        *(
+            [f"• <b>Error</b>: {escape(result['error'])}"]
+            if result.get("error")
+            else []
+        ),
+        f'<a href="{escape(link, quote=True)}">Open bot dashboard</a>',
+        "",
+        "<blockquote expandable><b>Assessment</b>",
+        escape(reason[:650]),
+        "</blockquote>",
+    ]
+    await send_html_message(bot, config.chat_id, "\n".join(lines), None)

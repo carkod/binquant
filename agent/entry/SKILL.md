@@ -44,10 +44,13 @@ The local scheduler uses a macOS launchd job or a Linux systemd user timer. Each
 run uses the installed Claude Code CLI to decide from fresh prepared
 evidence. Preparation first reads Binbot's active symbols; a ranked candidate
 that is not one (inactive, delisted, scheduled for delisting, pre-market or in
-cooldown) is held before any market data is read for it. Candidates are taken
-in descending prepared score, and each one is
-decided and submitted before the next, so funds go to the best candidate
-without any entry waiting on the others. It skips overlapping runs and expired
+cooldown) is held before any market data is read for it. For each other candidate,
+preparation reads the price and the 15m candles first. It rejects an opposed 15m trend
+or four price crossings at once, and reads the other sources only for the rest. Up to
+four candidates are prepared at the same time. The model decides all
+candidates first, up to six at the same time. The worker then submits the
+entries in descending model score, live entries before paper-only ones, so funds
+go to the best candidate. It skips overlapping runs and expired
 evidence, records failures and tries again at the next interval. The computer must be awake and online; on
 Linux, enable user lingering if the timer must continue after logout. A systemd
 timer catches up a missed interval after the host resumes, but cannot run while
@@ -65,10 +68,10 @@ steps; the background worker uses the same preparation and decision functions.
    and Falling. It also assesses ranks 6–12 when symbols are ordered by
    improvement on the same list since the previous snapshot. Movement toward
    rank 1 on Falling means a stronger decline. Each symbol is assessed once.
-2. Report `held` and `error` reasons. Process `ready` results in descending
-   prepared score, keeping the original order for ties.
+2. Report `held` and `error` reasons. A single `decide` submits at once, without
+   a comparison with other candidates.
 3. For each ready symbol, run `uv run python -m agent.entry.main decide --symbol SYMBOL`
-   within three minutes of preparation and before its `eligible_until`.
+   within five minutes of preparation and before its `eligible_until`.
    Prepare fresh evidence if it expires. The shared runner uses Claude Opus 5.6
    with medium effort and validates the decision before submission.
 4. Summarize the side, prices, rationale, unavailable context and any returned
@@ -121,11 +124,12 @@ the paper bot. Paper entries use the paper `base_order_size`. An open paper bot
 for the symbol, or the paper
 `max_active_autotrade_bots` limit, stops a new paper bot only.
 
-For paper-eligible candidates, the model assigns an independent score from 0 to
-100 with a reason. The paper proposal and notice use that score and save the
-existing paper scorecard total for comparison. The live baseline still controls
-the shared entry decision's score, eligibility, and sizing. Candidate order
-before the model call still uses the prepared rule scores.
+For every candidate, live and paper, the model decides ENTER or HOLD. It answers
+the same ten questions with yes or no and a note; the count of supporting
+reasons is the model score, for example 7/10. Notices show it at the top and
+list the reasons. The rule-based score does not block an entry. It sets the
+leverage, breaks a tie between equal model scores, and stays in the breakdown
+for comparison. Live and paper use the same decision and the same rules.
 
 Paper state is in `agent/paper_entry.sqlite3`. Release an unconfirmed paper entry
 with `release --symbol SYMBOL --paper`. Paper notices use `TELEGRAM_BOT_KEY` and
@@ -202,12 +206,12 @@ Other points come from trend, liquidity, ranking and entry quality. See the
 [decision policy](prompt.md).
 After preparation, the proposed entry can earn one execution point if it is
 within 25 bps or one tick of the executable quote, whichever is larger. The
-worker maps final eligible scores to leverage: 20–40 → 1x, 41–60 → 2x,
+worker maps the final rule-based score to leverage: 0–40 → 1x, 41–60 → 2x,
 61–80 → 3x, and 81 or higher → 5x, overriding symbol leverage. Eligible notified
 entries are created and activated automatically without an expiry window.
 Telegram receives a result message marked `BOT OPENED`; failed or uncertain
 creation is reported for inspection and never retried automatically. The funds
-check, score floor, evidence freshness and all entry hard gates still apply.
+check, evidence freshness and all entry hard gates still apply.
 Trailing is always enabled, even if global settings disable it. The worker
 snaps entry and invalidation to the tick in Binbot's symbol table (the source of
 truth re-ingested from the exchange), rounding them away from each other so the stop

@@ -16,6 +16,7 @@ from agent.api.exceptions import (
 )
 from agent.api.production import ProductionApi
 from agent.api.utils import checked_write
+from agent.shared.models import FuturesMarketSnapshot
 from agent.tests.test_agent import bot as bot, config as config, store as store
 from agent.tests.test_local_exit_commands import entry_store as entry_store
 
@@ -123,7 +124,7 @@ def test_direct_model_writer_cannot_bypass_live_constraints(api, bot, failure):
     elif failure == "future":
         bot.deal.opening_timestamp = int((NOW + 1) * 1000)
     elif failure == "stale":
-        captured -= 181
+        captured -= 301
     elif failure == "arbitrary":
         target += 1
     elif failure == "fee-change":
@@ -165,7 +166,7 @@ def test_deadline_crossing_suppresses_write_and_marks_saved_edit_uncertain(
     def read(_id):
         calls[0] += 1
         if calls[0] == (2 if stage == "before-edit" else 3):
-            clock[0] += 181
+            clock[0] += 301
         return saved if calls[0] >= 3 else bot
 
     api.client.get_bot.side_effect = read
@@ -383,7 +384,7 @@ async def test_prepare_supplies_only_young_positions_with_fee_adjusted_target(
     monkeypatch.setattr(worker, "RUNTIME_DIR", tmp_path)
     api.active_futures_bots = Mock(return_value=[bot])
     api.market_snapshot = Mock(
-        return_value=SimpleNamespace(captured_at=NOW, sources={})
+        return_value=FuturesMarketSnapshot(symbol=bot.pair, captured_at=NOW, sources={})
     )
     monkeypatch.setattr(worker, "has_recent_candles", lambda *_: True)
     position = {"current_qty": 1, "avg_entry_price": 100, "realised_pnl": -0.1}
@@ -465,3 +466,112 @@ def test_final_live_read_detects_position_or_protection_race(api, bot, stage, ch
         api.configure_assessed_take_profit(bot, target, NOW, young_only=True)
     assert api.client.edit_bot.call_count == (stage == "before-activate")
     api.client.activate_bot.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position", [Position.long, Position.short])
+@pytest.mark.parametrize("outcome", ["closed", "uncertain"])
+async def test_model_close_uses_the_confirmed_market_close_once(
+    api, bot, config, store, entry_store, tmp_path, monkeypatch, position, outcome
+):
+    bot.position = position
+    prepare(tmp_path, bot, monkeypatch)
+    monkeypatch.setattr(worker, "WorkflowStore", lambda _path: entry_store)
+    api.panic_close = Mock(
+        return_value=bot,
+        side_effect=None
+        if outcome == "closed"
+        else ProductionApiError("Panic close could not be confirmed"),
+    )
+    api.log = Mock()
+    telegram = Mock(send_message=AsyncMock())
+
+    result = await worker.submit_decision(
+        config, api, store, telegram, bot.id, decision(bot, "CLOSE", None)
+    )
+
+    assert result["status"] == outcome
+    api.panic_close.assert_called_once()
+    assert api.panic_close.call_args.args == (bot.id, bot.pair)
+    api.client.edit_bot.assert_not_called()
+    # An unconfirmed close keeps the bot locked, so it is never sent twice.
+    assert store.awaiting_response(bot.id, NOW) is (outcome == "uncertain")
+    text = telegram.send_message.await_args.kwargs["text"]
+    assert ("BOT CLOSED" if outcome == "closed" else "CLOSE NOT CONFIRMED") in text
+    assert position.value.upper() in text and "countertrend closes" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed", ["position", "settings", "stale", "partial-candles", "no-notifier"]
+)
+async def test_model_close_needs_fresh_complete_evidence_for_the_same_position(
+    api, bot, config, store, entry_store, tmp_path, monkeypatch, changed
+):
+    choice = decision(bot, "CLOSE", None)
+    prepare(tmp_path, bot, monkeypatch)
+    monkeypatch.setattr(worker, "WorkflowStore", lambda _path: entry_store)
+    api.panic_close = Mock()
+    path = worker.evidence_path(bot.id)
+    prepared = json.loads(path.read_text())
+    if changed == "position":
+        bot.deal.current_position_qty += 1
+    elif changed == "settings":
+        bot.stop_loss += 1
+    elif changed == "stale":
+        prepared["evidence"]["captured_at"] -= 301
+    elif changed == "partial-candles":
+        prepared["evidence"]["stop_anchors"] = {"15": []}
+    path.write_text(json.dumps(prepared))
+    telegram = None if changed == "no-notifier" else Mock()
+
+    if changed == "stale":
+        with pytest.raises(ValueError, match="too old"):
+            await worker.submit_decision(config, api, store, telegram, bot.id, choice)
+    else:
+        result = await worker.submit_decision(
+            config, api, store, telegram, bot.id, choice
+        )
+        assert (
+            result["status"]
+            == {
+                "position": "superseded",
+                "settings": "superseded",
+                "partial-candles": "held",
+                "no-notifier": "recorded",
+            }[changed]
+        )
+    api.panic_close.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["position", "expired"])
+async def test_model_close_is_rejected_by_the_last_read_before_the_write(
+    api, bot, config, store, entry_store, tmp_path, monkeypatch, changed
+):
+    """Claiming the close can outlast the checks that were made before it."""
+    prepare(tmp_path, bot, monkeypatch)
+    monkeypatch.setattr(worker, "WorkflowStore", lambda _path: entry_store)
+    clock = [NOW]
+    monkeypatch.setattr(worker, "time", lambda: clock[0])
+    claim = store.begin_panic_close
+
+    def slow_claim(*args):
+        if changed == "expired":
+            clock[0] += 301
+        else:
+            bot.deal.current_position_qty += 1
+        return claim(*args)
+
+    monkeypatch.setattr(store, "begin_panic_close", slow_claim)
+    telegram = Mock(send_message=AsyncMock())
+
+    result = await worker.submit_decision(
+        config, api, store, telegram, bot.id, decision(bot, "CLOSE", None)
+    )
+
+    assert result["status"] == "rejected"
+    api.client.deactivate_bot.assert_not_called()
+    # Nothing was sent, so the bot is not locked and can be reviewed again.
+    assert not store.awaiting_response(bot.id, NOW)
+    assert "CLOSE NOT SENT" in telegram.send_message.await_args.kwargs["text"]

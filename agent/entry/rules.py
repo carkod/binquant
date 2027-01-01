@@ -17,12 +17,15 @@ from pybinbot import (
 )
 
 from agent.api.constants import (
-    ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
-    ENTRY_TAPE_MAX_AGE_SECONDS,
+    DECISION_WINDOW_SECONDS,
 )
 from agent.shared.chop import PRICE_CROSSING_LIMIT, price_crossing_count
-from agent.shared.context import completed_candles
-from agent.shared.models import MarketObservation
+from agent.shared.context import (
+    completed_candles,
+    has_recent_candles,
+    short_momentum,
+)
+from agent.shared.models import FuturesMarketSnapshot, MarketObservation
 from agent.shared.analysis import FRACTAL_WING, STRUCTURE_BARS, fractal_indices
 from agent.entry.decisions import EntryDecision
 from shared.fastest_mover_strategy import FastestMoverStrategy
@@ -42,8 +45,7 @@ ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
 ENTRY_SCORING_REVISION = "entry-v6"
 PAPER_ENTRY_SCORING_REVISION = f"{ENTRY_SCORING_REVISION}-paper-v1"
-PAPER_MODEL_SCORING_REVISION = "paper-model-v1"
-MIN_ENTRY_SCORE = 20
+PAPER_MODEL_SCORING_REVISION = "paper-model-v2"
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
 PREVIOUS_TOP_MOVERS_LIMIT = 10
@@ -88,6 +90,36 @@ def price_crossing_quality(raw_candles: list, price: float, now: float) -> dict:
     }
 
 
+def entry_screen_blockers(
+    market: FuturesMarketSnapshot, position: Position, now: float
+) -> list[str]:
+    """Reject on the two hard gates that the price and 15m candles can settle.
+
+    An incomplete history settles nothing: full preparation can still repair it.
+    """
+    contract = market.sources.get("contract")
+    if not (contract and contract.data) or not has_recent_candles(
+        market, 15, now, entry_use="momentum"
+    ):
+        return []
+    raw = market.sources["candles_15"].data
+    crossings = price_crossing_quality(raw, contract.data.get("lastTradePrice", 0), now)
+    if crossings["counts"]["15"] is None:
+        return []
+    blockers = list(crossings["blockers"])
+    momentum = short_momentum(completed_candles(raw, 15, now), 15)
+    if momentum != ("UP" if position_direction(position) > 0 else "DOWN"):
+        blockers.append(trend_blocker(15))
+    return blockers
+
+
+def trend_blocker(minutes: int) -> str:
+    return (
+        f"The completed {minutes}m candle sequence does not align with the entry "
+        "direction"
+    )
+
+
 def weekly_report_evidence(symbol: str, report: dict | None, now: float) -> dict:
     """Extract the fresh research report listing for this candidate."""
     result: dict[str, Any] = {"report_date": None}
@@ -120,11 +152,9 @@ def weekly_report_evidence(symbol: str, report: dict | None, now: float) -> dict
 
 
 def entry_leverage_for_score(score: int) -> int:
-    """Map an eligible final entry score to the requested leverage tiers."""
-    if not MIN_ENTRY_SCORE <= score <= 100:
-        raise ValueError(
-            f"Eligible entry score must be between {MIN_ENTRY_SCORE} and 100"
-        )
+    """Map the rule-based score to the requested leverage tiers."""
+    if not 0 <= score <= 100:
+        raise ValueError("Entry score must be between 0 and 100")
     if score > 80:
         return 5
     if score > 60:
@@ -255,37 +285,28 @@ def entry_momentum_deadline(evidence: dict) -> float:
 
 
 def entry_eligibility_deadline(evidence: dict) -> float:
-    # Only CVD that the entry rests on can expire it. Where CVD is mandatory,
-    # preparation has already blocked an entry without a usable window.
-    cvd_at = None
-    if usable_cvd_window(evidence):
-        cvd_at = timestamp_sort_key(evidence["symbol_cvd"]["updated_at"])
-        if cvd_at is None:
-            raise ValueError("Entry CVD observation time unavailable")
+    """End the decision window, or earlier when newer market data replaces it.
+
+    Preparation has already rejected an old book, tape, CVD or open interest.
+    """
     deadlines = [
-        evidence["captured_at"] + 180,
+        evidence["captured_at"] + DECISION_WINDOW_SECONDS,
         evidence["candidate"]["snapshot_recorded_at"] + 900,
         evidence["entry_breadth"]["observed_at"] + 1200,
         *(
-            evidence["source_times"][source] + 180
+            evidence["source_times"][source] + DECISION_WINDOW_SECONDS
             for source in ("contract", "book", "trades")
         ),
-        evidence["liquidity"]["book"]["exchange_at"] + ENTRY_ORDER_BOOK_MAX_AGE_SECONDS,
-        evidence["liquidity"]["tape"]["newest_at"] + ENTRY_TAPE_MAX_AGE_SECONDS,
         entry_momentum_deadline(evidence),
     ]
-    if cvd_at is not None:
-        deadlines.append(cvd_at + 90)
     open_interest = evidence.get("open_interest") or {}
-    if open_interest.get("status") == "fresh":
-        deadlines.append(open_interest["observed_at"] + 180)
-        # A vote must not outlive the exchange point it rests on.
-        if open_interest["agrees"]:
-            deadlines.append(
-                open_interest["latest_point_at"] / 1000 + OPEN_INTEREST_MAX_AGE_SECONDS
-            )
+    # A vote must not outlive the exchange point it rests on.
+    if open_interest.get("status") == "fresh" and open_interest["agrees"]:
+        deadlines.append(
+            open_interest["latest_point_at"] / 1000 + OPEN_INTEREST_MAX_AGE_SECONDS
+        )
     if hourly := evidence["candles"].get("60"):
-        deadlines.append(hourly["last_closed_at"] + 3720)
+        deadlines.append(hourly["last_closed_at"] + 3660 + DECISION_WINDOW_SECONDS)
     if not all(isfinite(value) for value in deadlines):
         raise ValueError("Entry source times must be finite")
     return min(deadlines)

@@ -61,7 +61,8 @@
       "enum": [
         "HOLD",
         "UPDATE",
-        "TAKE_PROFIT"
+        "TAKE_PROFIT",
+        "CLOSE"
       ],
       "title": "Action",
       "type": "string"

@@ -9,8 +9,8 @@ import json
 import logging
 from asyncio import to_thread
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from threading import Lock
 from time import time
 from typing import Any
 
@@ -36,9 +36,7 @@ from agent.api.production import ProductionApi
 from agent.api.utils import production_errors
 from agent.shared.config import HYPERLIQUID_SAMPLES_PATH, Config
 from agent.shared.models import (
-    FuturesMarketSnapshot,
     HyperliquidPosition,
-    MarketObservation,
 )
 from shared.hyperliquid_rankings import HyperliquidRankings
 
@@ -153,6 +151,9 @@ class HyperliquidProductionApi(ProductionApi):
     fiat = "USDC"
     quote_asset = QuoteAssets.USDC
     contract_suffix = "USDCM"
+    cvd_required = False
+    # Candidates are prepared in parallel threads; one read serves them all.
+    _context_lock = Lock()
     btc_contract = "BTC"
     position_model = HyperliquidPosition
 
@@ -183,10 +184,11 @@ class HyperliquidProductionApi(ProductionApi):
 
     def _asset_context(self, name: str) -> dict:
         dex = name.split(":")[0] if ":" in name else ""
-        cached = self._contexts.get(dex)
-        if cached is None or time() - cached[0] > CONTEXT_TTL_SECONDS:
-            cached = (time(), self.hyperliquid.get_asset_contexts(dex))
-            self._contexts[dex] = cached
+        with self._context_lock:
+            cached = self._contexts.get(dex)
+            if cached is None or time() - cached[0] > CONTEXT_TTL_SECONDS:
+                cached = (time(), self.hyperliquid.get_asset_contexts(dex))
+                self._contexts[dex] = cached
         return cached[1][name]
 
     def _contract(self, symbol: str, name: str) -> dict:
@@ -239,10 +241,10 @@ class HyperliquidProductionApi(ProductionApi):
             for row in rows
         ]
 
-    def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
+    def _market_reads(self, symbol: str) -> dict[str, Callable[[], Any]]:
         name = self.binbot.exchange_symbol(symbol)
         now_ms = int(time() * 1000)
-        reads: dict[str, Callable[[], Any]] = {
+        return {
             "contract": partial(self._contract, symbol, name),
             "book": partial(self._book, name),
             "trades": partial(self._trades, name),
@@ -262,20 +264,6 @@ class HyperliquidProductionApi(ProductionApi):
                 for minutes, count in CANDLE_WINDOWS.items()
             },
         }
-
-        def observe(read: Callable[[], Any]) -> MarketObservation:
-            try:
-                data = read()
-                return MarketObservation(observed_at=time(), data=data)
-            except Exception as error:
-                return MarketObservation(observed_at=time(), error=type(error).__name__)
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            pending = {key: pool.submit(observe, read) for key, read in reads.items()}
-            sources = {key: result.result() for key, result in pending.items()}
-        return FuturesMarketSnapshot(
-            symbol=symbol, captured_at=time(), sources=sources, cvd_required=False
-        )
 
     def market_candle_fallbacks(self, symbol: str, intervals: set[int]) -> dict:
         return {}

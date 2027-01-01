@@ -13,7 +13,7 @@ from agent.entry.worker import reconcile_uncertain_entries
 from agent.exit.worker import has_fixed_take_profit, reconcile_uncertain_exits
 from agent.shared.config import Config
 from agent.api.constants import MANAGED_MANUAL_BOT_NAMES
-from agent.api.exceptions import UnconfirmedWriteError
+from agent.api.exceptions import CloseRejected, UnconfirmedWriteError
 from agent.api.production import ProductionApi
 from agent.api.utils import (
     production_errors,
@@ -137,7 +137,10 @@ async def apply_command(
             result = await asyncio.shield(task)
         except Exception as error:
             store.finish_panic_command(
-                0, command_id, status="uncertain", error=safe_error_detail(error)
+                0,
+                command_id,
+                status="failed" if isinstance(error, CloseRejected) else "uncertain",
+                error=safe_error_detail(error),
             )
         else:
             store.finish_panic_command(0, command_id, status="completed")
@@ -146,7 +149,8 @@ async def apply_command(
         # A close may have reached the backend even when the response was lost.
         status = (
             "uncertain"
-            if close or isinstance(error, UnconfirmedWriteError)
+            if (close and not isinstance(error, CloseRejected))
+            or isinstance(error, UnconfirmedWriteError)
             else "failed"
         )
         store.finish_panic_command(
@@ -171,6 +175,23 @@ async def panic(
     command_id = request_id if request_id is not None else uuid4().int % (2**63 - 1)
     if not 0 < command_id < 2**63:
         raise ValueError("Request ID must be a positive signed 64-bit integer")
+    return await close_bot(
+        api, store, entry_store, config, bot, command_id, source="Local /panic"
+    )
+
+
+async def close_bot(
+    api: ProductionApi,
+    store: WorkflowStore,
+    entry_store: WorkflowStore,
+    config: Config,
+    bot: BotModel,
+    command_id: int,
+    *,
+    source: str,
+    check: Callable[[BotModel], None] | None = None,
+) -> dict:
+    """Close at market through Binbot, once, and confirm that no position is left."""
     status = await claim_command(api, store, entry_store, bot, command_id)
     result = {
         "bot_id": str(bot.id),
@@ -182,11 +203,16 @@ async def panic(
         return {**result, "status": status}
     try:
         await apply_command(
-            store, command_id, lambda: api.panic_close(bot.id, bot.pair), close=True
+            store,
+            command_id,
+            lambda: api.panic_close(bot.id, bot.pair, check=check),
+            close=True,
         )
+    except CloseRejected as error:
+        return {**result, "status": "rejected", "error": safe_error_detail(error)}
     except Exception as error:
         return {**result, "status": "uncertain", "error": safe_error_detail(error)}
-    api.log(bot.id, f"Local /panic confirmed; request {command_id}")
+    api.log(bot.id, f"{source} confirmed; request {command_id}")
     return {**result, "status": "closed"}
 
 

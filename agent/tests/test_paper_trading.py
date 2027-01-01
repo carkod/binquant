@@ -22,9 +22,9 @@ from pybinbot import (
 from agent.api.exceptions import EntryRiskHold
 from agent.api.paper import PaperBinbotApi, PaperBook, PaperProductionApi
 from agent.entry import worker
-from agent.entry.decisions import PaperEntryAssessment
 from agent.entry.proposals import EntryProposal, entry_message_text
 from agent.entry.rules import paper_entry_score_breakdown
+from agent.exit.proposals import ExitDecision
 from agent.shared import decision_runner
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import bot as bot
@@ -45,6 +45,7 @@ from agent.tests.test_entry import (
     entry_snapshot,
     leader,
     mock_entry_parameters,
+    model_assessment,
     open_interest_source,
     snapshot,
 )
@@ -180,8 +181,8 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
     telegram = AsyncMock()
     monkeypatch.setattr(worker.PaperNotifier, "send_message", AsyncMock())
 
-    paper_assessment = (
-        PaperEntryAssessment(score=31, reason="Thin tape weakens the setup.")
+    assessment = (
+        model_assessment(supporting=3, reason="Thin tape weakens the setup.")
         if model_score
         else None
     )
@@ -191,9 +192,7 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
         store,
         telegram,
         SYMBOL,
-        decision().model_copy(
-            update={"score": score, "paper_assessment": paper_assessment}
-        ),
+        decision().model_copy(update={"score": score, "model_assessment": assessment}),
         paper=paper,
         provenance=decision_runner.decision_provenance() if model_score else None,
     )
@@ -218,17 +217,34 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
         factor["earned"] for factor in paper_entry_score_breakdown(baseline).values()
     )
     if model_score:
-        assert paper_proposal["scoring_revision"] == "paper-model-v1"
-        assert paper_proposal["score"] == 31
+        # Live shows the same assessment; its rule score only sets the leverage.
+        assert live_proposal["score"] >= score
+        live_notice = entry_message_text(
+            config, EntryProposal.model_validate(live_proposal)
+        )
+        assert "<b>Score</b>: 3/10\n" in live_notice
+        assert (
+            f"Rule-based score (sets leverage) · {live_proposal['score']}/100"
+            in live_notice
+        )
+        assert "<b>Reasons for the trade</b> · 3/10" in live_notice
+        assert "Thin tape weakens the setup." in live_notice
+        # Telegram rejects longer text, and live entries send both lists.
+        assert len(live_notice) < 4096
+        assert paper_proposal["scoring_revision"] == "paper-model-v2"
+        assert paper_proposal["score"] == 3
         assert paper_proposal["baseline_paper_score"] == rule_score
         assert paper_proposal["score_breakdown"] == {}
         assert paper_proposal["model_score_reason"] == "Thin tape weakens the setup."
         notice = entry_message_text(
             paper.config, EntryProposal.model_validate(paper_proposal)
         )
-        assert "<b>Score</b>: 31/100" in notice.splitlines()[1]
+        assert notice.splitlines()[1] == "<b>Score</b>: 3/10"
         details = notice.split("<blockquote expandable>", 1)[1]
         assert "Thin tape weakens the setup." in details
+        assert "<b>Reasons for the trade</b> · 3/10" in details
+        assert details.count("✅") == 3
+        assert details.count("❌") == 7
         assert f"Rule-based paper score · {rule_score}/100" in details
         assert (
             paper_proposal["decision_provenance"]
@@ -251,70 +267,66 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live_delivery", [True, False])
-async def test_scheduler_ranks_candidates_by_the_score_for_their_destination(
+async def test_entries_are_submitted_by_model_score_with_live_entries_first(
     tmp_path, monkeypatch, config, paper, live, live_delivery
 ):
     api, store = live
     api.telegram_delivery_enabled.return_value = live_delivery
     paper.api.entry_enabled.return_value = True
+    # The rule scores are in the opposite order of the model's.
+    judged = {
+        "WEAKUSDCM": (4, 95, None),
+        "STRONGUSDCM": (9, 30, None),
+        "PAPERONLYUSDCM": (10, 99, "An active futures bot already uses this symbol"),
+    }
     rows = []
-    for symbol, score, flow, paper_eligible in (
-        ("FIRSTUSDCM", 60, 16, True),
-        ("SECONDUSDCM", 58, 4, True),
-        ("LIVEONLYUSDCM", 90, 16, False),
-    ):
+    for symbol, (_, _, live_hold) in judged.items():
         path = tmp_path / f"{symbol}.json"
         path.write_text(
-            json.dumps(
-                {
-                    "evidence": {
-                        "symbol": symbol,
-                        "score": score,
-                        "score_breakdown": {
-                            "Flow agreement": {"earned": flow, "possible": 16},
-                            "15m crossings": {"earned": 13, "possible": 13},
-                            "Entry quote proximity": {"earned": 0, "possible": 1},
-                            "Other factors": {
-                                "earned": score - flow - 13,
-                                "possible": 70,
-                            },
-                        },
-                    }
-                }
-            )
+            json.dumps({"evidence": {"symbol": symbol, "captured_at": STAMP}})
         )
         rows.append(
             {
                 "symbol": symbol,
                 "status": "ready",
                 "evidence_file": str(path),
-                "paper": paper_eligible,
+                "paper": True,
+                "live_hold": live_hold,
             }
         )
 
+    async def decide(_workflow, path, **_kwargs):
+        supporting, rule_score, _ = judged[path.stem]
+        return decision().model_copy(
+            update={
+                "score": rule_score,
+                "model_assessment": model_assessment(supporting=supporting),
+            }
+        )
+
+    submit = AsyncMock(return_value={"status": "recorded"})
+    monkeypatch.setattr(decision_runner, "time", lambda: STAMP)
     monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
     monkeypatch.setattr(decision_runner, "paper_book", lambda *_: paper)
+    monkeypatch.setattr(decision_runner, "Bot", lambda _: AsyncMock())
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
     )
-    assess = AsyncMock(return_value=[])
-    monkeypatch.setattr(decision_runner, "assess_rows", assess)
+    monkeypatch.setattr(
+        decision_runner, "entry_funds_hold", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    monkeypatch.setattr(decision_runner, "submit_entry", submit)
 
     await decision_runner.assess_once("entry")
 
-    assert assess.await_args is not None
-    ordered, live_notifier = assess.await_args.args[4:6]
-    assert [row["symbol"] for row in ordered] == (
-        ["LIVEONLYUSDCM", "FIRSTUSDCM", "SECONDUSDCM"]
+    assert [call.args[4] for call in submit.await_args_list] == (
+        ["STRONGUSDCM", "WEAKUSDCM", "PAPERONLYUSDCM"]
         if live_delivery
-        else ["SECONDUSDCM", "FIRSTUSDCM", "LIVEONLYUSDCM"]
+        else ["PAPERONLYUSDCM", "STRONGUSDCM", "WEAKUSDCM"]
     )
-    assert (live_notifier is not None) == live_delivery
-    for row, baseline in zip(rows, (60, 58, 90), strict=True):
-        with open(str(row["evidence_file"])) as evidence_file:
-            assert json.load(evidence_file)["evidence"]["score"] == baseline
 
 
 @pytest.mark.asyncio
@@ -423,7 +435,9 @@ async def test_live_exits_are_decided_before_paper_exits(
     monkeypatch.setattr(
         decision_runner,
         "decide_from_evidence",
-        AsyncMock(return_value=Mock(model_dump=Mock(return_value={}))),
+        AsyncMock(
+            return_value=Mock(spec=ExitDecision, model_dump=Mock(return_value={}))
+        ),
     )
     live_api.telegram_delivery_enabled.return_value = live_on
     paper.api.telegram_delivery_enabled.return_value = paper_on

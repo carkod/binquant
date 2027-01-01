@@ -30,7 +30,6 @@ from agent.entry.rules import (
     ENTRY_MOVER_SNAPSHOT_LIMIT,
     ENTRY_QUOTE_SCORE_FACTOR,
     ENTRY_SCORING_REVISION,
-    MIN_ENTRY_SCORE,
     PAPER_ENTRY_SCORING_REVISION,
     PAPER_MODEL_SCORING_REVISION,
     PULLBACK_CONFIRMATION_SECONDS,
@@ -44,12 +43,14 @@ from agent.entry.rules import (
     entry_quote_proximity,
     entry_structure,
     entry_score_breakdown,
+    entry_screen_blockers,
     open_interest_evidence,
     paper_entry_score_breakdown,
     price_action_quality,
     price_crossing_quality,
     ranked_candidates,
     stop_anchor_issue,
+    trend_blocker,
     trend_quality,
     validate_ranking,
     weekly_report_evidence,
@@ -77,6 +78,7 @@ from agent.shared.market_wide import (
 from agent.api.constants import (
     ENTRY_BOT_NAME,
     ENTRY_RISK_USDT,
+    DECISION_WINDOW_SECONDS,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
     WEEKLY_REPORT_DEADLINE_SECONDS,
 )
@@ -89,6 +91,10 @@ from agent.shared.stop_anchors import ENTRY_STOP_TIMEFRAMES, stop_anchors
 from agent.shared.utils import position_direction
 
 logger = logging.getLogger(__name__)
+
+# The time goes to network replies. The exchange's request limit, which all
+# threads share, is the real ceiling.
+MAX_PARALLEL_PREPARATIONS = 4
 
 
 def evidence_path(symbol: str):
@@ -418,8 +424,9 @@ async def prepare_entries(
     active = {bot.pair for bot in active_bots}
     btc_closed_at = None
     btc_trend = None
-    results = []
-    for candidate in candidates:
+
+    async def prepare_candidate(candidate: dict) -> dict:
+        nonlocal btc_closed_at, btc_trend
         pair = candidate["symbol"]
         evidence = {"candidate": candidate, "entry_breadth": breadth, "symbol": pair}
         score = 0
@@ -445,8 +452,18 @@ async def prepare_entries(
         elif live_hold and not paper_open:
             blockers.append(live_hold)
         try:
+            known = {}
+            if not blockers and isinstance(api, ProductionApi):
+                screen = await asyncio.to_thread(api.entry_screen, pair)
+                blockers.extend(
+                    entry_screen_blockers(screen, candidate["position"], time())
+                )
+                candles = screen.sources.get("candles_15")
+                # A failed read is tried again with the other sources.
+                if candles is not None and not candles.error:
+                    known = {"known": {"candles_15": candles}}
             if not blockers:
-                market = await asyncio.to_thread(api.market_snapshot, pair)
+                market = await asyncio.to_thread(api.market_snapshot, pair, **known)
                 fallback_intervals = {
                     minutes
                     for minutes in (1, 3, 5, 15, 30, 60)
@@ -675,8 +692,7 @@ async def prepare_entries(
                     evidence["entry_confirmation"] = confirmation
                     if not confirmation["trend_aligned"]:
                         blockers.append(
-                            f"The completed {confirmation['trend_interval_minutes']}m "
-                            "candle sequence does not align with the entry direction"
+                            trend_blocker(confirmation["trend_interval_minutes"])
                         )
                     if confirmation["agreeing"] < confirmation["required"]:
                         blockers.append(
@@ -698,10 +714,6 @@ async def prepare_entries(
                     evidence["score_breakdown"] = breakdown
                     evidence["scoring_revision"] = ENTRY_SCORING_REVISION
                     score = sum(item["earned"] for item in breakdown.values())
-                    if not blockers and score < MIN_ENTRY_SCORE:
-                        blockers.append(
-                            f"Entry score below minimum recommendation score ({MIN_ENTRY_SCORE})"
-                        )
                     if not blockers:
                         evidence["eligible_until"] = entry_eligibility_deadline(
                             evidence
@@ -722,8 +734,7 @@ async def prepare_entries(
                 store.record_assessment(
                     pair, evidence, {"action": "HOLD", "reason": blockers}
                 )
-                results.append({"symbol": pair, "status": "held", "reason": blockers})
-                continue
+                return {"symbol": pair, "status": "held", "reason": blockers}
             path = evidence_path(pair)
             books = (
                 {} if paper is None else {"live_hold": live_hold, "paper": paper_open}
@@ -738,16 +749,14 @@ async def prepare_entries(
                     allow_nan=False,
                 )
             )
-            results.append(
-                {
-                    "symbol": pair,
-                    "position": candidate["position"],
-                    "strategy": candidate["strategy"],
-                    "status": "ready",
-                    "evidence_file": str(path),
-                    **books,
-                }
-            )
+            return {
+                "symbol": pair,
+                "position": candidate["position"],
+                "strategy": candidate["strategy"],
+                "status": "ready",
+                "evidence_file": str(path),
+                **books,
+            }
         except Exception as error:
             reason = (
                 str(error)
@@ -757,8 +766,15 @@ async def prepare_entries(
             store.record_assessment(
                 pair, evidence, {"action": "HOLD", "reason": reason}
             )
-            results.append({"symbol": pair, "status": "error", "reason": reason})
-    return results
+            return {"symbol": pair, "status": "error", "reason": reason}
+
+    slots = asyncio.Semaphore(MAX_PARALLEL_PREPARATIONS)
+
+    async def limited(candidate: dict) -> dict:
+        async with slots:
+            return await prepare_candidate(candidate)
+
+    return list(await asyncio.gather(*(limited(row) for row in candidates)))
 
 
 async def paper_open_pairs(paper: PaperBook) -> set[str] | None:
@@ -945,8 +961,11 @@ async def build_entry_proposal(
         stop_boundary=stop_boundary,
         tick_size=stop_tick,
     )
+    assessment = decision.model_assessment
     proposal = EntryProposal(
         paper=paper,
+        model_score_reason=assessment.reason if assessment is not None else None,
+        model_reasons=assessment.reasons if assessment is not None else None,
         symbol=symbol,
         parameters=parameters,
         score=score,
@@ -1025,8 +1044,12 @@ async def open_paper_entry(
             proposal = await asyncio.to_thread(paper_copy, paper.api, live)
         breakdown = paper_entry_score_breakdown(proposal.score_breakdown)
         paper_rule_score = sum(item["earned"] for item in breakdown.values())
-        assessment = decision.paper_assessment
-        score = assessment.score if assessment is not None else paper_rule_score
+        assessment = decision.model_assessment
+        score = (
+            assessment.reasons.supporting
+            if assessment is not None
+            else paper_rule_score
+        )
         revision = (
             PAPER_MODEL_SCORING_REVISION
             if assessment is not None
@@ -1041,9 +1064,6 @@ async def open_paper_entry(
                 "score": score,
                 "score_breakdown": {} if assessment is not None else breakdown,
                 "scoring_revision": revision,
-                "model_score_reason": assessment.reason
-                if assessment is not None
-                else None,
             }
         )
         evidence = {
@@ -1059,7 +1079,6 @@ async def open_paper_entry(
         if assessment is not None:
             evidence["baseline_paper_score"] = paper_rule_score
             evidence["baseline_paper_score_breakdown"] = breakdown
-            evidence["paper_assessment"] = assessment.model_dump()
         status = await open_bot(
             paper.config,
             paper.api,
@@ -1114,33 +1133,6 @@ async def submit_entry(
         or decision.score != prepared_score
     ):
         raise ValueError("Entry decision score differs from prepared evidence")
-    if decision.action == "ENTER" and decision.score < MIN_ENTRY_SCORE:
-        decision = decision.model_copy(
-            update={
-                "action": "HOLD",
-                "entry_mode": None,
-                "entry_price": None,
-                "entry_expires_at": None,
-                "invalidation_price": None,
-                "stop_anchor": None,
-                "trailing_profit": None,
-                "trailing_deviation": None,
-                "reason": (
-                    f"Score {decision.score} is below the minimum recommendation "
-                    f"score ({MIN_ENTRY_SCORE}); no Telegram proposal was sent."
-                ),
-            }
-        )
-        store.record_assessment(symbol, evidence, decision.model_dump(mode="json"))
-        path.unlink()
-        return {
-            "status": "held",
-            "action": "HOLD",
-            "symbol": symbol,
-            "position": candidate["position"],
-            "reason": decision.reason,
-            "notified": False,
-        }
     if decision.action == "ENTER":
         now = time()
         eligible_until = evidence.get("eligible_until")
@@ -1148,7 +1140,7 @@ async def submit_entry(
             evidence["symbol"] != symbol
             or candidate["symbol"] != symbol
             or evidence["blockers"]
-            or not -10 <= now - evidence["captured_at"] <= 180
+            or not -10 <= now - evidence["captured_at"] <= DECISION_WINDOW_SECONDS
             or not 0 <= now - candidate["snapshot_recorded_at"] < 900
             or not 0 <= now - evidence["entry_breadth"]["observed_at"] <= 1200
             or not isinstance(eligible_until, (int, float))
@@ -1191,7 +1183,7 @@ async def submit_entry(
         # After the live work, so that paper never delays it.
         if paper is None or not paper_open or decision.action != "ENTER":
             return result
-        if provenance is not None and decision.paper_assessment is None:
+        if provenance is not None and decision.model_assessment is None:
             return {
                 **result,
                 "paper": {

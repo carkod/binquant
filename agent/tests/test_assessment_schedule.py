@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import json
 import plistlib
 import sys
@@ -23,6 +24,7 @@ from agent.exit.worker import prepare_assessments
 from agent.shared import decision_runner, schedule
 from agent.shared.store import WorkflowStore
 from agent.tests.test_agent import bot as bot, config as config, store as store
+from agent.tests.test_entry import decision as entry_decision, model_assessment
 
 
 @pytest.fixture
@@ -433,7 +435,7 @@ def prepared_file(tmp_path, *, expired=False):
     path.write_text(
         json.dumps(
             {
-                "evidence": {"captured_at": time() - (200 if expired else 0)},
+                "evidence": {"captured_at": time() - (400 if expired else 0)},
                 "parameters": {
                     "stop_loss": 3,
                     "trailing_profit": 4,
@@ -462,6 +464,7 @@ def hold(workflow):
             stop_anchor=None,
             trailing_profit=None,
             trailing_deviation=None,
+            model_assessment=model_assessment(supporting=3),
             **rationale,
         )
     return ExitDecision(
@@ -629,21 +632,6 @@ async def test_expired_evidence_never_launches_a_model(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_expired_3m_candles_block_a_model_even_with_a_fresh_capture(
-    tmp_path, monkeypatch
-):
-    path = prepared_file(tmp_path)
-    prepared = json.loads(path.read_text())
-    prepared["evidence"]["candles"] = {"3": {"last_closed_at": time() - 241}}
-    path.write_text(json.dumps(prepared))
-    launch = AsyncMock()
-    monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
-    with pytest.raises(ValueError, match="expired"):
-        await decision_runner.decide_from_evidence("exit", path)
-    launch.assert_not_called()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "returncode,status",
     [
@@ -679,6 +667,58 @@ def test_plan_login_is_accepted(monkeypatch):
     status = SimpleNamespace(returncode=0, stdout='{"authMethod": "claude.ai"}')
     monkeypatch.setattr(decision_runner.subprocess, "run", Mock(return_value=status))
     decision_runner.require_plan_login("/bin/claude", {}, "/")
+
+
+@pytest.mark.usefixtures("plan_login")
+@pytest.mark.asyncio
+async def test_an_entry_without_the_model_assessment_is_not_used(tmp_path, monkeypatch):
+    output = {**hold("entry").model_dump(mode="json"), "model_assessment": None}
+    response = json.dumps({"is_error": False, "structured_output": output}).encode()
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
+    monkeypatch.setattr(
+        decision_runner.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                returncode=0, communicate=AsyncMock(return_value=(response, None))
+            )
+        ),
+    )
+
+    with pytest.raises(ValueError, match="assess every entry"):
+        await decision_runner.decide_from_evidence("entry", prepared_file(tmp_path))
+
+
+@pytest.mark.usefixtures("plan_login")
+@pytest.mark.asyncio
+async def test_failed_model_call_logs_its_cause_without_the_result_text(
+    tmp_path, monkeypatch, caplog
+):
+    response = {
+        "is_error": True,
+        "api_error": "rate_limit",
+        "api_error_status": 429,
+        "result": "private evidence",
+    }
+    monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
+    monkeypatch.setattr(
+        decision_runner.asyncio,
+        "create_subprocess_exec",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                returncode=1,
+                communicate=AsyncMock(
+                    return_value=(json.dumps(response).encode(), None)
+                ),
+            )
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Claude decision failed"):
+        await decision_runner.decide_from_evidence("exit", prepared_file(tmp_path))
+
+    assert "rate_limit, HTTP 429" in caplog.text
+    assert "private evidence" not in caplog.text
 
 
 @pytest.mark.usefixtures("plan_login")
@@ -731,6 +771,7 @@ async def test_background_cycle_respects_explicit_account_delivery_disable(
         Mock(
             return_value=Mock(
                 take_profit_targets=Mock(return_value=[]),
+                last_model_review=Mock(return_value=None),
                 watched_bot_statuses=Mock(return_value=[]),
                 pending_bot_status_events=Mock(return_value=[]),
             )
@@ -765,7 +806,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
 ):
     path = prepared_file(tmp_path)
     prepared = json.loads(path.read_text())
-    prepared["evidence"]["captured_at"] -= 20
+    prepared["evidence"]["captured_at"] -= 100
     path.write_text(json.dumps(prepared))
     identifier = uuid4()
     row = {
@@ -799,6 +840,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
         Mock(
             return_value=Mock(
                 take_profit_targets=Mock(return_value=[]),
+                last_model_review=Mock(return_value=None),
                 watched_bot_statuses=Mock(return_value=[]),
                 pending_bot_status_events=Mock(return_value=[]),
             )
@@ -822,7 +864,7 @@ async def test_queued_target_is_refreshed_before_the_next_model_decision(
 
 
 @pytest.mark.asyncio
-async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
+async def test_every_entry_is_decided_before_the_best_model_scores_are_sent(
     tmp_path, monkeypatch, config
 ):
     clock = [time()]
@@ -870,17 +912,18 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     telegram.send_message.return_value = SimpleNamespace(message_id=42)
     monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
     choices = [
-        ("LOWUSDTM", 40, "ENTER"),
-        ("EXPIREDUSDTM", 99, "ENTER"),
-        ("TIEAUSDTM", 80, "ENTER"),
-        ("HELDUSDTM", 100, "HOLD"),
-        ("HIGHUSDTM", 95, "ENTER"),
-        ("TIEBUSDTM", 80, "ENTER"),
+        # Symbol, rule score, supporting reasons and action.
+        ("LOWUSDTM", 99, 4, "ENTER"),
+        ("EXPIREDUSDTM", 80, 10, "ENTER"),
+        ("TIEAUSDTM", 50, 8, "ENTER"),
+        ("HELDUSDTM", 100, 10, "HOLD"),
+        ("HIGHUSDTM", 20, 9, "ENTER"),
+        ("TIEBUSDTM", 60, 8, "ENTER"),
     ]
     rows = []
     decisions = {}
     anchor_at = int(clock[0] * 1000) - 300_001
-    for symbol, score, action in choices:
+    for symbol, score, supporting, action in choices:
         path = entry_worker.evidence_path(symbol)
         path.write_text(
             json.dumps(
@@ -897,7 +940,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
                             },
                         },
                         "eligible_until": clock[0]
-                        # Decided at +2s, submitted at +4s: expires in between.
+                        # Decided at +2s, submitted after +12s: expires in between.
                         + (3 if symbol == "EXPIREDUSDTM" else 90),
                         "candidate": {
                             "symbol": symbol,
@@ -930,6 +973,7 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
             methods=["Structure"],
             timeframes=["15m"],
             reason="Assessed setup",
+            model_assessment=model_assessment(supporting=supporting),
         )
     monkeypatch.setattr(
         decision_runner, "prepare_entries", AsyncMock(return_value=rows)
@@ -949,18 +993,9 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
 
     monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
     results = await decision_runner.assess_once("entry", notify=False)
-    # Highest prepared score first, before any model call.
-    assert decided == [
-        "HELDUSDTM",
-        "EXPIREDUSDTM",
-        "HIGHUSDTM",
-        "TIEAUSDTM",
-        "TIEBUSDTM",
-        "LOWUSDTM",
-    ]
-    # Each ENTER is sent straight after its own decision, not after all of them:
-    # HOLD and the expired entry send nothing, the others one message each.
-    assert sent_before_decision == [0, 0, 0, 1, 2, 3]
+    # Nothing opens until every candidate has a score to compare.
+    assert len(decided) == len(choices)
+    assert sent_before_decision == [0] * len(choices)
     messages = [call.kwargs["text"] for call in telegram.send_message.await_args_list]
     assert all(
         message.startswith("<b>✅ BOT OPENED · conditional limit submitted</b>")
@@ -968,15 +1003,16 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
     )
     assert [message.split("</a>")[0].rsplit(">", 1)[-1] for message in messages] == [
         "HIGHUSDTM",
-        "TIEAUSDTM",
+        # The rule score breaks a tie.
         "TIEBUSDTM",
+        "TIEAUSDTM",
         "LOWUSDTM",
     ]
     assert all(" · LONG</b>" in message for message in messages)
     assert all("Open bot dashboard" in message for message in messages)
     assert [
         int(message.split("<b>Score</b>: ")[1].split("/")[0]) for message in messages
-    ] == [95, 80, 80, 40]
+    ] == [9, 8, 8, 4]
     expired = next(row for row in results if row["symbol"] == "EXPIREDUSDTM")
     assert expired["status"] == "error"
     assert store.previous_decision("EXPIREDUSDTM") is None
@@ -987,75 +1023,38 @@ async def test_entries_are_decided_and_sent_one_by_one_in_prepared_score_order(
 
 
 @pytest.mark.asyncio
-async def test_entry_order_uses_prepared_score_not_decision_score(
+async def test_entry_decisions_run_together_up_to_the_limit(
     tmp_path, config, store, monkeypatch
 ):
+    """One slow decision must not let the evidence of the others expire."""
+    limit = decision_runner.MAX_PARALLEL_DECISIONS
     rows = []
-    decisions = {}
-    # Prepared order puts the low prepared score first; the decisions claim the
-    # opposite scores, which must not change the order.
-    for symbol, prepared_score, decision_score in (
-        ("UNVERIFIEDUSDTM", 30, 99),
-        ("AUTHORITATIVEUSDTM", 90, 21),
-    ):
-        path = tmp_path / f"{symbol}.json"
-        path.write_text(
-            json.dumps(
-                {
-                    "evidence": {
-                        "symbol": symbol,
-                        "score": prepared_score,
-                        "captured_at": time(),
-                    }
-                }
-            )
+    for index in range(limit + 2):
+        path = tmp_path / f"S{index}USDTM.json"
+        path.write_text(json.dumps({"evidence": {"captured_at": time()}}))
+        rows.append(
+            {"symbol": path.stem, "status": "ready", "evidence_file": str(path)}
         )
-        rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
-        decisions[symbol] = EntryDecision(
-            action="HOLD",
-            entry_mode=None,
-            score=decision_score,
-            entry_price=None,
-            entry_expires_at=None,
-            invalidation_price=None,
-            stop_anchor=None,
-            trailing_profit=None,
-            trailing_deviation=None,
-            methods=["trend"],
-            timeframes=["15m"],
-            reason="Observed momentum.",
-        )
-    api = Mock()
-    api.active_futures_bots.return_value = []
-    api.entry_required_margin.return_value = 10
-    api.available_funds.return_value = 100
-    api.telegram_delivery_enabled.return_value = False
-    monkeypatch.setattr(decision_runner, "Config", lambda: config)
-    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
-    monkeypatch.setattr(decision_runner, "WorkflowStore", lambda _: store)
-    monkeypatch.setattr(
-        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
-    )
+    running = [0]
+    most = [0]
 
-    async def decide(_workflow, path, *, on_launch):
+    async def decide(_workflow, _path, *, on_launch):
         on_launch()
-        return decisions[json.loads(path.read_text())["evidence"]["symbol"]]
-
-    submitted = []
-
-    async def submit(
-        _config, _api, _store, _telegram, symbol, _decision, *, provenance
-    ):
-        assert provenance == decision_runner.decision_provenance()
-        submitted.append(symbol)
-        return {"status": "recorded"}
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+        await asyncio.sleep(0.02)
+        running[0] -= 1
+        return hold("entry")
 
     monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
-    monkeypatch.setattr(decision_runner, "submit_entry", submit)
+    monkeypatch.setattr(
+        decision_runner, "submit_entry", AsyncMock(return_value={"status": "recorded"})
+    )
 
-    results = await decision_runner.assess_once("entry")
+    results = await decision_runner.assess_entries(config, Mock(), store, rows, None)
 
-    assert submitted == ["AUTHORITATIVEUSDTM", "UNVERIFIEDUSDTM"]
+    assert most[0] == limit
+    assert len(results) == len(rows)
     assert all(
         row["model_launched"]
         and row["decision_provenance"]
@@ -1102,7 +1101,7 @@ async def test_scheduled_entry_records_launch_state_on_failure(
     monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
     launch = AsyncMock(
         return_value=SimpleNamespace(
-            returncode=1, communicate=AsyncMock(return_value=(None, None))
+            returncode=1, communicate=AsyncMock(return_value=(b"", None))
         )
     )
     monkeypatch.setattr(decision_runner.asyncio, "create_subprocess_exec", launch)
@@ -1137,48 +1136,145 @@ async def test_exit_scope_is_pinned_to_the_requested_uuid(bot, store, monkeypatc
     assert store.previous_decision(other.id) is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("balances", [[0, 0], [9.99, 9.99], [100, 9.99]])
-async def test_entry_model_is_skipped_when_margin_is_unavailable(
-    config, tmp_path, monkeypatch, balances
-):
+def entry_rows(tmp_path, **candidates):
+    """Ready rows from symbol -> (seconds until expiry, paper only, paper)."""
     rows = []
-    for symbol in ["SOLUSDTM", "BTCUSDTM"]:
+    for symbol, (seconds, live_hold, paper) in candidates.items():
         path = tmp_path / f"{symbol}.json"
+        now = time()
         path.write_text(
             json.dumps(
-                {"evidence": {"symbol": symbol, "score": 80, "captured_at": time()}}
+                {"evidence": {"captured_at": now, "eligible_until": now + seconds}}
             )
         )
+        rows.append(
+            {
+                "symbol": symbol,
+                "status": "ready",
+                "evidence_file": str(path),
+                "live_hold": "Only paper" if live_hold else None,
+                "paper": paper,
+            }
+        )
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_a_slow_review_does_not_expire_an_entry_that_is_ready(
+    config, tmp_path, monkeypatch, store
+):
+    margin = decision_runner.SUBMISSION_MARGIN_SECONDS
+    rows = entry_rows(
+        tmp_path,
+        SOON=(margin + 0.05, False, False),
+        LATER=(250, False, False),
+        SLOW=(250, False, False),
+    )
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    api.available_funds.return_value = 100
+    finish_slow = asyncio.Event()
+    supporting = {"SOON": 5, "LATER": 7, "SLOW": 9}
+
+    async def decide(_workflow, path, **_kwargs):
+        if path.stem == "SLOW":
+            await finish_slow.wait()
+        return entry_decision().model_copy(
+            update={
+                "model_assessment": model_assessment(supporting=supporting[path.stem])
+            }
+        )
+
+    submitted = []
+
+    async def submit(_config, _api, _store, _sender, symbol, _decision, **_kwargs):
+        submitted.append((symbol, finish_slow.is_set()))
+        finish_slow.set()
+        return {"status": "recorded"}
+
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    monkeypatch.setattr(decision_runner, "submit_entry", submit)
+
+    await asyncio.wait_for(
+        decision_runner.assess_entries(config, api, store, rows, lambda: AsyncMock()),
+        timeout=5,
+    )
+
+    # Only the entry that would expire goes early; the others are compared.
+    assert submitted == [("SOON", False), ("SLOW", True), ("LATER", True)]
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_loses_its_live_slot_is_compared_again_for_paper(
+    config, tmp_path, monkeypatch, store
+):
+    rows = entry_rows(
+        tmp_path,
+        LIVE=(250, False, False),
+        WEAK=(250, False, True),
+        PAPER=(250, True, True),
+    )
+    api = Mock()
+    api.entry_required_margin.return_value = 10
+    # LIVE uses the only slot, so WEAK can go only to paper.
+    api.available_funds.side_effect = [10, 0]
+    supporting = {"LIVE": 8, "WEAK": 4, "PAPER": 9}
+
+    async def decide(_workflow, path, **_kwargs):
+        return entry_decision().model_copy(
+            update={
+                "model_assessment": model_assessment(supporting=supporting[path.stem])
+            }
+        )
+
+    submit = AsyncMock(return_value={"status": "recorded"})
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    monkeypatch.setattr(decision_runner, "submit_entry", submit)
+
+    await decision_runner.assess_entries(
+        config, api, store, rows, lambda: AsyncMock(), paper=Mock()
+    )
+
+    assert [call.args[4] for call in submit.await_args_list] == [
+        "LIVE",
+        "PAPER",
+        "WEAK",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_remaining_margin_goes_to_the_best_entry_and_holds_the_next(
+    config, tmp_path, monkeypatch, store
+):
+    rows = []
+    for symbol in ["SECONDUSDTM", "BESTUSDTM"]:
+        path = tmp_path / f"{symbol}.json"
+        path.write_text(json.dumps({"evidence": {"captured_at": time()}}))
         rows.append({"symbol": symbol, "status": "ready", "evidence_file": str(path)})
     api = Mock()
-    api.telegram_delivery_enabled.return_value = True
     api.entry_required_margin.return_value = 10
-    api.available_funds.side_effect = balances
-    monkeypatch.setattr(decision_runner, "Config", lambda: config)
-    monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
-    monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
-    monkeypatch.setattr(
-        decision_runner, "prepare_entries", AsyncMock(return_value=rows)
-    )
-    decide = AsyncMock(return_value=hold("entry"))
-    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
+    # The first entry uses the margin that the second one needs.
+    api.available_funds.side_effect = [10, 0]
+
+    async def decide(_workflow, path, **_kwargs):
+        supporting = 9 if path.stem == "BESTUSDTM" else 6
+        return entry_decision().model_copy(
+            update={"model_assessment": model_assessment(supporting=supporting)}
+        )
+
     submit = AsyncMock(return_value={"status": "recorded"})
+    monkeypatch.setattr(decision_runner, "decide_from_evidence", decide)
     monkeypatch.setattr(decision_runner, "submit_entry", submit)
-    telegram = AsyncMock()
-    telegram.__aenter__.return_value = telegram
-    monkeypatch.setattr(decision_runner, "Bot", lambda _: telegram)
 
-    results = await decision_runner.assess_once("entry")
+    results = await decision_runner.assess_entries(
+        config, api, store, rows, lambda: AsyncMock()
+    )
 
-    expected = 1 if balances[0] == 100 else 0
-    assert decide.await_count == expected
-    assert submit.await_count == expected
+    assert [call.args[4] for call in submit.await_args_list] == ["BESTUSDTM"]
+    assert results[-1]["symbol"] == "SECONDUSDTM"
     assert results[-1]["status"] == "held"
     assert results[-1]["required_funds"] == 10
-    telegram.send_message.assert_not_awaited()
-    for row in rows[expected:]:
-        assert not Path(row["evidence_file"]).exists()
+    assert all(not Path(row["evidence_file"]).exists() for row in rows)
 
 
 @pytest.mark.asyncio

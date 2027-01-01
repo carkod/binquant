@@ -12,6 +12,7 @@ from pybinbot import BotBase, EntryMode, Position
 from telegram.error import TelegramError
 
 from agent.api.constants import MAX_ENTRY_STOP_RISK_USDT
+from agent.entry.decisions import ModelReasons
 from agent.shared.config import Config
 from agent.shared.models import DecisionProvenance
 from agent.shared.telegram_notifications import Notifier, send_html_message
@@ -45,6 +46,7 @@ class EntryProposal(BaseModel):
     baseline_score: int | None = Field(default=None, ge=0, le=100)
     baseline_paper_score: int | None = Field(default=None, ge=0, le=100)
     model_score_reason: str | None = Field(default=None, max_length=500)
+    model_reasons: ModelReasons | None = None
     decision_provenance: DecisionProvenance | None = None
     gate_analysis: list[str] = Field(default_factory=list)
     paper: bool = False
@@ -222,10 +224,16 @@ def entry_message_text(
     possible_points = sum(
         points["possible"] for points in proposal.score_breakdown.values()
     )
+    rule_score = f"{proposal.score}/{possible_points or 100}"
+    score = (
+        f"{proposal.model_reasons.supporting}/{len(proposal.model_reasons.labelled())}"
+        if proposal.model_reasons is not None
+        else rule_score
+    )
     lines = [
         *([f"<b>{escape(status_line)}</b>"] if status_line else []),
         f'<b>🔔 <a href="{escape(link, quote=True)}">{escape(proposal.symbol)}</a> · {Position(p.position).value.upper()}</b>',
-        f"<b>Score</b>: {proposal.score}/{possible_points or 100}",
+        f"<b>Score</b>: {score}",
         "",
         "• <b>Available funds</b>: "
         + (
@@ -286,16 +294,25 @@ def entry_message_text(
         ),
     ]
     if proposal.score_breakdown or proposal.model_score_reason:
-        points = [
+        points = []
+        if proposal.model_reasons is not None:
+            points.append(f"• <b>Reasons for the trade</b> · {score}")
+            points.extend(
+                f"{'✅' if reason.supports else '❌'} {escape(label)} · {escape(reason.note)}"
+                for label, reason in proposal.model_reasons.labelled()
+            )
+        points.extend(
             f"• {escape(name)} · {item['earned']}/{item['possible']}"
             for name, item in proposal.score_breakdown.items()
-        ]
+        )
         if proposal.model_score_reason:
             points.append(f"• Model assessment · {escape(proposal.model_score_reason)}")
             if proposal.baseline_paper_score is not None:
                 points.append(
                     f"• Rule-based paper score · {proposal.baseline_paper_score}/100"
                 )
+            else:
+                points.append(f"• Rule-based score (sets leverage) · {rule_score}")
         details = [f"• {escape(line)}" for line in proposal.gate_analysis]
         lines.extend(
             [

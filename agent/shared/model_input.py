@@ -1,9 +1,10 @@
 """Compact the prepared evidence for the model without losing information.
 
 The evidence file on disk stays complete. Duplicate lists and normalized
-position fields are omitted; repeated record keys become column tables. Floats
-keep 12 significant digits, which is more than any exchange price or computed
-indicator carries, so only binary rounding noise is lost.
+position fields are omitted; repeated record keys become column tables, and a
+value that is equal in every row is written one time. Floats keep 9 significant
+digits, more than any exchange price; timestamps keep 12. KuCoin's contract is
+reduced to the terms that the prompts use.
 """
 
 from copy import deepcopy
@@ -11,6 +12,34 @@ from json import dumps
 from math import isfinite
 import re
 from typing import Any
+
+
+CONTRACT_FIELDS = frozenset(
+    {
+        "symbol",
+        "status",
+        "multiplier",
+        "lotSize",
+        "tickSize",
+        "stopTickSize",
+        "makerFeeRate",
+        "takerFeeRate",
+        "lastTradePrice",
+        "markPrice",
+        "indexPrice",
+        "fundingFeeRate",
+        "fundingRateGranularity",
+        "predictedFundingFeeRate",
+        "nextFundingRateDateTime",
+        "openInterest",
+        "turnoverOf24h",
+        "volumeOf24h",
+        "priceChgPct",
+        "lowPrice",
+        "highPrice",
+        "maxLeverage",
+    }
+)
 
 
 def _contained(items: Any, container: Any) -> bool:
@@ -29,7 +58,8 @@ def _drop_repeated(parent: Any, key: str, container: Any) -> None:
 
 def _tidy(value: Any) -> Any:
     if isinstance(value, float):
-        return float(f"{value:.12g}") if isfinite(value) else value
+        digits = 12 if abs(value) >= 1e9 else 9
+        return float(f"{value:.{digits}g}") if isfinite(value) else value
     if isinstance(value, dict):
         return {key: _tidy(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -49,10 +79,18 @@ def _record_tables(value: Any) -> Any:
     columns = list(items[0])
     if not columns or any(set(item) != set(columns) for item in items):
         return items
-    table = {
-        "columns": columns,
-        "rows": [[item[key] for key in columns] for item in items],
+    same = {
+        key: items[0][key]
+        for key in columns
+        if all(item[key] == items[0][key] for item in items)
     }
+    varying = [key for key in columns if key not in same]
+    table: dict[str, Any] = {
+        "columns": varying,
+        "rows": [[item[key] for key in varying] for item in items],
+    }
+    if same:
+        table["same"] = same
     if len(dumps(table, separators=(",", ":"))) < len(
         dumps(items, separators=(",", ":"))
     ):
@@ -100,6 +138,10 @@ def model_view(prepared: dict) -> dict:
     ):
         _drop_repeated(evidence.get(name), key, soft_gates)
     _deduplicate_position(evidence)
+    if isinstance(contract := evidence.get("contract"), dict):
+        evidence["contract"] = {
+            key: value for key, value in contract.items() if key in CONTRACT_FIELDS
+        }
     return view
 
 

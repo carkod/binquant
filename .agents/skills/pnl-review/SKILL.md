@@ -51,11 +51,33 @@ have both.
   "limit": 200, "offset": 0})` and page with `offset`.
 - To compare live and paper, use pairs with the same symbol and decision time.
   Show the difference in order size.
-- For `paper-model-v1`, compare the saved model `score` with
+- For `paper-model-v1` and `paper-model-v2`, separately, compare the saved model `score` with
   `baseline_paper_score` for the same paper trades. Group by model and
   reasoning effort. The model score has no gate-point breakdown. Use
   `baseline_paper_score_breakdown` from the matching paper assessment for
-  a separate analysis of the rule-based factors.
+  a separate analysis of the rule-based factors. In v1 the model chose its score
+  freely. In v2 it is the count of supporting `model_reasons`, out
+  of ten, while `baseline_paper_score` stays out of 100. Compare how well each one ranks
+  the trades, not their values.
+
+## Model decisions
+
+The model decides which bots open and can close them. Each newer live and paper
+proposal has ten `model_reasons`. Count the supporting reasons for the model score.
+Report live and paper separately.
+
+- Compare groups by model score, for example 0–3, 4–6 and 7–10. Show the trade
+  count, win rate, net and average P&L after fees and funding, and the largest loss.
+- For each reason, compare trades where `supports` is true and false. Name the
+  reasons that separate good and bad trades, and those that do not.
+- Repeat the comparison without the largest win and the largest loss. Check long
+  and short trades separately, because one market move can affect many trades.
+- Entries that the model refused have no P&L. Read its HOLD assessments and compare
+  the later price with the planned direction. Label this as an estimate.
+- For model closes, read `CLOSE` decisions from the exit history and compare the
+  exit price with the later price and with the saved stop. Say if the close saved or
+  lost money.
+- With fewer than 30 closed trades in a group, report the result as not yet known.
 
 ## Compare entry decision models
 

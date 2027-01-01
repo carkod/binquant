@@ -159,7 +159,7 @@ async def run_command(config: Config, args: argparse.Namespace) -> None:
                 )
     except Exception as error:
         print(json.dumps({"notification_error": type(error).__name__}))
-    if result["status"] in {"uncertain", "failed", "write-in-progress"}:
+    if result["status"] in {"uncertain", "failed", "rejected", "write-in-progress"}:
         raise SystemExit(1)
 
 
