@@ -47,6 +47,7 @@ Use these commands to run the local skills.
 | --- | --- |
 | `/entry-strategies` | Finds potential long or short entries from fresh market evidence and sends compact Telegram notices. Eligible entries are applied automatically after production checks. |
 | `/exit-params` | Assesses active futures bots and sends notices when exit parameters change. Eligible updates are applied automatically after production checks. |
+| [`/watchers`](../.agents/skills/watchers/SKILL.md) | Starts, stops, restarts or checks both background schedules. |
 | [`/pnl-review`](../.agents/skills/pnl-review/SKILL.md) | Matches entry notice scores to completed live or paper bot P&L and proposes score changes. Defaults to the last seven days. Accepts a Telegram Desktop JSON export for delivery verification. |
 
 `/entry-strategies` can be narrowed to a symbol, for example
@@ -110,9 +111,11 @@ Telegram shows the mode, limit or quote reference, and estimated stop. Both
 modes calculate the final stop from the actual fill and saved stop percentage.
 
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
-installed Claude Code CLI, and this computer awake and online. The CLI uses
-`CLAUDE_API_KEY` from the checkout's `.env` (Claude Platform billing). Without that
-key it uses the login from `claude auth login`. Linux timers can continue after logout when user lingering is enabled,
+installed Claude Code CLI, and this computer awake and online. The CLI must be
+logged in to a Claude plan with `claude auth login --claudeai`. It uses that plan's
+limits, which scheduled and interactive use share. A `--console` login bills each
+decision to Claude Platform instead. Linux timers can continue after logout when user
+lingering is enabled,
 and catch up one missed run after the host resumes. They cannot assess while
 the host is asleep. Both schedulers use the existing prompt, schema, production
 client and decision validation. Overlapping runs are skipped; expired evidence

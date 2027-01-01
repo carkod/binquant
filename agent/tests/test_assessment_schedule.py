@@ -475,7 +475,7 @@ async def test_claude_returns_validated_json_without_service_secrets_or_tools(
     monkeypatch.setattr(decision_runner, "which", lambda _: "/bin/claude")
     monkeypatch.setenv("SERVICE_PASSWORD", "private-password")
     monkeypatch.setenv("USER", "trader")
-    monkeypatch.setenv("CLAUDE_API_KEY", "staging-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "metered-key")
     captured: dict[str, Any] = {}
 
     async def launch(*args, **kwargs):
@@ -496,9 +496,9 @@ async def test_claude_returns_validated_json_without_service_secrets_or_tools(
     assert "SERVICE_PASSWORD" not in captured["options"]["env"]
     # Without the user name, macOS cannot find the saved login.
     assert captured["options"]["env"]["USER"] == "trader"
-    assert captured["options"]["env"]["ANTHROPIC_API_KEY"] == "staging-key"
+    # An API key would bill each decision instead of using the Claude plan.
+    assert "ANTHROPIC_API_KEY" not in captured["options"]["env"]
     args = captured["arguments"]
-    assert "staging-key" not in args
     assert args[args.index("--tools") + 1] == ""
     assert "--safe-mode" in args
     assert "--strict-mcp-config" in args
@@ -1039,11 +1039,7 @@ async def test_scheduled_entry_records_launch_state_on_failure(
     api.entry_required_margin.return_value = 10
     api.available_funds.return_value = 100
     api.telegram_delivery_enabled.return_value = False
-    monkeypatch.setattr(
-        decision_runner,
-        "Config",
-        Mock(return_value=config, load_environment_values=Mock(return_value={})),
-    )
+    monkeypatch.setattr(decision_runner, "Config", lambda: config)
     monkeypatch.setattr(decision_runner, "exchange_api", lambda _: api)
     monkeypatch.setattr(decision_runner, "WorkflowStore", Mock())
     monkeypatch.setattr(

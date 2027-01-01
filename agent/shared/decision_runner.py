@@ -135,6 +135,7 @@ async def decide_from_evidence(
             "--json-schema",
             (AGENT_DIR / workflow / "response.schema.json").read_text(),
         ]
+        # An API key in the shell stays out, so decisions use the Claude plan login.
         environment = {
             key: value
             for key, value in os.environ.items()
@@ -151,9 +152,6 @@ async def decide_from_evidence(
                 "SSL_CERT_DIR",
             }
         }
-        # Without a key, the CLI uses its own saved login.
-        if api_key := Config.load_environment_values().get("CLAUDE_API_KEY"):
-            environment["ANTHROPIC_API_KEY"] = api_key
         process = await asyncio.create_subprocess_exec(
             *arguments,
             stdin=asyncio.subprocess.PIPE,
@@ -171,7 +169,7 @@ async def decide_from_evidence(
             response = json.loads(stdout) if process.returncode == 0 else {}
             if response.get("is_error") or "structured_output" not in response:
                 raise RuntimeError(
-                    "Claude decision failed; inspect CLAUDE_API_KEY or Claude login and availability"
+                    "Claude decision failed; inspect Claude login, plan limits and availability"
                 )
             if time() >= deadline:
                 raise ValueError("Evidence expired during model assessment")
