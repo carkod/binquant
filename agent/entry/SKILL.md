@@ -121,11 +121,16 @@ the paper bot. Paper entries use the paper `base_order_size`. An open paper bot
 for the symbol, or the paper
 `max_active_autotrade_bots` limit, stops a new paper bot only.
 
-For paper-eligible candidates, the model assigns an independent score from 0 to
-100 with a reason. The paper proposal and notice use that score and save the
-existing paper scorecard total for comparison. The live baseline still controls
-the shared entry decision's score, eligibility, and sizing. Candidate order
-before the model call still uses the prepared rule scores.
+For every candidate, live and paper, the model answers the same ten questions
+with yes or no and a note, and gives a verdict: TAKE or SKIP. The model score is
+the share of supporting reasons, so 7 of 10 is 70/100. Notices list them. The
+verdict records if the model would refuse the trade. It does not open or block a
+bot; `/pnl-review` compares it with the result. Live proposals save the model
+score but keep the rule score for eligibility and leverage. The paper proposal
+and notice use the model score and save the existing paper scorecard total for
+comparison. The live baseline still controls the shared entry decision's score,
+eligibility, and sizing. Candidate order before the model call still uses the
+prepared rule scores.
 
 Paper state is in `agent/paper_entry.sqlite3`. Release an unconfirmed paper entry
 with `release --symbol SYMBOL --paper`. Paper notices use `TELEGRAM_BOT_KEY` and

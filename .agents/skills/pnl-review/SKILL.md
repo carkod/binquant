@@ -51,11 +51,32 @@ have both.
   "limit": 200, "offset": 0})` and page with `offset`.
 - To compare live and paper, use pairs with the same symbol and decision time.
   Show the difference in order size.
-- For `paper-model-v1`, compare the saved model `score` with
+- For `paper-model-v1` and `paper-model-v2`, separately, compare the saved model `score` with
   `baseline_paper_score` for the same paper trades. Group by model and
   reasoning effort. The model score has no gate-point breakdown. Use
   `baseline_paper_score_breakdown` from the matching paper assessment for
-  a separate analysis of the rule-based factors.
+  a separate analysis of the rule-based factors. In v1 the model chose its score
+  freely. In v2 it is the share of supporting `model_reasons`.
+
+## Model verdicts
+
+Each newer live and paper proposal has `model_verdict` (TAKE or SKIP) and
+`model_score`. The verdict is recorded only, so bots open for both. Use it to decide
+if the model can refuse entries. Report live and paper separately.
+
+- Compare closed trades with TAKE and SKIP, for each entry model and
+  effort. Show the trade count, win rate, net and average P&L after fees and
+  funding, and the largest loss. Exclude proposals without a verdict.
+- For each of the ten `model_reasons`, compare trades where `supports` is true and
+  false. Name the reasons that separate good and bad trades, and those that do not.
+  Compare groups of `model_score`, for example 0–30, 40–60 and 70–100.
+- Show the total P&L of all trades and of TAKE trades only. The difference is the
+  effect that a refusal would have had.
+- Repeat the comparison without the largest win and the largest loss. Check long
+  and short trades separately, because one market move can affect many trades.
+- Recommend that the model refuses entries only if SKIP trades are clearly worse
+  in each of these checks. With fewer than 30 closed trades in either group,
+  report the result as not yet known.
 
 ## Compare entry decision models
 

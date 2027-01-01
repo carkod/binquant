@@ -22,7 +22,7 @@ from pybinbot import (
 from agent.api.exceptions import EntryRiskHold
 from agent.api.paper import PaperBinbotApi, PaperBook, PaperProductionApi
 from agent.entry import worker
-from agent.entry.decisions import PaperEntryAssessment
+from agent.entry.decisions import ModelEntryAssessment, ModelReason, ModelReasons
 from agent.entry.proposals import EntryProposal, entry_message_text
 from agent.entry.rules import paper_entry_score_breakdown
 from agent.shared import decision_runner
@@ -165,6 +165,16 @@ async def test_paper_takes_the_entry_that_live_cannot(
     assert store.entry_risk_budget(bot_id) is None
 
 
+def model_reasons(*, supporting: int) -> ModelReasons:
+    """Notes at their longest, to test the full length of a notice."""
+    return ModelReasons(
+        **{
+            name: ModelReason(supports=index < supporting, note="n" * 80)
+            for index, name in enumerate(ModelReasons.model_fields)
+        }
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model_score", [True, False])
 async def test_paper_copies_the_live_decision_at_the_paper_order_size(
@@ -180,8 +190,12 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
     telegram = AsyncMock()
     monkeypatch.setattr(worker.PaperNotifier, "send_message", AsyncMock())
 
-    paper_assessment = (
-        PaperEntryAssessment(score=31, reason="Thin tape weakens the setup.")
+    model_assessment = (
+        ModelEntryAssessment(
+            reasons=model_reasons(supporting=3),
+            verdict="SKIP",
+            reason="Thin tape weakens the setup.",
+        )
         if model_score
         else None
     )
@@ -192,12 +206,13 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
         telegram,
         SYMBOL,
         decision().model_copy(
-            update={"score": score, "paper_assessment": paper_assessment}
+            update={"score": score, "model_assessment": model_assessment}
         ),
         paper=paper,
         provenance=decision_runner.decision_provenance() if model_score else None,
     )
 
+    # A SKIP verdict is measured, so it must not stop either bot.
     live_terms = api.open_entry.call_args.args[0]
     paper_terms = paper.api.open_entry.call_args.args[0]
     assert paper_terms == live_terms.model_copy(update={"fiat_order_size": 40})
@@ -218,17 +233,35 @@ async def test_paper_copies_the_live_decision_at_the_paper_order_size(
         factor["earned"] for factor in paper_entry_score_breakdown(baseline).values()
     )
     if model_score:
-        assert paper_proposal["scoring_revision"] == "paper-model-v1"
-        assert paper_proposal["score"] == 31
+        # Live records the same assessment, but its rule score stays in control.
+        assert live_proposal["model_verdict"] == "SKIP"
+        assert live_proposal["model_score"] == 30
+        assert live_proposal["score"] >= score
+        live_notice = entry_message_text(
+            config, EntryProposal.model_validate(live_proposal)
+        )
+        assert "Model verdict (not applied) · SKIP" in live_notice
+        assert f"<b>Score</b>: {live_proposal['score']}/100" in live_notice
+        assert "<b>Reasons for the trade</b> · 3/10" in live_notice
+        assert "Thin tape weakens the setup." in live_notice
+        # Telegram rejects longer text, and live entries send both lists.
+        assert len(live_notice) < 4096
+        assert paper_proposal["scoring_revision"] == "paper-model-v2"
+        assert paper_proposal["score"] == 30
         assert paper_proposal["baseline_paper_score"] == rule_score
         assert paper_proposal["score_breakdown"] == {}
         assert paper_proposal["model_score_reason"] == "Thin tape weakens the setup."
+        assert paper_proposal["model_verdict"] == "SKIP"
         notice = entry_message_text(
             paper.config, EntryProposal.model_validate(paper_proposal)
         )
-        assert "<b>Score</b>: 31/100" in notice.splitlines()[1]
+        assert "<b>Score</b>: 30/100" in notice.splitlines()[1]
         details = notice.split("<blockquote expandable>", 1)[1]
         assert "Thin tape weakens the setup." in details
+        assert "Model verdict (not applied) · SKIP" in details
+        assert "<b>Reasons for the trade</b> · 3/10" in details
+        assert details.count("✅") == 3
+        assert details.count("❌") == 7
         assert f"Rule-based paper score · {rule_score}/100" in details
         assert (
             paper_proposal["decision_provenance"]

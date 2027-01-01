@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from html import escape
 from math import inf, isfinite
 from time import time
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +12,7 @@ from pybinbot import BotBase, EntryMode, Position
 from telegram.error import TelegramError
 
 from agent.api.constants import MAX_ENTRY_STOP_RISK_USDT
+from agent.entry.decisions import ModelReasons
 from agent.shared.config import Config
 from agent.shared.models import DecisionProvenance
 from agent.shared.telegram_notifications import Notifier, send_html_message
@@ -44,7 +45,10 @@ class EntryProposal(BaseModel):
     scoring_revision: str | None = None
     baseline_score: int | None = Field(default=None, ge=0, le=100)
     baseline_paper_score: int | None = Field(default=None, ge=0, le=100)
+    model_score: int | None = Field(default=None, ge=0, le=100)
     model_score_reason: str | None = Field(default=None, max_length=500)
+    model_verdict: Literal["TAKE", "SKIP"] | None = None
+    model_reasons: ModelReasons | None = None
     decision_provenance: DecisionProvenance | None = None
     gate_analysis: list[str] = Field(default_factory=list)
     paper: bool = False
@@ -286,11 +290,25 @@ def entry_message_text(
         ),
     ]
     if proposal.score_breakdown or proposal.model_score_reason:
-        points = [
+        points = []
+        if proposal.model_reasons is not None:
+            reasons = proposal.model_reasons.labelled()
+            points.append(
+                f"• <b>Reasons for the trade</b> · {proposal.model_reasons.supporting}/{len(reasons)}"
+            )
+            points.extend(
+                f"{'✅' if reason.supports else '❌'} {escape(label)} · {escape(reason.note)}"
+                for label, reason in reasons
+            )
+        points.extend(
             f"• {escape(name)} · {item['earned']}/{item['possible']}"
             for name, item in proposal.score_breakdown.items()
-        ]
+        )
         if proposal.model_score_reason:
+            if proposal.model_verdict is not None:
+                points.append(
+                    f"• Model verdict (not applied) · {proposal.model_verdict}"
+                )
             points.append(f"• Model assessment · {escape(proposal.model_score_reason)}")
             if proposal.baseline_paper_score is not None:
                 points.append(

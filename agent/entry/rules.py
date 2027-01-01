@@ -42,7 +42,7 @@ ENTRY_QUOTE_SCORE_FACTOR = "Entry quote proximity"
 # Bump when a factor's inputs, predicates, or weights change.
 ENTRY_SCORING_REVISION = "entry-v6"
 PAPER_ENTRY_SCORING_REVISION = f"{ENTRY_SCORING_REVISION}-paper-v1"
-PAPER_MODEL_SCORING_REVISION = "paper-model-v1"
+PAPER_MODEL_SCORING_REVISION = "paper-model-v2"
 MIN_ENTRY_SCORE = 20
 ENTRY_CANDIDATE_RANKS = range(6, 13)
 ENTRY_MOVER_SNAPSHOT_LIMIT = 50
