@@ -113,8 +113,9 @@ modes calculate the final stop from the actual fill and saved stop percentage.
 Scheduled assessments use macOS launchd or a Linux systemd user timer, the
 installed Claude Code CLI, and this computer awake and online. The CLI must be
 logged in to a Claude plan with `claude auth login --claudeai`. It uses that plan's
-limits, which scheduled and interactive use share. A `--console` login bills each
-decision to Claude Platform instead. Linux timers can continue after logout when user
+limits, which scheduled and interactive use share. The runner checks this before each
+decision: a `--console` login or no login is recorded as `ClaudePlanLoginRequired`,
+and no model request is sent. Linux timers can continue after logout when user
 lingering is enabled,
 and catch up one missed run after the host resumes. They cannot assess while
 the host is asleep. Both schedulers use the existing prompt, schema, production
