@@ -174,6 +174,24 @@ def test_environment_override_guard_compares_effective_settings(
     assert Config().has_environment_overrides is changed
 
 
+@pytest.mark.parametrize("saved_key,blocked", [("shell-key", False), ("", True)])
+@pytest.mark.usefixtures("config")
+def test_shell_only_claude_key_blocks_background_startup(
+    monkeypatch, saved_key, blocked
+):
+    from agent.shared import config as config_module
+
+    # A schedule would otherwise use the saved Claude login, and its account.
+    file_values = {**config_module.environ, "CLAUDE_API_KEY": saved_key}
+    monkeypatch.setattr(config_module, "dotenv_values", lambda _path: file_values)
+    monkeypatch.setattr(config_module, "environ", {"CLAUDE_API_KEY": "shell-key"})
+
+    loaded = Config()
+
+    assert loaded.has_environment_overrides is blocked
+    assert "shell-key" not in repr(loaded)
+
+
 def test_shell_only_configuration_blocks_background_startup(config):
     assert config.has_environment_overrides
 

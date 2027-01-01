@@ -1,6 +1,6 @@
 ---
 name: exit-params
-description: Assess active futures bot exits, save a fixed take-profit price on a bot, and panic-close a bot when explicitly requested in Codex.
+description: Assess active futures bot exits, save a fixed take-profit price on a bot, and panic-close a bot when explicitly requested.
 ---
 
 # Exit parameter workflow
@@ -161,8 +161,8 @@ running. `untrack-status --bot-id UUID` removes a watch. Observed transitions
 are recorded durably and sent to Telegram with a bot link. Checks are every
 15 minutes, so intermediate transitions between checks can be missed.
 
-The scheduler uses Linux systemd user timers or macOS launchd and the installed,
-logged-in Codex CLI. It skips overlapping runs, declines expired evidence and
+The scheduler uses Linux systemd user timers or macOS launchd and the installed
+Claude Code CLI. It skips overlapping runs, declines expired evidence and
 records failures for the next interval. On Linux, user lingering allows operation
 after logout. Sleeping or offline computers cannot assess bots.
 State and logs live in `agent/runtime/schedules/`. Avoid concurrent manual
@@ -174,7 +174,7 @@ preparation while a background assessment is in progress.
    user explicitly restricts the scope. Report `held` and `error` reasons.
 2. For each `ready` bot, run `uv run python -m agent.exit.main decide --bot-id UUID`
    within three minutes of preparation. Prepare fresh evidence if it expires.
-   This uses the same GPT-6.2 Sol model with medium reasoning as scheduled exit
+   This uses the same Claude Opus 5.6 model with medium effort as scheduled exit
    assessments and validates the output before submitting it.
 
 `prepare` only reads production and writes local evidence. Eligible notified

@@ -1,6 +1,7 @@
 ---
 name: panic
 description: Immediately panic-close one managed futures bot when the user explicitly requests /panic with a bot UUID or symbol.
+disable-model-invocation: true
 ---
 
 Read [the exit workflow](../../../agent/exit/SKILL.md) and follow its "Local panic"

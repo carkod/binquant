@@ -1,6 +1,7 @@
 ---
 name: take-profit
 description: Save a user-requested fixed exit price, percentage or fee-adjusted break-even take profit on one managed futures bot. Binbot places the exchange limit order.
+disable-model-invocation: true
 ---
 
 Read [the exit workflow](../../../agent/exit/SKILL.md) and follow its "Take
