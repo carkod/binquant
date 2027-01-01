@@ -24,9 +24,16 @@ from pydantic import ValidationError
 from telegram.error import TimedOut
 
 from agent.entry import worker
-from agent.entry.decisions import EntryDecision, StopAnchor
+from agent.entry.decisions import (
+    EntryDecision,
+    ModelEntryAssessment,
+    ModelReason,
+    ModelReasons,
+    StopAnchor,
+)
 from agent.entry.proposals import EntryProposal, gate_description
 from agent.entry.sizing import EntryRiskEstimate, estimate_entry_risk
+from agent.api.constants import DECISION_WINDOW_SECONDS
 from agent.shared.models import DecisionProvenance, MarketObservation
 from agent.entry.rules import (
     ENTRY_QUOTE_SCORE_FACTOR,
@@ -1112,6 +1119,21 @@ def prepared(tmp_path, monkeypatch):
     return api, store, evidence
 
 
+def model_assessment(
+    *, supporting: int, reason: str = "Assessed setup"
+) -> ModelEntryAssessment:
+    """Notes at their longest, to test the full length of a notice."""
+    return ModelEntryAssessment(
+        reasons=ModelReasons(
+            **{
+                name: ModelReason(supports=index < supporting, note="n" * 80)
+                for index, name in enumerate(ModelReasons.model_fields)
+            }
+        ),
+        reason=reason,
+    )
+
+
 def decision(action="ENTER", entry=100, invalidation=95, mode="conditional_limit"):
     return EntryDecision(
         action=action,
@@ -1457,15 +1479,27 @@ def test_continuation_requires_intact_5m_swing_inside_confirmed_15m_structure():
 
 @pytest.mark.parametrize(
     "score,leverage",
-    [(20, 1), (30, 1), (40, 1), (41, 2), (60, 2), (61, 3), (80, 3), (81, 5), (100, 5)],
+    [
+        (0, 1),
+        (19, 1),
+        (20, 1),
+        (30, 1),
+        (40, 1),
+        (41, 2),
+        (60, 2),
+        (61, 3),
+        (80, 3),
+        (81, 5),
+        (100, 5),
+    ],
 )
 def test_entry_leverage_tiers_follow_final_score(score, leverage):
     assert entry_leverage_for_score(score) == leverage
 
 
-@pytest.mark.parametrize("score", [-1, 0, 19, 101])
+@pytest.mark.parametrize("score", [-1, 101])
 def test_entry_leverage_rejects_scores_outside_decision_range(score):
-    with pytest.raises(ValueError, match="between 20 and 100"):
+    with pytest.raises(ValueError, match="between 0 and 100"):
         entry_leverage_for_score(score)
 
 
@@ -1491,21 +1525,12 @@ async def test_entry_decision_records_prices_and_returns_manual_dashboard_link(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "source", ["cvd", "contract", "book", "trades", "book_exchange", "trade_execution"]
-)
+@pytest.mark.parametrize("source", ["contract", "book", "trades"])
 async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_fresh(
     config, prepared, monkeypatch, source
 ):
     api, store, evidence = prepared
-    if source == "cvd":
-        evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=80)).isoformat()
-    elif source == "book_exchange":
-        evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
-    elif source == "trade_execution":
-        evidence["liquidity"]["tape"]["newest_at"] = STAMP - 590
-    else:
-        evidence["source_times"][source] = STAMP - 170
+    evidence["source_times"][source] = STAMP - 290
     evidence["eligible_until"] = entry_eligibility_deadline(evidence)
     assert evidence["eligible_until"] == STAMP + 10
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
@@ -1513,6 +1538,16 @@ async def test_entry_rejects_expired_mandatory_sources_while_snapshot_is_still_f
     with pytest.raises(ValueError, match="blocked or stale"):
         await worker.submit_entry(config, api, store, None, SYMBOL, decision())
     assert store.previous_decision(SYMBOL) is None
+
+
+def test_flow_that_was_fresh_at_preparation_lasts_for_the_decision_window(prepared):
+    """A slow model decision must not expire a book or CVD that passed its check."""
+    _, _, evidence = prepared
+    evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=80)).isoformat()
+    evidence["liquidity"]["book"]["exchange_at"] = STAMP - 170
+    evidence["liquidity"]["tape"]["newest_at"] = STAMP - 590
+
+    assert entry_eligibility_deadline(evidence) == STAMP + DECISION_WINDOW_SECONDS
 
 
 @pytest.mark.asyncio
@@ -1523,12 +1558,9 @@ async def test_open_interest_vote_expires_with_its_exchange_point(
     api, store, evidence = prepared
     # Every other source stays valid for 100 seconds after the preparation.
     for name in ("contract", "book", "trades"):
-        evidence["source_times"][name] = STAMP - 80
+        evidence["source_times"][name] = STAMP - 200
     evidence["candidate"]["snapshot_recorded_at"] = STAMP - 800
     evidence["entry_breadth"]["observed_at"] = STAMP - 1100
-    evidence["symbol_cvd"]["updated_at"] = (NOW - timedelta(seconds=-100)).isoformat()
-    evidence["liquidity"]["book"]["exchange_at"] = STAMP
-    evidence["liquidity"]["tape"]["newest_at"] = STAMP
     evidence["candles"].pop("60", None)
     baseline = entry_eligibility_deadline(evidence)
     # A delayed exchange point 590 seconds old, fetched moments ago.
@@ -1589,7 +1621,7 @@ async def test_entry_sources_must_remain_fresh_through_the_live_exposure_check(
     monkeypatch.setattr(worker, "time", lambda: clock[0])
 
     def read_bots():
-        clock[0] = STAMP + 71
+        clock[0] = STAMP + DECISION_WINDOW_SECONDS + 1
         return []
 
     api.active_futures_bots.side_effect = read_bots
@@ -1617,7 +1649,7 @@ async def test_decide_checks_freshness_exposure_and_direction_before_recommendin
     api, store, evidence = prepared
     choice = decision()
     if invalid == "snapshot":
-        evidence["captured_at"] -= 181
+        evidence["captured_at"] -= 301
     elif invalid == "ranking":
         evidence["candidate"]["snapshot_recorded_at"] -= 900
     elif invalid == "breadth":
@@ -1671,24 +1703,32 @@ async def test_hold_records_reason_with_null_prices(config, prepared):
 
 
 @pytest.mark.asyncio
-async def test_score_below_twenty_is_held_without_telegram_or_bot_parameters(
-    config, prepared
+@pytest.mark.parametrize("action,score", [("ENTER", 5), ("HOLD", 95)])
+async def test_the_model_action_decides_the_entry_not_the_rule_score(
+    config, prepared, monkeypatch, action, score
 ):
     api, store, evidence = prepared
-    evidence["score"] = 19
+    evidence["score"] = score
     worker.evidence_path(SYMBOL).write_text(json.dumps({"evidence": evidence}))
-    telegram = Mock(send_message=AsyncMock())
-    low_score = decision().model_copy(update={"score": 19})
+    mock_entry_parameters(api, monkeypatch)
+    api.open_entry.return_value = SimpleNamespace(
+        id=uuid4(), entry_expires_at=(STAMP + 900) * 1000
+    )
+    choice = decision() if action == "ENTER" else decision("HOLD", None, None)
 
-    result = await worker.submit_entry(config, api, store, telegram, SYMBOL, low_score)
+    result = await worker.submit_entry(
+        config,
+        api,
+        store,
+        Mock(send_message=AsyncMock()),
+        SYMBOL,
+        choice.model_copy(update={"score": score}),
+    )
 
-    assert result["status"] == "held"
-    assert result["action"] == "HOLD"
-    assert result["notified"] is False
-    assert "below the minimum" in result["reason"]
-    assert telegram.send_message.await_count == 0
-    api.entry_parameters.assert_not_called()
-    assert store.previous_decision(SYMBOL)["action"] == "HOLD"
+    assert result["action"] == action
+    assert api.open_entry.call_count == (action == "ENTER")
+    if action == "ENTER":
+        assert api.entry_parameters.call_args.kwargs["futures_leverage"] == 1
 
 
 @pytest.mark.asyncio
@@ -1977,6 +2017,8 @@ def test_published_entry_schema_matches_validation_contract():
     schema = EntryDecision.model_json_schema()
     # Structured output requires every key, including nullable fields.
     schema["required"] = list(schema["properties"])
+    # A supplied decision file can leave the assessment out; the model cannot.
+    schema["properties"]["model_assessment"] = {"$ref": "#/$defs/ModelEntryAssessment"}
     assert json.loads((AGENT_DIR / "entry/response.schema.json").read_text()) == schema
 
 
@@ -2032,9 +2074,10 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     api = Mock(spec=ProductionApi)
     api.client = Mock()
     api.active_futures_bots.return_value = []
-    api.market_snapshot.side_effect = lambda pair: (
+    api.market_snapshot.side_effect = lambda pair, known=None: (
         market if pair == SYMBOL else market_snapshot(STAMP)
     )
+    api.entry_screen.side_effect = lambda _pair: market
     api.market_candle_fallbacks.return_value = {
         5: {
             "observed_at": STAMP,
@@ -2077,7 +2120,7 @@ async def test_entry_prepares_without_hourly_candles_when_short_history_is_valid
     points = evidence["score_breakdown"]
     assert "Room before momentum stretches" not in points
     assert "Estimated swing stop distance" not in points
-    assert evidence["eligible_until"] == STAMP + 90
+    assert evidence["eligible_until"] == STAMP + DECISION_WINDOW_SECONDS
     assert evidence["blockers"] == []
 
 
@@ -2116,6 +2159,8 @@ async def test_prepare_refreshes_btc_breadth_after_hourly_close(tmp_path, monkey
         return market
 
     api.market_snapshot.side_effect = snapshot_for
+    # The clock follows the candidates, so prepare them in order.
+    monkeypatch.setattr(worker, "MAX_PARALLEL_PREPARATIONS", 1)
     api.futures_market.get_completed_klines.side_effect = (
         lambda _symbol, minutes, count, cutoff_ms: candle_rows(
             cutoff_ms / 1000, minutes, count
@@ -2286,9 +2331,10 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     api = Mock()
     api.btc_contract = "XBTUSDTM"
     api.active_futures_bots.return_value = []
-    api.market_snapshot.side_effect = lambda pair: (
+    api.market_snapshot.side_effect = lambda pair, known=None: (
         market if pair == SYMBOL else market_snapshot(STAMP)
     )
+    api.entry_screen.side_effect = lambda _pair: market
 
     mock_production(api, STAMP, SimpleNamespace(pair=SYMBOL))
     market.sources["trades"].data[0]["side"] = (
@@ -2407,7 +2453,7 @@ async def test_prepare_entry_combines_production_context_with_directional_gates(
     assert evidence["candidate"]["breadth_alignment"] == (
         "opposed" if counter_breadth else "aligned"
     )
-    assert evidence["eligible_until"] == STAMP + 90
+    assert evidence["eligible_until"] == STAMP + DECISION_WINDOW_SECONDS
     mock_entry_parameters(api, monkeypatch)
     bot_id = uuid4()
 

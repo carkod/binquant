@@ -11,3 +11,7 @@ class UnconfirmedWriteError(ProductionApiError):
 
 class EntryRiskHold(ValueError):
     """The setup cannot open within its risk or entry price limits."""
+
+
+class CloseRejected(ValueError):
+    """A close that was stopped before anything was sent."""

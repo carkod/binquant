@@ -151,7 +151,7 @@ to restrict the scope; exit `watch` assesses all active bots without them.
 The legacy `--notify` option is accepted but does not override the account setting.
 Each entry cycle validates and saves the latest fastest-mover ranking to preserve
 continuity, even when funds are low or unavailable. Candidate preparation and each
-scheduled entry model call first check available funds
+live entry submission first check available funds
 against the configured base order margin. Insufficient or unavailable funds produce
 a local hold without model tokens (this is to save token usage) or Telegram messages;
 the next cycle rechecks.
@@ -169,8 +169,9 @@ Entry messages show the score beneath the linked symbol and direction, followed
 by bullets for available funds, prices, margin, leverage and protection. They
 include a dashboard link and an expandable scoring breakdown. Trailing is always
 on for new entry bots, with activation and deviation percentages from the skill
-decision. Scores below 20 are held without a Telegram message. Eligible
-leverage is set from score: 20–40 gives 1x, 41–60 gives 2x,
+decision. The model decides if a bot opens; no minimum score applies. The score at
+the top counts its supporting reasons, for example 7/10. Leverage is set from
+the rule-based score in the breakdown: 0–40 gives 1x, 41–60 gives 2x,
 61–80 gives 3x and 81 or higher gives 5x. The worker checks available funds again, creates and activates an `agent` futures
 bot using the displayed size and settings, then reports the result. Opening a bot
 has no expiry window; evidence and proposal freshness deadlines still apply. Failed
@@ -265,14 +266,17 @@ See [entry/SKILL.md](entry/SKILL.md) and [exit/SKILL.md](exit/SKILL.md). Paper
 notices need `TELEGRAM_BOT_KEY`.
 
 Paper entries use more model calls: candidates are assessed when live entries are
-held, and each open paper bot gets one exit assessment in each 15-minute cycle.
+held, and open paper bots are reviewed too. An open bot, live or paper, gets a model
+review only when something changed, and at least once an hour.
 
 ## Assessment models and input size
 
 The shared runner uses `claude-opus-5-6` with medium effort for scheduled and
-single-run entry and exit decisions. Python calculates gates and scores
+single-run entry and exit decisions. The model decides which bots open and close.
+Python calculates gates and the rule-based score, sorts the entries by model score,
 and validates all production writes. Model input uses `columns`/`rows` tables
-to remove duplicated position fields and repeated record keys. Full evidence
+to remove duplicated position fields, repeated record keys and constant values.
+Results include `model_seconds`, and the workflow log shows the collection time. Full evidence
 remains in the local SQLite history and prepared files.
 Changing model or reasoning effort may change decision quality; input
 compaction preserves the evidence and all existing deterministic checks remain.
@@ -282,7 +286,9 @@ positions below 3% profit. The model uses completed candle confirmation and
 asset-specific noise to decide whether trailing protection can arm safely. A
 newly opened position may instead receive the guarded fee-adjusted recovery take
 profit; the decision policy is in [exit/prompt.md](exit/prompt.md), and operating
-steps are in [exit/SKILL.md](exit/SKILL.md). Both actions use the existing operation
+steps are in [exit/SKILL.md](exit/SKILL.md). When the reason for a trade is gone, the
+model can also close the bot at market (`CLOSE`), through the same confirmed close as
+`/panic`. These actions use the existing operation
 locks and BinbotApi edit/activate flow. Telegram reports the reason, settings and
 saved/activated or uncertain outcome. Fixed take-profit bots are then excluded
 from model review. Binbot owns every native order and fill; the agent never

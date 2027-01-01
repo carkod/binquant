@@ -56,27 +56,28 @@ have both.
   reasoning effort. The model score has no gate-point breakdown. Use
   `baseline_paper_score_breakdown` from the matching paper assessment for
   a separate analysis of the rule-based factors. In v1 the model chose its score
-  freely. In v2 it is the share of supporting `model_reasons`.
+  freely. In v2 it is the count of supporting `model_reasons`, out
+  of ten, while `baseline_paper_score` stays out of 100. Compare how well each one ranks
+  the trades, not their values.
 
-## Model verdicts
+## Model decisions
 
-Each newer live and paper proposal has `model_verdict` (TAKE or SKIP) and
-`model_score`. The verdict is recorded only, so bots open for both. Use it to decide
-if the model can refuse entries. Report live and paper separately.
+The model decides which bots open and can close them. Each newer live and paper
+proposal has ten `model_reasons`. Count the supporting reasons for the model score.
+Report live and paper separately.
 
-- Compare closed trades with TAKE and SKIP, for each entry model and
-  effort. Show the trade count, win rate, net and average P&L after fees and
-  funding, and the largest loss. Exclude proposals without a verdict.
-- For each of the ten `model_reasons`, compare trades where `supports` is true and
-  false. Name the reasons that separate good and bad trades, and those that do not.
-  Compare groups of `model_score`, for example 0–30, 40–60 and 70–100.
-- Show the total P&L of all trades and of TAKE trades only. The difference is the
-  effect that a refusal would have had.
+- Compare groups by model score, for example 0–3, 4–6 and 7–10. Show the trade
+  count, win rate, net and average P&L after fees and funding, and the largest loss.
+- For each reason, compare trades where `supports` is true and false. Name the
+  reasons that separate good and bad trades, and those that do not.
 - Repeat the comparison without the largest win and the largest loss. Check long
   and short trades separately, because one market move can affect many trades.
-- Recommend that the model refuses entries only if SKIP trades are clearly worse
-  in each of these checks. With fewer than 30 closed trades in either group,
-  report the result as not yet known.
+- Entries that the model refused have no P&L. Read its HOLD assessments and compare
+  the later price with the planned direction. Label this as an estimate.
+- For model closes, read `CLOSE` decisions from the exit history and compare the
+  exit price with the later price and with the saved stop. Say if the close saved or
+  lost money.
+- With fewer than 30 closed trades in a group, report the result as not yet known.
 
 ## Compare entry decision models
 

@@ -18,7 +18,13 @@ from time import time
 from typing import Any, Literal, NoReturn
 from uuid import UUID
 
-from agent.shared.config import RUNTIME_DIR, REPOSITORY_DIR, Config, configure_logging
+from agent.shared.config import (
+    LOG_DIR,
+    RUNTIME_DIR,
+    REPOSITORY_DIR,
+    Config,
+    configure_logging,
+)
 from agent.shared.decision_runner import Workflow, assess_once
 from agent.api.factory import exchange_api
 from agent.api.hyperliquid.api import HyperliquidProductionApi
@@ -108,7 +114,8 @@ def _linux_schedule_status(workflow: Schedule) -> dict:
         "assessing": service_properties.get("ActiveState") in {"active", "activating"}
         and matches_checkout,
         "interval_seconds": interval_seconds(workflow),
-        "log": str(SCHEDULE_DIR / f"{workflow}.log"),
+        # systemd sends console output to the journal, so name the log file.
+        "log": str(LOG_DIR / f"{workflow}.log"),
         "conflicting_service": installed and not matches_checkout,
     }
     arguments_file = SCHEDULE_DIR / f"{workflow}-arguments.json"

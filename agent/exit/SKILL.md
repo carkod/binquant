@@ -168,23 +168,40 @@ after logout. Sleeping or offline computers cannot assess bots.
 State and logs live in `agent/runtime/schedules/`. Avoid concurrent manual
 preparation while a background assessment is in progress.
 
+## When the model reviews a bot
+
+Each cycle collects fresh evidence for every bot, but calls the model only when
+`agent/exit/triggers.py` finds a reason: no earlier review, one hour since the last
+one, a position younger than 30 minutes, a price move of one 15m ATR, a 5m or 15m
+momentum change, a completed close through the last 5m or 15m swing, a new choppy
+market, a changed position, trail or setting, or a last decision that did not take
+effect. `review_trigger` in the result names it. Other bots are `unchanged`. Binbot
+keeps the stop, the trail and the 36-hour rule active between reviews. The explicit
+`prepare` and `decide` commands always call the model.
+
 ## Single assessment
 
 1. Run `uv run python -m agent.exit.main prepare`, without filters unless the
    user explicitly restricts the scope. Report `held` and `error` reasons.
 2. For each `ready` bot, run `uv run python -m agent.exit.main decide --bot-id UUID`
-   within three minutes of preparation. Prepare fresh evidence if it expires.
+   within five minutes of preparation. Prepare fresh evidence if it expires.
    This uses the same Claude Opus 5.6 model with medium effort as scheduled exit
    assessments and validates the output before submitting it.
 
 `prepare` only reads production and writes local evidence. Eligible notified
-UPDATE and TAKE_PROFIT decisions are claimed and applied automatically. Report exact outcomes,
+UPDATE, TAKE_PROFIT and CLOSE decisions are claimed and applied automatically. Report exact outcomes,
 methods and missing evidence; never infer success from a proposal. Only active
 futures `agent` and legacy `terminal` bots with a filled position can be updated.
 Legacy `terminal` bots become `agent` when their routine exit settings are updated.
 Updates reuse edit/activate, which keeps an armed trail; streaming continues
 to manage exchange protection. The model's policy lives only in `prompt.md`. Every scheduled assessment reviews
-settling/fading; profit is not a review trigger. For TAKE_PROFIT, preserve current
+settling/fading; profit is not a review trigger. CLOSE ends the position at
+market, live or paper, through the same confirmed close as `/panic`. It needs complete
+3m, 5m and 15m evidence that is at most five minutes old, and an unchanged position.
+The position and age are checked again immediately before the write. An unconfirmed
+close locks the bot until production shows the outcome. If the bot is still active
+after ten minutes, the close failed: the lock ends, and the next cycle makes a new
+review from fresh evidence, which requires an open exchange position. For TAKE_PROFIT, preserve current
 parameters and use the supplied fee-adjusted target exactly. The worker checks
 first-30-minute deal age (fading targets only), snapshot freshness, settings/position identity and fees
 again under the shared configuration lock. No notifier means no model write.

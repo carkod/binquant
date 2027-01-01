@@ -6,14 +6,6 @@
         "reasons": {
           "$ref": "#/$defs/ModelReasons"
         },
-        "verdict": {
-          "enum": [
-            "TAKE",
-            "SKIP"
-          ],
-          "title": "Verdict",
-          "type": "string"
-        },
         "reason": {
           "maxLength": 300,
           "minLength": 1,
@@ -23,7 +15,6 @@
       },
       "required": [
         "reasons",
-        "verdict",
         "reason"
       ],
       "title": "ModelEntryAssessment",
@@ -173,15 +164,7 @@
       "type": "integer"
     },
     "model_assessment": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ModelEntryAssessment"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
+      "$ref": "#/$defs/ModelEntryAssessment"
     },
     "entry_mode": {
       "anyOf": [

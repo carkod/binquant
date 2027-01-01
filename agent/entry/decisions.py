@@ -54,14 +54,7 @@ class ModelEntryAssessment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     reasons: ModelReasons
-    # Measured against live and paper P&L; it never opens or blocks a bot.
-    verdict: Literal["TAKE", "SKIP"]
     reason: str = Field(min_length=1, max_length=300)
-
-    @property
-    def score(self) -> int:
-        """The share of supporting reasons, from 0 to 100."""
-        return round(100 * self.reasons.supporting / len(ModelReasons.model_fields))
 
 
 class EntryDecision(DecisionRationale):

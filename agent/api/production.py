@@ -50,9 +50,10 @@ from agent.api.constants import (
     MARKET_CANDLE_WINDOWS,
     OPEN_INTEREST_HISTORY_POINTS,
     PERCENT_DECIMALS,
+    DECISION_WINDOW_SECONDS,
     WEEKLY_REPORT_REQUEST_TIMEOUT,
 )
-from agent.api.exceptions import EntryRiskHold, ProductionApiError
+from agent.api.exceptions import CloseRejected, EntryRiskHold, ProductionApiError
 from agent.api.utils import (
     checked_write,
     production_errors,
@@ -75,6 +76,8 @@ class ProductionApi:
     """Production reads and bot writes for a KuCoin account. See
     HyperliquidProductionApi for what differs on Hyperliquid."""
 
+    # Entries need symbol CVD on KuCoin, where Binbot can backfill it.
+    cvd_required = True
     exchange_id = ExchangeId.KUCOIN
     fiat = "USDT"
     quote_asset = QuoteAssets.USDT
@@ -194,14 +197,9 @@ class ProductionApi:
             and self.matches_market(bot)
         ]
 
-    def market_snapshot(self, symbol: str) -> FuturesMarketSnapshot:
-        """
-        Contract, order book, trade tape, 5m open interest and completed candles for one futures
-        symbol, read from KuCoin's public API through pybinbot, so every read
-        passes its rate-limit check. Each source keeps its own observation
-        time; a failed source records its error type and the others are still
-        returned.
-        """
+    def _market_reads(self, symbol: str) -> dict[str, Callable[[], Any]]:
+        """Every source of a market snapshot, read from KuCoin's public API
+        through pybinbot, so every read passes its rate-limit check."""
         now_ms = int(time() * 1000)
 
         def public_data(source: str, path: str, params: dict[str, str | int]) -> Any:
@@ -212,7 +210,7 @@ class ProductionApi:
                 raise ValueError("KuCoin rejected the market-data request")
             return payload["data"]
 
-        reads: dict[str, Callable[[], Any]] = {
+        return {
             "contract": partial(
                 public_data, "contract", f"/api/v1/contracts/{symbol}", {}
             ),
@@ -240,6 +238,12 @@ class ProductionApi:
             },
         }
 
+    def _observe(
+        self, symbol: str, reads: dict[str, Callable[[], Any]], known: dict
+    ) -> FuturesMarketSnapshot:
+        """Read the sources together. Each keeps its own observation time; a
+        failed source records its error type and the others are still returned."""
+
         def observe(read: Callable[[], Any]) -> MarketObservation:
             try:
                 data = read()
@@ -248,9 +252,35 @@ class ProductionApi:
                 return MarketObservation(observed_at=time(), error=type(error).__name__)
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            pending = {name: pool.submit(observe, read) for name, read in reads.items()}
+            pending = {
+                name: pool.submit(observe, read)
+                for name, read in reads.items()
+                if name not in known
+            }
             sources = {name: result.result() for name, result in pending.items()}
-        return FuturesMarketSnapshot(symbol=symbol, captured_at=time(), sources=sources)
+        return FuturesMarketSnapshot(
+            symbol=symbol,
+            captured_at=time(),
+            sources={**known, **sources},
+            cvd_required=self.cvd_required,
+        )
+
+    def entry_screen(self, symbol: str) -> FuturesMarketSnapshot:
+        """Only the price and the 15m candles: enough to reject most candidates
+        for a fraction of the exchange's request limit."""
+        reads = self._market_reads(symbol)
+        return self._observe(
+            symbol, {name: reads[name] for name in ("contract", "candles_15")}, {}
+        )
+
+    def market_snapshot(
+        self, symbol: str, known: dict[str, MarketObservation] | None = None
+    ) -> FuturesMarketSnapshot:
+        """
+        Contract, order book, trade tape, 5m open interest and completed candles for one futures
+        symbol. `known` sources were just read, so they are not requested again.
+        """
+        return self._observe(symbol, self._market_reads(symbol), known or {})
 
     def entry_parameters(
         self,
@@ -566,8 +596,17 @@ class ProductionApi:
                 "Could not write bot log for %s (%s)", bot_id, type(error).__name__
             )
 
-    def panic_close(self, bot_id: UUID, symbol: str) -> BotModel:
-        """Deactivate this exact managed bot after an authorized local exit command."""
+    def panic_close(
+        self,
+        bot_id: UUID,
+        symbol: str,
+        *,
+        check: Callable[[BotModel], None] | None = None,
+    ) -> BotModel:
+        """Deactivate this exact managed bot after an authorized exit decision.
+
+        `check` sees the last read before the write and can still reject it.
+        """
         bot = self.get_bot(bot_id)
         if (
             bot.pair != symbol
@@ -575,9 +614,11 @@ class ProductionApi:
             or bot.market_type != MarketType.FUTURES
             or bot.name not in MANAGED_MANUAL_BOT_NAMES
         ):
-            raise ValueError(
+            raise CloseRejected(
                 "The selected bot is no longer an active agent or terminal futures bot"
             )
+        if check is not None:
+            check(bot)
         with production_errors("panic close"):
             response = self.client.deactivate_bot(str(bot_id), algorithmic_close=False)
         checked_write(response, "panic close")
@@ -675,7 +716,7 @@ class ProductionApi:
         current = self.get_bot(bot.id)
         validate_manual_bot(current)
         now = time()
-        if not -10 <= now - captured_at <= 180:
+        if not -10 <= now - captured_at <= DECISION_WINDOW_SECONDS:
             raise ValueError("The market snapshot is too old for take profit")
         opened = current.deal.opening_timestamp
         if young_only and (
@@ -719,7 +760,7 @@ class ProductionApi:
         now = time()
 
         def expired(now: float) -> bool:
-            return not -10 <= now - captured_at <= 180 or (
+            return not -10 <= now - captured_at <= DECISION_WINDOW_SECONDS or (
                 young_only and not 0 <= now * 1000 - opened <= 30 * 60 * 1000
             )
 

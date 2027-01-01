@@ -97,7 +97,12 @@ def test_record_tables_preserve_all_records_and_candle_prices():
     before = deepcopy(original)
     packed = json.loads(model_json(original))["evidence"]
     table = packed["leadership"]["appearances"]
-    restored = [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
+    # Values that never change are written one time.
+    assert table["same"] == {"direction": "up", "price": 0.123456789}
+    restored = [
+        {**dict(zip(table["columns"], row, strict=True)), **table["same"]}
+        for row in table["rows"]
+    ]
     assert restored == records
     assert packed["candles"] == original["evidence"]["candles"]
     assert original == before

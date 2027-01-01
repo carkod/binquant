@@ -212,6 +212,19 @@ class WorkflowStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def last_model_review(
+        self, subject_id: str | UUID
+    ) -> tuple[float, dict, dict] | None:
+        """Time, evidence and decision of the latest model decision. Holds that
+        the worker recorded by itself have no methods and are skipped."""
+        with closing(connect(self.path)) as db:
+            row = db.execute(
+                f"SELECT recorded_at, evidence, decision FROM assessments WHERE {self.assessment_key} = ? "
+                "AND json_extract(decision, '$.methods') IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (str(subject_id),),
+            ).fetchone()
+        return (row[0], json.loads(row[1]), json.loads(row[2])) if row else None
+
     def awaiting_response(self, bot_id: UUID | str, _now: float) -> bool:
         with closing(connect(self.path)) as db:
             row = db.execute(

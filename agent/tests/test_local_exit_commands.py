@@ -2,7 +2,7 @@ import asyncio
 from argparse import Namespace
 from time import sleep, time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -56,7 +56,7 @@ async def test_local_panic_pins_newest_bot_and_replayed_request_cannot_close_aga
     )
     assert result["status"] == "closed" and result["bot_id"] == str(bot.id)
     assert store.recent_panic_commands()[0]["operation_kind"] == "panic_close"
-    api.panic_close.assert_called_once_with(bot.id, bot.pair)
+    api.panic_close.assert_called_once_with(bot.id, bot.pair, check=None)
     assert (
         await panic(api, store, entry_store, config, symbol=bot.pair, request_id=123)
     )["status"] == "already-handled"
@@ -177,7 +177,7 @@ async def test_lost_take_profit_activation_stays_locked_after_grace_and_blocks_r
 async def test_cancelled_local_panic_settles_its_claim(
     config, bot, api, store, entry_store
 ):
-    def slow_close(*_args):
+    def slow_close(*_args, **_kwargs):
         sleep(0.05)
         return bot
 
@@ -380,3 +380,29 @@ async def test_hyperliquid_bot_commands_need_no_local_wallet(
         client.deactivate_bot.assert_called_once()
     else:
         client.activate_bot.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,fails", [("closed", False), ("rejected", True), ("uncertain", True)]
+)
+async def test_panic_exit_code_shows_that_the_bot_was_not_closed(
+    config, store, monkeypatch, status, fails
+):
+    result = {"status": status, "symbol": "XBTUSDTM", "dashboard_url": "https://x"}
+    monkeypatch.setattr(main, "panic", AsyncMock(return_value=result))
+    monkeypatch.setattr(main, "WorkflowStore", lambda *_: store)
+    api = Mock()
+    api.telegram_delivery_enabled.return_value = False
+    monkeypatch.setattr(main, "exchange_api", lambda *_args, **_kwargs: api)
+    command = main.run_command(
+        config,
+        Namespace(command="panic", bot_id=None, symbol="XBTUSDTM", request_id=None),
+    )
+
+    if fails:
+        with pytest.raises(SystemExit) as stopped:
+            await command
+        assert stopped.value.code == 1
+    else:
+        await command

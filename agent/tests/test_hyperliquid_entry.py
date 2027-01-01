@@ -1,6 +1,7 @@
 """The entry agent when binbot trades on Hyperliquid."""
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from time import time
@@ -532,3 +533,38 @@ async def test_unusable_cvd_does_not_expire_a_hyperliquid_entry(
     assert evidence["blockers"] == []
     assert evidence["symbol_cvd"]["stale"]
     assert entry_eligibility_deadline(evidence) > time()
+
+
+def test_parallel_screens_read_little_and_share_the_price_request(
+    tmp_path, monkeypatch
+):
+    """Every candle request uses the exchange's limit for the whole machine."""
+    instance = api(tmp_path)
+    market = instance.hyperliquid
+    market.get_asset_contexts.side_effect = lambda _dex: {
+        "BTC": {
+            "midPx": "100",
+            "markPx": "100",
+            "oraclePx": "100",
+            "funding": "0",
+            "openInterest": "5",
+        }
+    }
+    market.get_completed_klines.side_effect = lambda _name, minutes, *_: [[minutes]]
+    monkeypatch.setattr("agent.api.hyperliquid.api.recent_tape", lambda _name: [])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        screens = list(pool.map(instance.entry_screen, ["XBTUSDCM"] * 4))
+
+    assert market.get_asset_contexts.call_count == 1
+    assert {call.args[1] for call in market.get_completed_klines.call_args_list} == {15}
+    assert set(screens[0].sources) == {"contract", "candles_15"}
+
+    market.get_completed_klines.reset_mock()
+    candles = screens[0].sources["candles_15"]
+    full = instance.market_snapshot("XBTUSDCM", {"candles_15": candles})
+
+    requested = [call.args[1] for call in market.get_completed_klines.call_args_list]
+    assert sorted(requested) == [3, 5, 30, 60]
+    assert full.sources["candles_15"] is candles
+    assert full.cvd_required is False

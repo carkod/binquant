@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 from time import time
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pybinbot import (
     BotBase,
@@ -17,7 +17,7 @@ from pybinbot import (
     round_numbers,
 )
 
-from agent.shared.models import FuturesMarketSnapshot, MarketObservation
+from agent.shared.models import MarketObservation
 from agent.exit.chop import chop_review
 from agent.exit.notifications import send_update_notice
 from agent.exit.proposals import (
@@ -45,9 +45,10 @@ from agent.shared.market_wide import MarketWideCache
 from agent.api.constants import (
     MANAGED_MANUAL_BOT_NAMES,
     PERCENT_DECIMALS,
+    DECISION_WINDOW_SECONDS,
     UNCONFIRMED_WRITE_GRACE_SECONDS,
 )
-from agent.api.exceptions import ProductionApiError
+from agent.api.exceptions import CloseRejected, ProductionApiError
 from agent.api.production import ProductionApi
 from agent.api.utils import (
     safe_error_detail,
@@ -58,6 +59,8 @@ from agent.shared.store import WorkflowStore
 from agent.shared.telegram_notifications import Notifier
 
 logger = logging.getLogger(__name__)
+
+MAX_PARALLEL_PREPARATIONS = 4
 
 
 def decision_proposal(
@@ -70,7 +73,7 @@ def decision_proposal(
     before = exit_parameters(bot)
     if decision.action == "HOLD":
         return None
-    if now - captured_at > 180 or captured_at > now + 10:
+    if now - captured_at > DECISION_WINDOW_SECONDS or captured_at > now + 10:
         raise ValueError("The market snapshot is too old for a new proposal")
     if decision.action != "UPDATE":
         raise ValueError("Only UPDATE creates a trailing parameter proposal")
@@ -227,23 +230,22 @@ async def prepare_assessments(
     if bot_id is not None:
         bots = [bot for bot in bots if bot.id == bot_id]
     RUNTIME_DIR.mkdir(exist_ok=True)
-    markets: dict[str, FuturesMarketSnapshot] = {}
-    results = []
-    for bot in bots:
+
+    async def prepare_bot(bot: BotModel) -> dict:
         result: dict = {"bot_id": str(bot.id), "symbol": bot.pair}
         if has_fixed_take_profit(bot):
-            results.append({**result, "status": "take-profit-managed"})
-            continue
+            return {**result, "status": "take-profit-managed"}
         if store.awaiting_response(bot.id, time()):
-            results.append({**result, "status": "write-in-progress"})
-            continue
+            return {**result, "status": "write-in-progress"}
         evidence: dict = {"symbol": bot.pair}
         try:
             # Refresh each symbol close to its assessment; never reuse stale data.
-            market = markets.get(bot.pair)
-            if market is None or time() - market.captured_at > 30:
-                market = await asyncio.to_thread(api.market_snapshot, bot.pair)
-                markets[bot.pair] = market
+            # Two bots on one symbol share the read, but not each other's repairs.
+            market = await shared.get(
+                f"market:{bot.pair}",
+                partial(asyncio.to_thread, api.market_snapshot, bot.pair),
+            )
+            market = market.model_copy(update={"sources": dict(market.sources)})
             fallback_intervals = {
                 minutes
                 for minutes in (3, 5)
@@ -307,8 +309,7 @@ async def prepare_assessments(
                 store.record_assessment(
                     bot.id, evidence, {"action": "HOLD", "reason": reason}
                 )
-                results.append({**result, "status": "held", "reason": reason})
-                continue
+                return {**result, "status": "held", "reason": reason}
             evidence["stop_anchors"] = stop_anchors(evidence, bot.position)
             evidence["chop_review"] = await chop_review(
                 api, bot, market, evidence, shared
@@ -341,7 +342,7 @@ async def prepare_assessments(
                     allow_nan=False,
                 )
             )
-            results.append({**result, "status": "ready", "evidence_file": str(path)})
+            return {**result, "status": "ready", "evidence_file": str(path)}
         except Exception as error:
             # ProductionApiError messages are sanitized at the API boundary.
             reason = (
@@ -352,9 +353,29 @@ async def prepare_assessments(
             store.record_assessment(
                 bot.id, evidence, {"action": "HOLD", "reason": reason}
             )
-            results.append({**result, "status": "error", "reason": reason})
             logger.error("Preparation failed for %s (%s)", bot.pair, reason)
-    return results
+            return {**result, "status": "error", "reason": reason}
+
+    slots = asyncio.Semaphore(MAX_PARALLEL_PREPARATIONS)
+
+    async def limited(bot: BotModel) -> dict:
+        async with slots:
+            return await prepare_bot(bot)
+
+    return list(await asyncio.gather(*(limited(bot) for bot in bots)))
+
+
+def is_assessed_position(prepared_bot: dict, current: BotModel) -> bool:
+    """Whether settings and position are still the ones that the model saw."""
+    settings = BotBase.model_validate(current.model_dump()).model_dump(mode="json")
+    return all(
+        prepared_bot.get(key) == value
+        for key, value in settings.items()
+        if key not in {"logs", "updated_at"}
+    ) and all(
+        prepared_bot.get("deal", {}).get(key) == getattr(current.deal, key)
+        for key in ("opening_timestamp", "opening_price", "current_position_qty")
+    )
 
 
 async def submit_decision(
@@ -377,7 +398,7 @@ async def submit_decision(
     evidence = prepared["evidence"]
     prepared_parameters = ExitParameters.model_validate(prepared["parameters"])
     if (
-        decision.action in {"HOLD", "TAKE_PROFIT"}
+        decision.action in {"HOLD", "TAKE_PROFIT", "CLOSE"}
         and decision.parameters != prepared_parameters
     ):
         raise ValueError(
@@ -390,13 +411,13 @@ async def submit_decision(
     reason = None
     if anchors is not None:
         if partial_candle_evidence and (
-            decision.action == "TAKE_PROFIT"
+            decision.action in {"TAKE_PROFIT", "CLOSE"}
             or decision.parameters.trailing_profit
             != prepared_parameters.trailing_profit
             or decision.parameters.trailing_deviation
             != prepared_parameters.trailing_deviation
         ):
-            reason = "Trailing and fading take-profit changes require complete 3m, 5m and 15m evidence"
+            reason = "Trailing and fading take-profit changes and closes require complete 3m, 5m and 15m evidence"
         elif decision.parameters.stop_loss != prepared_parameters.stop_loss and not any(
             anchors.values()
         ):
@@ -423,27 +444,62 @@ async def submit_decision(
             "status": "superseded",
             "reason": "Bot parameters changed since prepare",
         }
-    if decision.action == "TAKE_PROFIT":
+    if decision.action in {"TAKE_PROFIT", "CLOSE"}:
         # Import locally: commands shares the reconciliation functions above.
-        from agent.exit.commands import assessed_take_profit
-        from agent.exit.notifications import send_assessed_take_profit_notice
+        from agent.exit.commands import assessed_take_profit, close_bot
+        from agent.exit.notifications import (
+            send_assessed_close_notice,
+            send_assessed_take_profit_notice,
+        )
 
         validate_manual_bot(current)
         prepared_bot = evidence.get("bot", {})
-        if any(
-            prepared_bot.get(key) != value
-            for key, value in BotBase.model_validate(current.model_dump())
-            .model_dump(mode="json")
-            .items()
-            if key not in {"logs", "updated_at"}
-        ) or any(
-            prepared_bot.get("deal", {}).get(key) != getattr(current.deal, key)
-            for key in ("opening_timestamp", "opening_price", "current_position_qty")
-        ):
+        if not is_assessed_position(prepared_bot, current):
             return {
                 "status": "superseded",
                 "reason": "Bot settings or position changed since prepare",
             }
+        if not -10 <= time() - evidence["captured_at"] <= DECISION_WINDOW_SECONDS:
+            raise ValueError(f"The market snapshot is too old for {decision.action}")
+        if telegram_bot is None:
+            return {
+                "status": "recorded",
+                "action": decision.action,
+                "proposal": "not-notified",
+            }
+        entry_store = WorkflowStore(entry_database_path or ENTRY_DATABASE_PATH)
+        if decision.action == "CLOSE":
+
+            def still_valid(latest: BotModel) -> None:
+                # Claiming the close reads production and can take seconds.
+                if not is_assessed_position(prepared_bot, latest):
+                    raise CloseRejected("The position changed since the assessment")
+                if time() - evidence["captured_at"] > DECISION_WINDOW_SECONDS:
+                    raise CloseRejected("The assessment expired before the close")
+
+            result = await close_bot(
+                api,
+                store,
+                entry_store,
+                config,
+                current,
+                uuid4().int % (2**63 - 1),
+                source="Model close",
+                check=still_valid,
+            )
+            try:
+                await send_assessed_close_notice(
+                    telegram_bot,
+                    config,
+                    result,
+                    Position(current.position),
+                    decision.reason,
+                )
+            except Exception as error:
+                logger.warning(
+                    "Close result notification failed (%s)", type(error).__name__
+                )
+            return result
         choppy_target = evidence.get("chop_review", {}).get("target_price")
         target = choppy_target or evidence.get("fading_take_profit", {}).get(
             "target_price"
@@ -452,18 +508,10 @@ async def submit_decision(
             raise ValueError(
                 "TAKE_PROFIT must use the prepared fee-adjusted one-tick target"
             )
-        if not -10 <= time() - evidence["captured_at"] <= 180:
-            raise ValueError("The market snapshot is too old for take profit")
-        if telegram_bot is None:
-            return {
-                "status": "recorded",
-                "action": "TAKE_PROFIT",
-                "proposal": "not-notified",
-            }
         result = await assessed_take_profit(
             api,
             store,
-            WorkflowStore(entry_database_path or ENTRY_DATABASE_PATH),
+            entry_store,
             config,
             current,
             target,
